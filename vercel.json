@@ -1,17 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
-    "api/selcom/relay-download.ts": {
+    "api/selcom/[action].ts": {
       "includeFiles": "relay/selcom-relay.php"
     }
   },
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/$1"
-    },
-    {
-      "source": "/((?!assets/|audio/|.*\\..*).*)",
+      "source": "/((?!api/|assets/|audio/|.*\\..*).*)",
       "destination": "/index.html"
     }
   ]

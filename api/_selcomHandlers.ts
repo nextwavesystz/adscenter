@@ -1,17 +1,51 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import {
   buildSelcomEndpoint,
   buildSelcomHeaders,
   extractGatewayErrorText,
+  fetchSelcomOrderStatus,
   getSelcomCredentials,
+  isSelcomRelayEnabled,
   normalizeTzMsisdn,
   PACKAGE_PRICES,
   readJsonBody,
   type VercelRequest,
   type VercelResponse,
-} from '../_selcom';
+} from './_selcom';
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+export async function handleSelcomStatus(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'GET') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+  const creds = getSelcomCredentials();
+  res.status(200).json({
+    configured: Boolean(creds),
+    relayConfigured: isSelcomRelayEnabled(),
+  });
+}
+
+export async function handleSelcomRelayDownload(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'GET') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const relayPath = path.resolve(process.cwd(), 'relay', 'selcom-relay.php');
+  if (!fs.existsSync(relayPath)) {
+    res.status(404).send('Relay file not found.');
+    return;
+  }
+
+  const content = fs.readFileSync(relayPath);
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', 'attachment; filename="selcom-relay.php"');
+  res.status(200).send(content);
+}
+
+export async function handleSelcomCheckout(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -154,4 +188,66 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   } catch {
     res.status(500).json({ error: 'Hitilafu ya seva wakati wa kuanzisha malipo.' });
   }
+}
+
+export async function handleSelcomOrderStatus(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'GET') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  try {
+    const rawOrderId = req.query?.orderId;
+    const orderId =
+      typeof rawOrderId === 'string'
+        ? rawOrderId.trim()
+        : Array.isArray(rawOrderId) && typeof rawOrderId[0] === 'string'
+          ? rawOrderId[0].trim()
+          : '';
+
+    if (!orderId || !/^[A-Za-z0-9_-]{6,64}$/.test(orderId)) {
+      res.status(400).json({ error: 'Order ID si sahihi.' });
+      return;
+    }
+
+    const creds = getSelcomCredentials();
+    if (!creds) {
+      res.status(503).json({ configured: false, error: 'Mfumo wa malipo haujawashwa bado.' });
+      return;
+    }
+
+    const statusCheck = await fetchSelcomOrderStatus(creds, orderId);
+    if (!statusCheck.ok) {
+      res.status(502).json({
+        orderId,
+        status: 'PENDING',
+        error: statusCheck.message || 'Imeshindwa kukagua hali ya malipo.',
+      });
+      return;
+    }
+
+    res.status(200).json({ orderId, status: statusCheck.paymentStatus || 'PENDING' });
+  } catch {
+    res.status(500).json({ error: 'Imeshindwa kukagua hali ya malipo.' });
+  }
+}
+
+export async function handleSelcomWebhook(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  try {
+    const body = await readJsonBody<{ order_id?: unknown }>(req);
+    const orderId = typeof body?.order_id === 'string' ? body.order_id.trim() : '';
+    const creds = getSelcomCredentials();
+    if (orderId && /^[A-Za-z0-9_-]{6,64}$/.test(orderId) && creds) {
+      await fetchSelcomOrderStatus(creds, orderId);
+    }
+  } catch {
+    // Acknowledge receipt safely
+  }
+
+  res.status(200).json({ received: true });
 }
