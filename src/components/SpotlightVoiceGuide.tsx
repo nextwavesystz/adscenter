@@ -270,6 +270,14 @@ function getCueIndexForTime(cues: TourCue[] | undefined, seconds: number): numbe
   return matched;
 }
 
+export const PENDING_TOUR_STEPS: TourStep[] = [
+  GUEST_TOUR_STEPS[0],
+  PENDING_ACCOUNT_PASS_STEP,
+  GUEST_TOUR_STEPS[1],
+  GUEST_TOUR_STEPS[2],
+  GUEST_TOUR_STEPS[3],
+];
+
 export function SpotlightVoiceGuide({
   active,
   stepIndex,
@@ -283,13 +291,7 @@ export function SpotlightVoiceGuide({
   const activeSteps = isActivatedMember
     ? MEMBER_TOUR_STEPS
     : hasAccount
-      ? [
-          GUEST_TOUR_STEPS[0],
-          PENDING_ACCOUNT_PASS_STEP,
-          GUEST_TOUR_STEPS[1],
-          GUEST_TOUR_STEPS[2],
-          GUEST_TOUR_STEPS[3],
-        ]
+      ? PENDING_TOUR_STEPS
       : GUEST_TOUR_STEPS;
   const safeStepIndex = Math.max(0, Math.min(stepIndex, activeSteps.length - 1));
   const step = activeSteps[safeStepIndex] ?? activeSteps[0];
@@ -550,7 +552,9 @@ export function SpotlightVoiceGuide({
 
     const measure = () => {
       if (cancelled) return;
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      setViewport((prev) => (prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh }));
       const el = findTargetEl();
       if (!el) {
         setRect(null);
@@ -616,7 +620,15 @@ export function SpotlightVoiceGuide({
     window.addEventListener('resize', measure);
     window.addEventListener('scroll', measure, { passive: true });
 
-    const observer = new MutationObserver(measure);
+    const observer = new MutationObserver((mutations) => {
+      const hasExternalChange = mutations.some((m) => {
+        const targetEl = m.target instanceof Element ? m.target : m.target.parentElement;
+        return !targetEl?.closest('[data-spotlight-overlay="true"]');
+      });
+      if (hasExternalChange) {
+        measure();
+      }
+    });
     observer.observe(document.body, { childList: true, subtree: true });
 
     return () => {
@@ -693,6 +705,7 @@ export function SpotlightVoiceGuide({
       <AnimatePresence>
         {active && (
           <div
+            data-spotlight-overlay="true"
             className="fixed inset-0 z-[80] pointer-events-none"
             aria-live="polite"
             role="dialog"
