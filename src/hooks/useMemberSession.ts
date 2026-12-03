@@ -1,0 +1,964 @@
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type Timestamp,
+} from 'firebase/firestore';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  canUpgradePackage,
+  PACKAGE_COMMISSIONS,
+  type PackageId,
+} from '../constants/packages';
+import type { WithdrawRecord } from './useWallet';
+import { normalizeTzPhone } from './useWalletAffiliate';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  isFirestoreUnavailableError,
+  OperationType,
+} from '../lib/firebase';
+
+export interface MemberProfile {
+  uid: string;
+  username: string;
+  email?: string;
+  fullName: string;
+  phone: string;
+  packageId: PackageId;
+  activationStatus: 'unpaid' | 'pending_payment' | 'active';
+  lastOrderId?: string;
+  invitedByCode?: string;
+  commissionEarned: number;
+  lastClaimedCommissionId?: string;
+  profit: number;
+  balance: number;
+  watchedIds: number[];
+  createdAt?: string;
+}
+
+export interface CommissionRecord {
+  id: string;
+  recipientUid: string;
+  buyerUid: string;
+  buyerUsername: string;
+  packageId: PackageId;
+  level: 1 | 2 | 3;
+  amount: number;
+  orderId: string;
+  status: 'earned' | 'claimed';
+  createdAt: string;
+}
+
+export interface TeamMemberRecord {
+  uid: string;
+  username: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  packageId: PackageId;
+  activationStatus: 'unpaid' | 'pending_payment' | 'active';
+  level: 1 | 2 | 3;
+  invitedByCode?: string;
+  createdAt: string;
+}
+
+export function formatMemberReferralLink(username: string): string {
+  return `https://adcentertz.com/ref/${normalizeUsername(username)}`;
+}
+
+const LOCAL_WALLET_KEY = 'adscenter_wallet_v2';
+const REF_CAPTURE_KEY = 'adscenter_invited_by_v1';
+
+interface GuestWalletState {
+  profit: number;
+  balance: number;
+  watchedIds: number[];
+  withdrawHistory: WithdrawRecord[];
+}
+
+const INITIAL_GUEST_WALLET: GuestWalletState = {
+  profit: 0,
+  balance: 0,
+  watchedIds: [],
+  withdrawHistory: [],
+};
+
+function loadGuestWallet(): GuestWalletState {
+  if (typeof window === 'undefined') return INITIAL_GUEST_WALLET;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WALLET_KEY);
+    if (!raw) return INITIAL_GUEST_WALLET;
+    const parsed = JSON.parse(raw) as Partial<GuestWalletState>;
+    return {
+      profit: typeof parsed.profit === 'number' && parsed.profit >= 0 ? parsed.profit : 0,
+      balance: typeof parsed.balance === 'number' && parsed.balance >= 0 ? parsed.balance : 0,
+      watchedIds: Array.isArray(parsed.watchedIds) ? parsed.watchedIds : [],
+      withdrawHistory: Array.isArray(parsed.withdrawHistory) ? parsed.withdrawHistory : [],
+    };
+  } catch {
+    return INITIAL_GUEST_WALLET;
+  }
+}
+
+export function normalizeUsername(input: string): string {
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '');
+}
+
+function captureUrlRef(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const queryRef = params.get('ref');
+    const pathMatch = window.location.pathname.match(/\/ref\/([a-zA-Z0-9_]+)/i);
+    const rawRef = queryRef || (pathMatch ? pathMatch[1] : '');
+    if (rawRef) {
+      const clean = normalizeUsername(rawRef);
+      if (clean.length >= 3 && clean.length <= 24) {
+        window.localStorage.setItem(REF_CAPTURE_KEY, clean);
+        return clean;
+      }
+    }
+    const stored = window.localStorage.getItem(REF_CAPTURE_KEY);
+    return stored ? normalizeUsername(stored) : '';
+  } catch {
+    return '';
+  }
+}
+
+function identifierToAuthEmail(identifier: string): string {
+  const trimmed = identifier.trim().toLowerCase();
+  if (trimmed.includes('@')) {
+    return trimmed;
+  }
+  const clean = normalizeUsername(trimmed);
+  return `${clean}@member.adscenter.local`;
+}
+
+export function mapAuthErrorToSwahili(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'Username hii tayari inatumika. Chagua username nyingine au ingia kwenye akaunti yako.';
+    case 'auth/invalid-email':
+      return 'Username au barua pepe si sahihi. Tumia herufi na namba bila alama za ajabu.';
+    case 'auth/weak-password':
+      return 'Neno la siri linapaswa kuwa na angalau herufi au namba 6.';
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return 'Username au neno la siri si sahihi. Hakikisha umeandika kwa usahihi.';
+    case 'auth/too-many-requests':
+      return 'Umejaribu mara nyingi kwa muda mfupi. Tafadhali subiri dakika chache kisha ujaribu tena.';
+    case 'auth/popup-closed-by-user':
+      return 'Dirisha la kuingia na Google lilifungwa kabla ya kukamilika.';
+    case 'auth/popup-blocked':
+      return 'Kivinjari kimezuia dirisha la Google. Ruhusu pop-ups kisha ujaribu tena.';
+    case 'auth/operation-not-allowed':
+      return 'Ingia na Google iko tayari kutumika sasa hivi. Ili kutumia Username & Password, washa Email/Password kwenye Firebase Console ya mradi huu.';
+    case 'auth/network-request-failed':
+    case 'unavailable':
+      return 'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.';
+    default:
+      return 'Imeshindwa kukamilisha hatua ya akaunti. Tafadhali jaribu tena.';
+  }
+}
+
+function timestampToIso(value: unknown): string {
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toDate' in value &&
+    typeof (value as Timestamp).toDate === 'function'
+  ) {
+    return (value as Timestamp).toDate().toISOString();
+  }
+  if (typeof value === 'string') return value;
+  return new Date().toISOString();
+}
+
+export function useMemberSession() {
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profile, setProfile] = useState<MemberProfile | null>(null);
+  const [memberWithdrawals, setMemberWithdrawals] = useState<WithdrawRecord[]>([]);
+  const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
+  const [teamByLevel, setTeamByLevel] = useState<{
+    l1: TeamMemberRecord[];
+    l2: TeamMemberRecord[];
+    l3: TeamMemberRecord[];
+  }>({ l1: [], l2: [], l3: [] });
+  const [capturedRef, setCapturedRef] = useState<string>(captureUrlRef);
+  const [guestWallet, setGuestWallet] = useState<GuestWalletState>(loadGuestWallet);
+  const claimingIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setCapturedRef(captureUrlRef());
+  }, []);
+
+  // Persist guest wallet when signed out
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LOCAL_WALLET_KEY, JSON.stringify(guestWallet));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [guestWallet]);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setProfile(null);
+        setMemberWithdrawals([]);
+        setCommissions([]);
+        setTeamByLevel({ l1: [], l2: [], l3: [] });
+        claimingIdsRef.current.clear();
+        setProfileLoading(false);
+      } else {
+        setProfileLoading(true);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Listen to authenticated user's Firestore profile, withdrawals & commissions
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+
+    const userPath = `users/${firebaseUser.uid}`;
+    const userRef = doc(db, 'users', firebaseUser.uid);
+
+    const unsubProfile = onSnapshot(
+      userRef,
+      (snap) => {
+        setProfileLoading(false);
+        if (!snap.exists()) {
+          setProfile(null);
+          return;
+        }
+        const data = snap.data();
+        setProfile({
+          uid: String(data.uid ?? firebaseUser.uid),
+          username: String(data.username ?? ''),
+          email: typeof data.email === 'string' ? data.email : undefined,
+          fullName: String(data.fullName ?? ''),
+          phone: String(data.phone ?? ''),
+          packageId: (data.packageId as PackageId) ?? 'starter',
+          activationStatus:
+            (data.activationStatus as MemberProfile['activationStatus']) ?? 'unpaid',
+          lastOrderId: typeof data.lastOrderId === 'string' ? data.lastOrderId : undefined,
+          invitedByCode: typeof data.invitedByCode === 'string' ? data.invitedByCode : undefined,
+          commissionEarned:
+            typeof data.commissionEarned === 'number' ? data.commissionEarned : 0,
+          lastClaimedCommissionId:
+            typeof data.lastClaimedCommissionId === 'string'
+              ? data.lastClaimedCommissionId
+              : undefined,
+          profit: typeof data.profit === 'number' ? data.profit : 0,
+          balance: typeof data.balance === 'number' ? data.balance : 0,
+          watchedIds: Array.isArray(data.watchedIds)
+            ? data.watchedIds.filter((id): id is number => typeof id === 'number')
+            : [],
+          createdAt: timestampToIso(data.createdAt),
+        });
+      },
+      (error) => {
+        setProfileLoading(false);
+        if (isFirestoreUnavailableError(error)) return;
+        handleFirestoreError(error, OperationType.GET, userPath);
+      },
+    );
+
+    const withdrawalsPath = `users/${firebaseUser.uid}/withdrawals`;
+    const withdrawalsQuery = query(
+      collection(db, 'users', firebaseUser.uid, 'withdrawals'),
+      where('userId', '==', firebaseUser.uid),
+    );
+
+    const unsubWithdrawals = onSnapshot(
+      withdrawalsQuery,
+      (snap) => {
+        const items: WithdrawRecord[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: String(d.id ?? docSnap.id),
+            amount: typeof d.amount === 'number' ? d.amount : 0,
+            date: timestampToIso(d.createdAt),
+            status: d.status === 'approved' ? 'approved' : 'pending',
+          };
+        });
+        items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        setMemberWithdrawals(items);
+      },
+      (error) => {
+        if (isFirestoreUnavailableError(error)) return;
+        handleFirestoreError(error, OperationType.LIST, withdrawalsPath);
+      },
+    );
+
+    const commissionsPath = 'commissions';
+    const commissionsQuery = query(
+      collection(db, 'commissions'),
+      where('recipientUid', '==', firebaseUser.uid),
+    );
+
+    const unsubCommissions = onSnapshot(
+      commissionsQuery,
+      (snap) => {
+        const items: CommissionRecord[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
+          return {
+            id: String(d.id ?? docSnap.id),
+            recipientUid: String(d.recipientUid ?? ''),
+            buyerUid: String(d.buyerUid ?? ''),
+            buyerUsername: String(d.buyerUsername ?? ''),
+            packageId: (d.packageId as PackageId) ?? 'starter',
+            level: lvl,
+            amount: typeof d.amount === 'number' ? d.amount : 0,
+            orderId: String(d.orderId ?? ''),
+            status: d.status === 'claimed' ? 'claimed' : 'earned',
+            createdAt: timestampToIso(d.createdAt),
+          };
+        });
+        items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setCommissions(items);
+      },
+      (error) => {
+        if (isFirestoreUnavailableError(error)) return;
+        handleFirestoreError(error, OperationType.LIST, commissionsPath);
+      },
+    );
+
+    const mapTeamSnap = (
+      docs: Array<{ id: string; data: () => Record<string, unknown> }>,
+      level: 1 | 2 | 3,
+    ): TeamMemberRecord[] =>
+      docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          uid: String(d.uid ?? docSnap.id),
+          username: String(d.username ?? ''),
+          fullName: String(d.fullName ?? ''),
+          phone: String(d.phone ?? ''),
+          email: String(d.email ?? `${String(d.username ?? 'member')}@adcentertz.com`),
+          packageId: (d.packageId as PackageId) ?? 'starter',
+          activationStatus:
+            (d.activationStatus as TeamMemberRecord['activationStatus']) ?? 'unpaid',
+          level,
+          invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
+          createdAt: timestampToIso(d.createdAt),
+        };
+      });
+
+    const unsubTeam1 = onSnapshot(
+      query(collection(db, 'team_members'), where('upline1Uid', '==', firebaseUser.uid)),
+      (snap) => {
+        setTeamByLevel((prev) => ({ ...prev, l1: mapTeamSnap(snap.docs, 1) }));
+      },
+      (error) => {
+        if (isFirestoreUnavailableError(error)) return;
+        handleFirestoreError(error, OperationType.LIST, 'team_members');
+      },
+    );
+
+    const unsubTeam2 = onSnapshot(
+      query(collection(db, 'team_members'), where('upline2Uid', '==', firebaseUser.uid)),
+      (snap) => {
+        setTeamByLevel((prev) => ({ ...prev, l2: mapTeamSnap(snap.docs, 2) }));
+      },
+      (error) => {
+        if (isFirestoreUnavailableError(error)) return;
+        handleFirestoreError(error, OperationType.LIST, 'team_members');
+      },
+    );
+
+    const unsubTeam3 = onSnapshot(
+      query(collection(db, 'team_members'), where('upline3Uid', '==', firebaseUser.uid)),
+      (snap) => {
+        setTeamByLevel((prev) => ({ ...prev, l3: mapTeamSnap(snap.docs, 3) }));
+      },
+      (error) => {
+        if (isFirestoreUnavailableError(error)) return;
+        handleFirestoreError(error, OperationType.LIST, 'team_members');
+      },
+    );
+
+    return () => {
+      unsubProfile();
+      unsubWithdrawals();
+      unsubCommissions();
+      unsubTeam1();
+      unsubTeam2();
+      unsubTeam3();
+    };
+  }, [authReady, firebaseUser]);
+
+  // Atomically claim any earned referral commissions into user's wallet
+  useEffect(() => {
+    if (!auth.currentUser || !profile) return;
+    const pending = commissions.find(
+      (c) => c.status === 'earned' && !claimingIdsRef.current.has(c.id),
+    );
+    if (!pending) return;
+
+    claimingIdsRef.current.add(pending.id);
+    const uid = auth.currentUser.uid;
+    const claimPath = `commissions/${pending.id}`;
+
+    (async () => {
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'commissions', pending.id), {
+          status: 'claimed',
+          claimedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'users', uid), {
+          commissionEarned: profile.commissionEarned + pending.amount,
+          profit: profile.profit + pending.amount,
+          balance: profile.balance + pending.amount,
+          lastClaimedCommissionId: pending.id,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } catch (error) {
+        claimingIdsRef.current.delete(pending.id);
+        if (isFirestoreUnavailableError(error)) return;
+        handleFirestoreError(error, OperationType.UPDATE, claimPath);
+      }
+    })();
+  }, [commissions, profile]);
+
+  const createProfileDoc = useCallback(
+    async (
+      uid: string,
+      payload: {
+        username: string;
+        email?: string;
+        fullName: string;
+        phone: string;
+        packageId: PackageId;
+        invitedByCode?: string;
+      },
+    ) => {
+      const normalizedPhone = normalizeTzPhone(payload.phone);
+      const cleanUsername = normalizeUsername(payload.username);
+      if (!normalizedPhone) {
+        throw new Error('Weka namba sahihi ya simu ya Tanzania (07XXXXXXXX au 06XXXXXXXX).');
+      }
+      if (cleanUsername.length < 3 || cleanUsername.length > 24) {
+        throw new Error('Username inapaswa kuwa na herufi au namba 3 hadi 24.');
+      }
+
+      const trimmedEmail = payload.email?.trim().toLowerCase() || '';
+      const authEmailFallback =
+        auth.currentUser?.email && !auth.currentUser.email.endsWith('.local')
+          ? auth.currentUser.email.toLowerCase()
+          : '';
+      const contactEmail =
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)
+          ? trimmedEmail
+          : authEmailFallback || `${cleanUsername}@adcentertz.com`;
+
+      let validParentCode: string | undefined;
+      let upline1Uid: string | undefined;
+      let upline2Uid: string | undefined;
+      let upline3Uid: string | undefined;
+
+      const rawInvite = normalizeUsername(payload.invitedByCode ?? capturedRef);
+      if (rawInvite && rawInvite !== cleanUsername && rawInvite.length >= 3) {
+        try {
+          const ref1Snap = await getDoc(doc(db, 'referrals', rawInvite));
+          if (ref1Snap.exists()) {
+            const d1 = ref1Snap.data();
+            const uid1 = String(d1.ownerUid ?? '');
+            if (uid1 && uid1 !== uid) {
+              validParentCode = rawInvite;
+              upline1Uid = uid1;
+
+              const p2Code = typeof d1.parentCode === 'string' ? d1.parentCode : '';
+              if (p2Code) {
+                const ref2Snap = await getDoc(doc(db, 'referrals', p2Code));
+                if (ref2Snap.exists()) {
+                  const d2 = ref2Snap.data();
+                  const uid2 = String(d2.ownerUid ?? '');
+                  if (uid2 && uid2 !== uid && uid2 !== uid1) {
+                    upline2Uid = uid2;
+
+                    const p3Code = typeof d2.parentCode === 'string' ? d2.parentCode : '';
+                    if (p3Code) {
+                      const ref3Snap = await getDoc(doc(db, 'referrals', p3Code));
+                      if (ref3Snap.exists()) {
+                        const d3 = ref3Snap.data();
+                        const uid3 = String(d3.ownerUid ?? '');
+                        if (uid3 && uid3 !== uid && uid3 !== uid1 && uid3 !== uid2) {
+                          upline3Uid = uid3;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore invalid invite lookup errors
+        }
+      }
+
+      const seedProfit = Math.max(0, Math.round(guestWallet.profit));
+      const seedBalance = Math.max(0, Math.round(guestWallet.balance));
+      const seedWatched = guestWallet.watchedIds.slice(0, 100);
+
+      const userPath = `users/${uid}`;
+      try {
+        const batch = writeBatch(db);
+
+        const userDoc: Record<string, unknown> = {
+          uid,
+          username: cleanUsername,
+          email: contactEmail,
+          fullName: payload.fullName.trim().slice(0, 80),
+          phone: normalizedPhone,
+          packageId: payload.packageId,
+          activationStatus: 'unpaid',
+          commissionEarned: 0,
+          profit: seedProfit,
+          balance: seedBalance,
+          watchedIds: seedWatched,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (validParentCode) {
+          userDoc.invitedByCode = validParentCode;
+        }
+        batch.set(doc(db, 'users', uid), userDoc);
+
+        const refDoc: Record<string, unknown> = {
+          code: cleanUsername,
+          ownerUid: uid,
+          ownerUsername: cleanUsername,
+          createdAt: serverTimestamp(),
+        };
+        if (validParentCode) {
+          refDoc.parentCode = validParentCode;
+        }
+        batch.set(doc(db, 'referrals', cleanUsername), refDoc);
+
+        const teamDoc: Record<string, unknown> = {
+          uid,
+          username: cleanUsername,
+          fullName: payload.fullName.trim().slice(0, 80),
+          phone: normalizedPhone,
+          email: contactEmail,
+          packageId: payload.packageId,
+          activationStatus: 'unpaid',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (validParentCode && upline1Uid) {
+          teamDoc.invitedByCode = validParentCode;
+          teamDoc.upline1Uid = upline1Uid;
+          if (upline2Uid) teamDoc.upline2Uid = upline2Uid;
+          if (upline3Uid) teamDoc.upline3Uid = upline3Uid;
+        }
+        batch.set(doc(db, 'team_members', uid), teamDoc);
+
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, userPath);
+      }
+    },
+    [capturedRef, guestWallet.balance, guestWallet.profit, guestWallet.watchedIds],
+  );
+
+  const signUpWithUsername = useCallback(
+    async (payload: {
+      username: string;
+      email?: string;
+      password: string;
+      fullName: string;
+      phone: string;
+      packageId: PackageId;
+      invitedByCode?: string;
+    }) => {
+      const cleanUsername = normalizeUsername(payload.username);
+      if (cleanUsername.length < 3 || cleanUsername.length > 24) {
+        throw new Error('Username inapaswa kuwa na herufi au namba 3 hadi 24.');
+      }
+      if (payload.password.length < 6) {
+        throw new Error('Neno la siri linapaswa kuwa na angalau herufi au namba 6.');
+      }
+      const normalizedPhone = normalizeTzPhone(payload.phone);
+      if (!normalizedPhone) {
+        throw new Error('Weka namba sahihi ya simu ya Tanzania (mfano 07XXXXXXXX au 06XXXXXXXX).');
+      }
+
+      const authEmail = identifierToAuthEmail(cleanUsername);
+      const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
+      await createProfileDoc(cred.user.uid, {
+        username: cleanUsername,
+        email: payload.email,
+        fullName: payload.fullName,
+        phone: normalizedPhone,
+        packageId: payload.packageId,
+        invitedByCode: payload.invitedByCode,
+      });
+    },
+    [createProfileDoc],
+  );
+
+  const signInWithUsername = useCallback(async (identifier: string, password: string) => {
+    const email = identifierToAuthEmail(identifier);
+    await signInWithEmailAndPassword(auth, email, password);
+  }, []);
+
+  const signInWithGoogle = useCallback(async () => {
+    await signInWithPopup(auth, googleProvider);
+  }, []);
+
+  const completeGoogleProfile = useCallback(
+    async (payload: {
+      username: string;
+      email?: string;
+      fullName: string;
+      phone: string;
+      packageId: PackageId;
+      invitedByCode?: string;
+    }) => {
+      if (!auth.currentUser) {
+        throw new Error('Tafadhali ingia kwanza kabla ya kukamilisha taarifa.');
+      }
+      await createProfileDoc(auth.currentUser.uid, payload);
+    },
+    [createProfileDoc],
+  );
+
+  const syncTeamMemberFields = useCallback(
+    async (uid: string, patch: Record<string, unknown>) => {
+      try {
+        const snap = await getDoc(doc(db, 'team_members', uid));
+        if (snap.exists()) {
+          await updateDoc(doc(db, 'team_members', uid), {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-blocking team directory sync
+      }
+    },
+    [],
+  );
+
+  const updateMemberProfile = useCallback(
+    async (payload: { fullName: string; phone: string; packageId: PackageId }) => {
+      if (!auth.currentUser || !profile) return;
+      const normalizedPhone = normalizeTzPhone(payload.phone);
+      if (!normalizedPhone) {
+        throw new Error('Weka namba sahihi ya simu ya Tanzania.');
+      }
+      const userPath = `users/${auth.currentUser.uid}`;
+      const patch: Record<string, unknown> = {
+        fullName: payload.fullName.trim().slice(0, 80),
+        phone: normalizedPhone,
+        updatedAt: serverTimestamp(),
+      };
+      if (profile.activationStatus !== 'active') {
+        patch.packageId = payload.packageId;
+      }
+      try {
+        await updateDoc(doc(db, 'users', auth.currentUser.uid), patch);
+        await syncTeamMemberFields(auth.currentUser.uid, {
+          fullName: payload.fullName.trim().slice(0, 80),
+          phone: normalizedPhone,
+          ...(profile.activationStatus !== 'active' ? { packageId: payload.packageId } : {}),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, userPath);
+      }
+    },
+    [profile, syncTeamMemberFields],
+  );
+
+  const updateSelectedPackage = useCallback(
+    async (packageId: PackageId) => {
+      if (!auth.currentUser || !profile || profile.activationStatus === 'active') return;
+      const userPath = `users/${auth.currentUser.uid}`;
+      try {
+        await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+          packageId,
+          updatedAt: serverTimestamp(),
+        });
+        await syncTeamMemberFields(auth.currentUser.uid, { packageId });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, userPath);
+      }
+    },
+    [profile, syncTeamMemberFields],
+  );
+
+  const markPaymentPending = useCallback(
+    async (orderId: string, packageId: PackageId) => {
+      if (!auth.currentUser || !profile) return;
+      const userPath = `users/${auth.currentUser.uid}`;
+      if (profile.activationStatus === 'active') {
+        if (!canUpgradePackage(profile.packageId, packageId)) {
+          throw new Error('Huwezi kushusha daraja la package. Chagua daraja la juu pekee.');
+        }
+        try {
+          await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+            lastOrderId: orderId,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, userPath);
+        }
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+          packageId,
+          activationStatus: 'pending_payment',
+          lastOrderId: orderId,
+          updatedAt: serverTimestamp(),
+        });
+        await syncTeamMemberFields(auth.currentUser.uid, {
+          packageId,
+          activationStatus: 'pending_payment',
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, userPath);
+      }
+    },
+    [profile, syncTeamMemberFields],
+  );
+
+  const markActivated = useCallback(
+    async (orderId?: string, targetPackageId?: PackageId) => {
+      if (!auth.currentUser || !profile) return;
+      const paidPkg = targetPackageId ?? profile.packageId;
+      const effectiveOrderId = orderId || profile.lastOrderId;
+      if (!effectiveOrderId) return;
+
+      const isUpgrade = profile.activationStatus === 'active';
+      if (isUpgrade && !canUpgradePackage(profile.packageId, paidPkg)) {
+        throw new Error('Huwezi kushusha daraja la package.');
+      }
+
+      const uid = auth.currentUser.uid;
+      const userPath = `users/${uid}`;
+
+      try {
+        const batch = writeBatch(db);
+        if (isUpgrade) {
+          batch.update(doc(db, 'users', uid), {
+            packageId: paidPkg,
+            lastOrderId: effectiveOrderId,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.update(doc(db, 'users', uid), {
+            activationStatus: 'active',
+            packageId: paidPkg,
+            lastOrderId: effectiveOrderId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // Resolve up to 3 upline levels and create exact commission payouts for buyer's paid package
+        const schedule = PACKAGE_COMMISSIONS[paidPkg];
+        const amounts: [number, number, number] = [
+          schedule.level1,
+          schedule.level2,
+          schedule.level3,
+        ];
+
+        let nextCode = profile.invitedByCode;
+        const seenUids = new Set<string>([uid]);
+
+        for (let idx = 0; idx < 3; idx++) {
+          if (!nextCode) break;
+          const refSnap = await getDoc(doc(db, 'referrals', nextCode));
+          if (!refSnap.exists()) break;
+          const refData = refSnap.data();
+          const recipientUid = String(refData.ownerUid ?? '');
+          const level = (idx + 1) as 1 | 2 | 3;
+
+          if (recipientUid && !seenUids.has(recipientUid)) {
+            seenUids.add(recipientUid);
+            const commissionId = `${uid}_${paidPkg}_L${level}`;
+            const existingComm = await getDoc(doc(db, 'commissions', commissionId));
+            if (!existingComm.exists()) {
+              batch.set(doc(db, 'commissions', commissionId), {
+                id: commissionId,
+                recipientUid,
+                buyerUid: uid,
+                buyerUsername: profile.username,
+                packageId: paidPkg,
+                level,
+                amount: amounts[idx],
+                orderId: effectiveOrderId,
+                status: 'earned',
+                createdAt: serverTimestamp(),
+              });
+            }
+          }
+
+          nextCode = typeof refData.parentCode === 'string' ? refData.parentCode : undefined;
+        }
+
+        await batch.commit();
+        await syncTeamMemberFields(uid, {
+          activationStatus: 'active',
+          packageId: paidPkg,
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, userPath);
+      }
+    },
+    [profile, syncTeamMemberFields],
+  );
+
+  const creditReward = useCallback(
+    async (videoId: number, amount: number) => {
+      const safeAmount = Math.min(10000, Math.max(0, Math.round(amount)));
+      if (safeAmount <= 0) return;
+
+      if (auth.currentUser && profile) {
+        const userPath = `users/${auth.currentUser.uid}`;
+        const nextWatched = profile.watchedIds.includes(videoId)
+          ? profile.watchedIds
+          : [...profile.watchedIds, videoId].slice(0, 100);
+        try {
+          await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+            profit: profile.profit + safeAmount,
+            balance: profile.balance + safeAmount,
+            watchedIds: nextWatched,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, userPath);
+        }
+        return;
+      }
+
+      setGuestWallet((prev) => ({
+        ...prev,
+        profit: prev.profit + safeAmount,
+        balance: prev.balance + safeAmount,
+        watchedIds: prev.watchedIds.includes(videoId)
+          ? prev.watchedIds
+          : [...prev.watchedIds, videoId],
+      }));
+    },
+    [profile],
+  );
+
+  const recordWithdrawAttempt = useCallback(
+    async (amount: number) => {
+      const safeAmount = Math.round(amount);
+      if (!safeAmount || safeAmount <= 0) return;
+      const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+      const txId = `AC${Date.now().toString().slice(-7)}${rand}`;
+
+      if (auth.currentUser && profile) {
+        const batchPath = `users/${auth.currentUser.uid}/withdrawals/${txId}`;
+        try {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'users', auth.currentUser.uid, 'withdrawals', txId), {
+            id: txId,
+            userId: auth.currentUser.uid,
+            amount: safeAmount,
+            phone: profile.phone,
+            status: 'pending',
+            createdAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', auth.currentUser.uid), {
+            balance: Math.max(0, profile.balance - safeAmount),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, batchPath);
+        }
+        return;
+      }
+
+      const record: WithdrawRecord = {
+        id: txId,
+        amount: safeAmount,
+        date: new Date().toISOString(),
+        status: 'pending',
+      };
+      setGuestWallet((prev) => ({
+        ...prev,
+        balance: Math.max(0, prev.balance - safeAmount),
+        withdrawHistory: [record, ...prev.withdrawHistory],
+      }));
+    },
+    [profile],
+  );
+
+  const logout = useCallback(async () => {
+    await signOut(auth);
+  }, []);
+
+  const teamMembers = [...teamByLevel.l1, ...teamByLevel.l2, ...teamByLevel.l3].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+
+  return {
+    firebaseUser,
+    authReady,
+    profileLoading,
+    profile,
+    capturedRef,
+    needsProfileSetup: Boolean(authReady && firebaseUser && !profileLoading && !profile),
+    profit: profile ? profile.profit : guestWallet.profit,
+    balance: profile ? profile.balance : guestWallet.balance,
+    watchedIds: profile ? profile.watchedIds : guestWallet.watchedIds,
+    withdrawHistory: profile ? memberWithdrawals : guestWallet.withdrawHistory,
+    commissions,
+    teamMembers,
+    signUpWithUsername,
+    signInWithUsername,
+    signInWithGoogle,
+    completeGoogleProfile,
+    updateMemberProfile,
+    updateSelectedPackage,
+    markPaymentPending,
+    markActivated,
+    creditReward,
+    recordWithdrawAttempt,
+    logout,
+  };
+}

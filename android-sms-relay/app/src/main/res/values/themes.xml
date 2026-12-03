@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AdsCenterRelay" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">#0A1931</item>
+        <item name="colorPrimaryDark">#050E1F</item>
+        <item name="colorAccent">#155EEF</item>
+    </style>
+</resources>

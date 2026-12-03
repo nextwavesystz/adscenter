@@ -1,14 +1,23 @@
 import { ArrowRight, Play, ShieldCheck, Sparkles, TrendingUp, Volume2, Wallet } from 'lucide-react';
 import { motion } from 'motion/react';
-import { REGISTER_URL } from '../constants/config';
+import { OS_EASE, OS_SPRING_CONTROL, OS_SPRING_PAGE, OS_TAP } from '../utils/motion';
 import { unlockAudio } from '../utils/sound';
 
 interface WelcomeScreenProps {
+  accountLabel?: string;
   onEnter: () => void;
   onReplayGuide?: () => void;
+  onOpenRegister: () => void;
+  onOpenAdmin?: () => void;
 }
 
-export function WelcomeScreen({ onEnter, onReplayGuide }: WelcomeScreenProps) {
+export function WelcomeScreen({
+  accountLabel,
+  onEnter,
+  onReplayGuide,
+  onOpenRegister,
+  onOpenAdmin,
+}: WelcomeScreenProps) {
   const handleStart = () => {
     unlockAudio();
     onEnter();
@@ -18,9 +27,9 @@ export function WelcomeScreen({ onEnter, onReplayGuide }: WelcomeScreenProps) {
     <motion.section
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      exit={{ opacity: 0, y: -16 }}
-      transition={{ duration: 0.35, ease: 'easeOut' }}
-      className="relative flex min-h-screen flex-col justify-between overflow-hidden bg-[#050E1F] text-white"
+      exit={{ opacity: 0, y: -10, scale: 0.994 }}
+      transition={OS_SPRING_PAGE}
+      className="transform-gpu relative flex min-h-screen flex-col justify-between overflow-hidden bg-[#050E1F] text-white"
     >
       {/* Atmospheric Navy Depth Layers */}
       <div
@@ -52,35 +61,41 @@ export function WelcomeScreen({ onEnter, onReplayGuide }: WelcomeScreenProps) {
 
         <div className="flex items-center gap-2.5">
           {onReplayGuide && (
-            <button
+            <motion.button
+              whileTap={OS_TAP}
+              transition={OS_SPRING_CONTROL}
               type="button"
               onClick={() => {
                 unlockAudio();
                 onReplayGuide();
               }}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-sky-400/30 bg-[#0B2249]/80 px-3.5 py-2 text-xs font-semibold text-sky-200 backdrop-blur-md transition hover:border-sky-300/50 hover:bg-[#113166] hover:text-white"
+              className="transform-gpu inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-sky-400/30 bg-[#0B2249]/80 px-3.5 py-2 text-xs font-semibold text-sky-200 backdrop-blur-md transition-colors hover:border-sky-300/50 hover:bg-[#113166] hover:text-white"
             >
               <Volume2 className="size-3.5 text-sky-300" aria-hidden="true" />
               <span>Mwongozo</span>
-            </button>
+            </motion.button>
           )}
-          <a
-            href={REGISTER_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-10 items-center rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-blue-100 backdrop-blur-md transition hover:border-sky-300/40 hover:bg-white/10 hover:text-white"
+          <motion.button
+            whileTap={OS_TAP}
+            transition={OS_SPRING_CONTROL}
+            type="button"
+            onClick={() => {
+              unlockAudio();
+              onOpenRegister();
+            }}
+            className="transform-gpu inline-flex min-h-10 items-center rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-blue-100 backdrop-blur-md transition-colors hover:border-sky-300/40 hover:bg-white/10 hover:text-white"
           >
-            Fungua Account
-          </a>
+            {accountLabel || 'Fungua / Ingia'}
+          </motion.button>
         </div>
       </header>
 
       {/* Center Editorial Hero */}
       <div className="relative z-10 mx-auto flex w-full max-w-[1120px] flex-1 flex-col items-center justify-center px-5 py-10 text-center sm:px-8">
         <motion.div
-          initial={{ opacity: 0, y: 16 }}
+          initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, delay: 0.05 }}
+          transition={{ duration: 0.62, delay: 0.04, ease: OS_EASE }}
           className="inline-flex items-center gap-2 rounded-xl border border-sky-400/25 bg-[#0C2147]/80 px-4 py-2 text-xs font-bold tracking-[0.22em] text-sky-300 uppercase backdrop-blur-md"
         >
           <ShieldCheck className="size-4 shrink-0 text-sky-400" aria-hidden="true" />
@@ -88,9 +103,9 @@ export function WelcomeScreen({ onEnter, onReplayGuide }: WelcomeScreenProps) {
         </motion.div>
 
         <motion.h1
-          initial={{ opacity: 0, y: 18 }}
+          initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.12 }}
+          transition={{ duration: 0.68, delay: 0.1, ease: OS_EASE }}
           className="mt-6 font-display font-extrabold tracking-tight text-white"
           style={{
             fontSize: 'clamp(2.25rem, 6.2vw, 4.5rem)',
@@ -105,9 +120,9 @@ export function WelcomeScreen({ onEnter, onReplayGuide }: WelcomeScreenProps) {
         </motion.h1>
 
         <motion.p
-          initial={{ opacity: 0, y: 18 }}
+          initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.18 }}
+          transition={{ duration: 0.68, delay: 0.16, ease: OS_EASE }}
           className="mt-5 max-w-2xl text-sm leading-relaxed text-blue-100/80 sm:text-lg"
         >
           Tazama video za wafanyabiashara waliothibitishwa; mapato yako yanaongezeka kadri
@@ -116,18 +131,19 @@ export function WelcomeScreen({ onEnter, onReplayGuide }: WelcomeScreenProps) {
 
         {/* Primary Entry CTA */}
         <motion.div
-          initial={{ opacity: 0, y: 18 }}
+          initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.24 }}
+          transition={{ duration: 0.68, delay: 0.22, ease: OS_EASE }}
           className="mt-8 flex w-full max-w-md flex-col items-center justify-center gap-3 sm:max-w-none sm:flex-row"
         >
           <motion.button
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.97 }}
+            whileHover={{ y: -2, scale: 1.01 }}
+            whileTap={OS_TAP}
+            transition={OS_SPRING_CONTROL}
             type="button"
             data-tour="welcome-start"
             onClick={handleStart}
-            className="inline-flex min-h-14 w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-[#155EEF] to-[#2563EB] px-8 py-4 font-display text-base font-extrabold tracking-wide text-white shadow-2xl shadow-blue-600/35 ring-1 ring-sky-300/30 transition hover:from-[#1D6BFF] hover:to-[#3B82F6] sm:w-auto"
+            className="transform-gpu inline-flex min-h-14 w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-[#155EEF] to-[#2563EB] px-8 py-4 font-display text-base font-extrabold tracking-wide text-white shadow-2xl shadow-blue-600/35 ring-1 ring-sky-300/30 transition-colors hover:from-[#1D6BFF] hover:to-[#3B82F6] sm:w-auto"
           >
             <span>Anza Sasa · Ingia Dashboard</span>
             <ArrowRight className="size-5" aria-hidden="true" />
@@ -136,9 +152,9 @@ export function WelcomeScreen({ onEnter, onReplayGuide }: WelcomeScreenProps) {
 
         {/* Modern 3-Card Bento Feature Strip */}
         <motion.div
-          initial={{ opacity: 0, y: 22 }}
+          initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.55, delay: 0.32 }}
+          transition={{ duration: 0.72, delay: 0.28, ease: OS_EASE }}
           className="mt-12 grid w-full gap-4 text-left sm:grid-cols-3"
         >
           <div className="rounded-2xl border border-white/10 bg-[#0A1B3B]/80 p-5 backdrop-blur-md">
@@ -181,8 +197,17 @@ export function WelcomeScreen({ onEnter, onReplayGuide }: WelcomeScreenProps) {
       </div>
 
       {/* Quiet Bottom Signature */}
-      <footer className="relative z-10 mx-auto w-full max-w-[1200px] px-5 pb-6 text-center text-xs text-blue-200/55 sm:px-8">
+      <footer className="relative z-10 mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-center gap-3 px-5 pb-6 text-center text-xs text-blue-200/55 sm:px-8">
         <span>AdsCenter · Jukwaa Salama · Watch. Earn. Repeat.</span>
+        {onOpenAdmin && (
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            className="text-blue-200/40 underline-offset-2 transition hover:text-sky-300 hover:underline"
+          >
+            Admin
+          </button>
+        )}
       </footer>
     </motion.section>
   );

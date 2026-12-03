@@ -1,6 +1,7 @@
 import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
+import { OS_EASE, OS_SPRING_CONTROL, OS_SPRING_SHEET, OS_TAP } from '../utils/motion';
 
 interface InstallAppModalProps {
   open: boolean;
@@ -61,7 +62,7 @@ export function InstallAppModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          transition={{ duration: 0.3, ease: OS_EASE }}
           onClick={onClose}
           className="fixed inset-0 z-50 flex items-end justify-center bg-[#061124]/70 p-3 backdrop-blur-md sm:items-center sm:p-4"
           role="dialog"
@@ -69,17 +70,17 @@ export function InstallAppModal({
           aria-labelledby="install-modal-title"
         >
           <motion.div
-            initial={{ opacity: 0, y: 36, scale: 0.97 }}
+            initial={{ opacity: 0, y: 26, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 28, scale: 0.97 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.85 }}
+            exit={{ opacity: 0, y: 20, scale: 0.98 }}
+            transition={OS_SPRING_SHEET}
             onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-sm rounded-[26px] border border-[#D5E0F0] bg-white p-6 text-center text-[#0A192F] shadow-2xl"
+            className="transform-gpu relative w-full max-w-sm rounded-[26px] border border-[#D5E0F0] bg-white p-6 text-center text-[#0A192F] shadow-2xl"
           >
             <button
               type="button"
               onClick={onClose}
-              className="absolute right-3.5 top-3.5 grid size-9 place-items-center rounded-full bg-[#EEF3FA] text-slate-600 transition active:scale-90 hover:bg-[#DDE6F4] hover:text-[#0A192F]"
+              className="absolute right-3.5 top-3.5 grid size-9 place-items-center rounded-full bg-[#EEF3FA] text-slate-600 transition active:scale-[0.975] hover:bg-[#DDE6F4] hover:text-[#0A192F]"
               aria-label="Funga"
             >
               <X className="size-4" />
@@ -130,11 +131,12 @@ export function InstallAppModal({
             <div className="mt-5 flex flex-col gap-2.5">
               {!isInstalled && (
                 <motion.button
-                  whileTap={{ scale: 0.97 }}
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
                   type="button"
                   disabled={installing}
                   onClick={handleInstallClick}
-                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#1049C5] disabled:opacity-60"
+                  className="transform-gpu flex min-h-11 w-full items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1049C5] disabled:opacity-60"
                 >
                   <Download className="size-4" aria-hidden="true" />
                   <span>
@@ -147,10 +149,11 @@ export function InstallAppModal({
                 </motion.button>
               )}
               <motion.button
-                whileTap={{ scale: 0.97 }}
+                whileTap={OS_TAP}
+                transition={OS_SPRING_CONTROL}
                 type="button"
                 onClick={onClose}
-                className="min-h-11 w-full rounded-2xl border border-[#D5E0F0] bg-white px-4 py-2.5 text-sm font-semibold text-[#0A192F] transition hover:bg-[#F4F7FC]"
+                className="transform-gpu min-h-11 w-full rounded-2xl border border-[#D5E0F0] bg-white px-4 py-2.5 text-sm font-semibold text-[#0A192F] transition-colors hover:bg-[#F4F7FC]"
               >
                 Funga
               </motion.button>

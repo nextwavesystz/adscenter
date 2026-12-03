@@ -1,10 +1,10 @@
 import { GoogleGenAI } from '@google/genai';
 import type { IncomingMessage, ServerResponse } from 'http';
 
-const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const TTS_MODEL = 'gemini-3.8-flash-tts';
 const VOICE_NAME = 'Kore';
 const VOICE_STYLE =
-  'Warm, natural, friendly young Tanzanian woman speaking fluent Swahili with authentic conversational intonation, soft warmth, and clear welcoming pacing — never robotic.';
+  'Soft, calm, warm, silky young Tanzanian female voice speaking fluent Swahili at a relaxed, unhurried, smooth pace. Gentle, poised, and trustworthy tone with subtle natural breaths and soothing comma pauses — never over-excited, rushed, or loud; effortlessly engaging so the listener feels relaxed and hooked.';
 
 const audioCache = new Map<string, Buffer>();
 
@@ -40,7 +40,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const body = await readJsonBody(req);
     const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
-    if (!rawText || rawText.length > 700) {
+    if (!rawText || rawText.length > 1500) {
       res.status(400).json({ error: 'Maandishi ya sauti si sahihi.' });
       return;
     }

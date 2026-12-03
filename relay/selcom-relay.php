@@ -1,0 +1,97 @@
+<?php
+header('Content-Type: application/json; charset=utf-8');
+
+$allowedPaths = [
+    '/checkout/create-order-minimal' => 'POST',
+    '/checkout/wallet-payment' => 'POST',
+    '/checkout/order-status' => 'GET',
+];
+
+$path = $_GET['path'] ?? ($_SERVER['PATH_INFO'] ?? '');
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['ping']) && $path === '') {
+    echo json_encode([
+        'ok' => true,
+        'relay' => 'ready',
+        'php' => PHP_VERSION,
+    ]);
+    exit;
+}
+
+if (!isset($allowedPaths[$path])) {
+    http_response_code(400);
+    echo json_encode(['error' => 'Invalid endpoint path']);
+    exit;
+}
+
+$expectedMethod = $allowedPaths[$path];
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== $expectedMethod) {
+    http_response_code(405);
+    echo json_encode(['error' => 'Method not allowed']);
+    exit;
+}
+
+$headersIn = function_exists('getallheaders') ? array_change_key_case(getallheaders(), CASE_LOWER) : [];
+$auth = $headersIn['x-selcom-authorization']
+    ?? $headersIn['authorization']
+    ?? $_SERVER['HTTP_X_SELCOM_AUTHORIZATION']
+    ?? $_SERVER['HTTP_AUTHORIZATION']
+    ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION']
+    ?? '';
+$digest = $headersIn['digest'] ?? ($_SERVER['HTTP_DIGEST'] ?? '');
+$digestMethod = $headersIn['digest-method'] ?? ($_SERVER['HTTP_DIGEST_METHOD'] ?? 'HS256');
+$timestamp = $headersIn['timestamp'] ?? ($_SERVER['HTTP_TIMESTAMP'] ?? '');
+$signedFields = $headersIn['signed-fields'] ?? ($_SERVER['HTTP_SIGNED_FIELDS'] ?? '');
+
+if (strpos($auth, 'SELCOM ') !== 0 || $digest === '' || $timestamp === '' || $signedFields === '') {
+    http_response_code(401);
+    echo json_encode(['error' => 'Missing signed payment headers']);
+    exit;
+}
+
+$targetUrl = 'https://apigw.selcommobile.com/v1' . $path;
+if ($path === '/checkout/order-status') {
+    $orderId = $_GET['order_id'] ?? '';
+    if (!preg_match('/^[A-Za-z0-9_-]{6,64}$/', $orderId)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'Invalid order_id']);
+        exit;
+    }
+    $targetUrl .= '?order_id=' . rawurlencode($orderId);
+}
+
+$ch = curl_init($targetUrl);
+$forwardHeaders = [
+    'Content-Type: application/json',
+    'Accept: application/json',
+    'Authorization: ' . $auth,
+    'Digest-Method: ' . $digestMethod,
+    'Digest: ' . $digest,
+    'Timestamp: ' . $timestamp,
+    'Signed-Fields: ' . $signedFields,
+];
+
+curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+curl_setopt($ch, CURLOPT_TIMEOUT, 25);
+curl_setopt($ch, CURLOPT_HTTPHEADER, $forwardHeaders);
+curl_setopt($ch, CURLOPT_USERAGENT, 'AdsCenter-Selcom-Relay/1.0');
+
+if ($expectedMethod === 'POST') {
+    $rawBody = file_get_contents('php://input');
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, $rawBody ?: '{}');
+}
+
+$responseBody = curl_exec($ch);
+$httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+$curlErr = curl_error($ch);
+curl_close($ch);
+
+if ($responseBody === false) {
+    http_response_code(502);
+    echo json_encode(['error' => 'Relay connection failed', 'detail' => $curlErr]);
+    exit;
+}
+
+http_response_code($httpCode > 0 ? $httpCode : 502);
+echo $responseBody;

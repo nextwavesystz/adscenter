@@ -1,6 +1,17 @@
+import {
+  collection,
+  limit,
+  onSnapshot,
+  query,
+  where,
+  type Timestamp,
+} from 'firebase/firestore';
 import { X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
+import { DASHBOARD_THEMES, type DashboardTierTheme } from '../constants/themes';
+import { db } from '../lib/firebase';
+import { OS_SPRING_TOAST } from '../utils/motion';
 import { playNotificationChime, unlockAudio } from '../utils/sound';
 
 const FIRST_NAMES = [
@@ -152,18 +163,55 @@ const PLACES = [
   'Babati',
 ];
 
-type AmountBracket = 'low' | 'mid' | 'upper' | 'high';
-const BRACKETS: readonly AmountBracket[] = ['low', 'mid', 'upper', 'high'];
+type AmountBracket = 'micro' | 'mid' | 'upper' | 'mill_2_3' | 'mill_4_5' | 'mill_6_7';
+const BRACKET_SCHEDULE: readonly AmountBracket[] = [
+  'mill_2_3',
+  'micro',
+  'mill_6_7',
+  'mid',
+  'mill_4_5',
+  'upper',
+  'micro',
+  'mill_6_7',
+  'mill_2_3',
+  'mid',
+  'mill_4_5',
+  'upper',
+];
+
+const TIME_LABEL_DECK: readonly string[] = [
+  'Sasa hivi',
+  'Sasa hivi',
+  'Dakika 2 zilizopita',
+  'Sasa hivi',
+  'Dakika 3 zilizopita',
+  'Dakika 1 iliyopita',
+  'Sasa hivi',
+  'Dakika 4 zilizopita',
+  'Dakika 2 zilizopita',
+  'Sasa hivi',
+  'Dakika 5 zilizopita',
+];
+
 const PREFIXES = ['786', '712', '755', '763', '678', '745', '718', '765', '754', '655', '784'];
-const SEEN_PAIRS_KEY = 'adscenter_toast_seen_pairs_v2';
+const SEEN_PAIRS_KEY = 'adscenter_toast_seen_pairs_v3';
+
+interface RealPublicPayout {
+  id: string;
+  memberName: string;
+  maskedPhone: string;
+  amount: number;
+  createdAtMs: number;
+}
 
 interface PayoutNotice {
   key: number;
   name: string;
   phone: string;
-  place: string;
+  place: string | null;
   amount: number;
-  minutesAgo: number;
+  timeLabel: string;
+  isLargeHighlight: boolean;
 }
 
 function shuffleArray<T>(items: readonly T[]): T[] {
@@ -210,32 +258,67 @@ function saveSeenPairs(seen: Set<string>): void {
   }
 }
 
+function formatRealTimeLabel(createdAtMs: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - createdAtMs) / 1000));
+  if (diffSec < 95) return 'Sasa hivi';
+  const mins = Math.floor(diffSec / 60);
+  if (mins === 1) return 'Dakika 1 iliyopita';
+  if (mins <= 59) return `Dakika ${mins} zilizopita`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs <= 23) return `Saa ${hrs} zilizopita`;
+  return 'Hivi karibuni';
+}
+
 function generateDynamicAmount(bracket: AmountBracket, recentAmounts: number[]): number {
-  const randomHundred = (min: number, max: number) => {
-    // Occasional clean thousand (~15%), mostly natural hundreds like 196,700 or 58,400
-    const step = Math.random() < 0.15 ? 1000 : 100;
+  const randomStep = (min: number, max: number, step: number) => {
     const count = Math.floor((max - min) / step) + 1;
     return min + Math.floor(Math.random() * count) * step;
   };
 
-  for (let attempt = 0; attempt < 15; attempt += 1) {
-    let candidate = 54300;
-    if (bracket === 'low') {
-      candidate = randomHundred(10200, 79800);
+  const microClean = [20000, 25000, 30000, 35000, 45000, 60000, 75000, 85000];
+  const mill23Clean = [2000000, 2350000, 2500000, 2850000, 3000000, 3450000, 3900000];
+  const mill45Clean = [4000000, 4350000, 4600000, 5000000, 5250000, 5700000, 5950000];
+  const mill67Clean = [6100000, 6500000, 6900000, 7000000, 7350000, 7650000, 7900000, 7999000];
+
+  const lastAmount = recentAmounts[0] ?? 0;
+  const lastMillionFloor = lastAmount >= 1000000 ? Math.floor(lastAmount / 1000000) : -1;
+
+  for (let attempt = 0; attempt < 18; attempt += 1) {
+    let candidate = 30000;
+    if (bracket === 'micro') {
+      candidate =
+        Math.random() < 0.35
+          ? microClean[Math.floor(Math.random() * microClean.length)]
+          : randomStep(20000, 98500, 500);
     } else if (bracket === 'mid') {
-      candidate = randomHundred(82400, 298900);
+      candidate = randomStep(105000, 495000, Math.random() < 0.25 ? 1000 : 500);
     } else if (bracket === 'upper') {
-      candidate = randomHundred(304200, 658700);
+      candidate = randomStep(520000, 1890000, Math.random() < 0.3 ? 5000 : 1000);
+    } else if (bracket === 'mill_2_3') {
+      candidate =
+        Math.random() < 0.42
+          ? mill23Clean[Math.floor(Math.random() * mill23Clean.length)]
+          : randomStep(2015000, 3985000, 5000);
+    } else if (bracket === 'mill_4_5') {
+      candidate =
+        Math.random() < 0.42
+          ? mill45Clean[Math.floor(Math.random() * mill45Clean.length)]
+          : randomStep(4015000, 5985000, 5000);
     } else {
-      candidate = Math.random() < 0.12 ? 1000000 : randomHundred(665400, 994800);
+      // Strictly capped at 7,999,000 TZS
+      candidate =
+        Math.random() < 0.45
+          ? mill67Clean[Math.floor(Math.random() * mill67Clean.length)]
+          : randomStep(6010000, 7999000, 1000);
     }
 
-    if (!recentAmounts.includes(candidate)) {
+    const candidateMillionFloor = candidate >= 1000000 ? Math.floor(candidate / 1000000) : -2;
+    if (!recentAmounts.includes(candidate) && candidateMillionFloor !== lastMillionFloor) {
       return candidate;
     }
   }
 
-  return 196700;
+  return 2750000;
 }
 
 function formatTzs(amount: number): string {
@@ -259,20 +342,90 @@ function VerifiedBlueTick() {
 
 interface PayoutToastProps {
   enabled?: boolean;
+  theme?: DashboardTierTheme;
 }
 
-export function PayoutToast({ enabled = true }: PayoutToastProps) {
+export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: PayoutToastProps) {
   const [notice, setNotice] = useState<PayoutNotice | null>(null);
   const firstDeckRef = useRef<string[]>([]);
   const surnameDeckRef = useRef<string[]>([]);
   const placeDeckRef = useRef<string[]>([]);
   const bracketDeckRef = useRef<AmountBracket[]>([]);
+  const timeDeckRef = useRef<string[]>([]);
   const lastFirstRef = useRef<string | undefined>(undefined);
   const lastSurnameRef = useRef<string | undefined>(undefined);
   const lastPlaceRef = useRef<string | undefined>(undefined);
   const lastBracketRef = useRef<AmountBracket | undefined>(undefined);
+  const lastTimeRef = useRef<string | undefined>(undefined);
   const recentAmountsRef = useRef<number[]>([]);
   const seenPairsRef = useRef<Set<string> | null>(null);
+
+  // Real approved member payouts state (from non-PII Firestore public_payouts)
+  const realPoolRef = useRef<RealPublicPayout[]>([]);
+  const priorityQueueRef = useRef<RealPublicPayout[]>([]);
+  const announcedRealIdsRef = useRef<Set<string>>(new Set());
+  const initialSnapshotDoneRef = useRef(false);
+  const realRotationDeckRef = useRef<RealPublicPayout[]>([]);
+  const burstRemainingRef = useRef<number>(Math.random() < 0.5 ? 2 : 0);
+
+  // Live subscription to approved member payouts
+  useEffect(() => {
+    const payoutsQuery = query(
+      collection(db, 'public_payouts'),
+      where('amount', '>', 0),
+      limit(50),
+    );
+
+    const unsub = onSnapshot(
+      payoutsQuery,
+      (snap) => {
+        const list: RealPublicPayout[] = snap.docs
+          .map((dSnap) => {
+            const d = dSnap.data() as Record<string, unknown>;
+            const rawTs = d.createdAt as Timestamp | undefined;
+            const createdAtMs =
+              rawTs && typeof rawTs.toMillis === 'function' ? rawTs.toMillis() : Date.now();
+            return {
+              id: String(d.id ?? dSnap.id),
+              memberName: String(d.memberName ?? '').trim(),
+              maskedPhone: String(d.maskedPhone ?? '').trim(),
+              amount: Number(d.amount ?? 0),
+              createdAtMs,
+            };
+          })
+          .filter((item) => item.memberName.length >= 2 && item.amount > 0)
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+        realPoolRef.current = list;
+        realRotationDeckRef.current = shuffleArray(list);
+
+        if (!initialSnapshotDoneRef.current) {
+          initialSnapshotDoneRef.current = true;
+          // Seed latest unseen real payouts (up to 3) so already-approved members also appear
+          for (const item of list.slice(0, 3)) {
+            if (!announcedRealIdsRef.current.has(item.id)) {
+              announcedRealIdsRef.current.add(item.id);
+              priorityQueueRef.current.push(item);
+            }
+          }
+          return;
+        }
+
+        // Any newly approved payout while user is live gets immediate priority
+        for (const item of list) {
+          if (!announcedRealIdsRef.current.has(item.id)) {
+            announcedRealIdsRef.current.add(item.id);
+            priorityQueueRef.current.unshift(item);
+          }
+        }
+      },
+      () => {
+        // Non-fatal fallback to dynamic payouts stream if offline
+      },
+    );
+
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     const handleUnlock = () => unlockAudio();
@@ -295,7 +448,34 @@ export function PayoutToast({ enabled = true }: PayoutToastProps) {
     let nextTimer: number | undefined;
     let hideTimer: number | undefined;
 
-    const createMixedNotice = (): PayoutNotice => {
+    const createNoticeFromReal = (real: RealPublicPayout, liveArrival: boolean): PayoutNotice => ({
+      key: Date.now() + Math.random(),
+      name: real.memberName,
+      phone: real.maskedPhone,
+      place: null,
+      amount: real.amount,
+      timeLabel: liveArrival ? 'Sasa hivi' : formatRealTimeLabel(real.createdAtMs),
+      isLargeHighlight: real.amount >= 2000000,
+    });
+
+    const createMixedNotice = (preferMillionAfterQuietPause: boolean): PayoutNotice => {
+      // 1. Live or newly arrived real approved referral member payout always goes first
+      const liveReal = priorityQueueRef.current.shift();
+      if (liveReal) {
+        return createNoticeFromReal(liveReal, true);
+      }
+
+      // 2. Periodically feature existing real approved members alongside the live stream
+      if (realPoolRef.current.length > 0 && Math.random() < 0.34) {
+        if (realRotationDeckRef.current.length === 0) {
+          realRotationDeckRef.current = shuffleArray(realPoolRef.current);
+        }
+        const real = realRotationDeckRef.current.shift();
+        if (real) {
+          return createNoticeFromReal(real, false);
+        }
+      }
+
       const seen = seenPairsRef.current ?? new Set<string>();
       let fullName = '';
 
@@ -321,9 +501,12 @@ export function PayoutToast({ enabled = true }: PayoutToastProps) {
       const place = drawFromDeck(placeDeckRef, PLACES, lastPlaceRef.current);
       lastPlaceRef.current = place;
 
-      let bracket = drawFromDeck(bracketDeckRef, BRACKETS, lastBracketRef.current);
-      if (lastBracketRef.current === 'low' && bracket === 'low') {
-        bracket = 'high';
+      let bracket = drawFromDeck(bracketDeckRef, BRACKET_SCHEDULE, lastBracketRef.current);
+      if (preferMillionAfterQuietPause && Math.random() < 0.35) {
+        const millChoices: AmountBracket[] = ['mill_2_3', 'mill_4_5', 'mill_6_7'].filter(
+          (b): b is AmountBracket => b !== lastBracketRef.current,
+        );
+        bracket = millChoices[Math.floor(Math.random() * millChoices.length)] ?? bracket;
       }
       lastBracketRef.current = bracket;
 
@@ -332,6 +515,8 @@ export function PayoutToast({ enabled = true }: PayoutToastProps) {
 
       const prefix = PREFIXES[Math.floor(Math.random() * PREFIXES.length)];
       const tail = String(Math.floor(100 + Math.random() * 900));
+      const timeLabel = drawFromDeck(timeDeckRef, TIME_LABEL_DECK, lastTimeRef.current);
+      lastTimeRef.current = timeLabel;
 
       return {
         key: Date.now() + Math.random(),
@@ -339,28 +524,43 @@ export function PayoutToast({ enabled = true }: PayoutToastProps) {
         phone: `+255 ${prefix}...${tail}`,
         place,
         amount,
-        minutesAgo: Math.floor(Math.random() * 6) + 1,
+        timeLabel,
+        isLargeHighlight: amount >= 2000000,
       };
     };
 
-    const scheduleNext = (delayMs: number) => {
+    const scheduleNext = (delayMs: number, afterQuietPause: boolean) => {
       nextTimer = window.setTimeout(() => {
         if (cancelled) return;
-        setNotice(createMixedNotice());
+        const nextItem = createMixedNotice(afterQuietPause);
+        setNotice(nextItem);
         playNotificationChime();
 
-        const visibleDuration = Math.round(4200 + Math.random() * 1100);
+        const isBurstMode = burstRemainingRef.current > 0;
+        const visibleDuration = isBurstMode
+          ? Math.round(2400 + Math.random() * 700)
+          : nextItem.isLargeHighlight
+            ? Math.round(3100 + Math.random() * 800)
+            : Math.round(2700 + Math.random() * 700);
+
         hideTimer = window.setTimeout(() => {
           if (cancelled) return;
           setNotice(null);
 
-          const nextDelay = Math.round(2500 + Math.random() * 7000);
-          scheduleNext(nextDelay);
+          if (burstRemainingRef.current > 0) {
+            burstRemainingRef.current -= 1;
+            const burstGap = Math.round(350 + Math.random() * 750);
+            scheduleNext(burstGap, false);
+          } else {
+            const shortPauseMs = Math.round(1600 + Math.random() * 1900);
+            burstRemainingRef.current = Math.random() < 0.65 ? Math.floor(Math.random() * 3) + 2 : 1;
+            scheduleNext(shortPauseMs, true);
+          }
         }, visibleDuration);
       }, delayMs);
     };
 
-    scheduleNext(Math.round(2000 + Math.random() * 1400));
+    scheduleNext(Math.round(450 + Math.random() * 500), false);
 
     return () => {
       cancelled = true;
@@ -381,37 +581,37 @@ export function PayoutToast({ enabled = true }: PayoutToastProps) {
         {notice && (
           <motion.div
             key={notice.key}
-            initial={{ opacity: 0, y: -24, scale: 0.94 }}
+            initial={{ opacity: 0, y: -18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -18, scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.8 }}
-            className="pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-[22px] border border-sky-400/35 bg-[#0A1931]/95 p-3.5 text-white shadow-2xl shadow-blue-950/40 backdrop-blur-xl"
+            exit={{ opacity: 0, y: -12, scale: 0.97 }}
+            transition={OS_SPRING_TOAST}
+            className={`pointer-events-auto transform-gpu flex w-full max-w-md items-start gap-3 rounded-[22px] border p-3.5 text-white shadow-2xl backdrop-blur-xl transition-colors duration-300 ${theme.toastCardClass}`}
           >
             <VerifiedBlueTick />
 
             <div className="min-w-0 flex-1 text-xs">
               <p className="font-bold text-white">
                 {notice.name}{' '}
-                <span className="font-mono font-semibold text-blue-200/85 tabular-nums">
+                <span className={`font-mono font-semibold tabular-nums ${theme.toastPhoneClass}`}>
                   ({notice.phone})
                 </span>
               </p>
               <p className="mt-0.5 font-bold leading-snug text-white">
                 ametoa{' '}
-                <span className="font-mono font-extrabold text-sky-300 tabular-nums">
+                <span className={`font-mono font-extrabold tabular-nums ${theme.toastAmountClass}`}>
                   {formatTzs(notice.amount)}
                 </span>{' '}
-                akiwa {notice.place}
+                {notice.place ? `akiwa ${notice.place}` : 'kwenye simu yake'}
               </p>
-              <p className="mt-1 text-[11px] font-semibold text-blue-100/85">
-                Dakika {notice.minutesAgo} zilizopita · Malipo yamefanikiwa
+              <p className={`mt-1 text-[11px] font-semibold ${theme.toastMetaClass}`}>
+                {notice.timeLabel} · Malipo yamefanikiwa
               </p>
             </div>
 
             <button
               type="button"
               onClick={() => setNotice(null)}
-              className="grid size-6 shrink-0 place-items-center rounded-lg text-blue-200/75 transition active:scale-90 hover:bg-[#13294E] hover:text-white"
+              className={`grid size-6 shrink-0 place-items-center rounded-lg transition-colors active:scale-[0.975] ${theme.toastCloseClass}`}
               aria-label="Funga taarifa"
             >
               <X className="size-3.5" />

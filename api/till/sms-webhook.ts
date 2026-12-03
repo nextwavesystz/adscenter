@@ -1,0 +1,136 @@
+import { safeEqualText } from '../_adminAuth';
+import type { VercelRequest, VercelResponse } from '../_selcom';
+import { getTillWebhookSecretAsync, ingestTillSmsAsync } from '../_tillSms';
+
+function parseQuery(req: VercelRequest): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (req.query) {
+    for (const [k, v] of Object.entries(req.query)) {
+      if (typeof v === 'string') result[k] = v;
+      else if (Array.isArray(v) && typeof v[0] === 'string') result[k] = v[0];
+    }
+  }
+  try {
+    const parsed = new URL(req.url || '/', 'http://localhost');
+    parsed.searchParams.forEach((v, k) => {
+      if (!(k in result)) result[k] = v;
+    });
+  } catch {
+    // Ignore URL parse edge case
+  }
+  return result;
+}
+
+async function readFlexiblePayload(req: VercelRequest): Promise<Record<string, unknown>> {
+  if (req.body && typeof req.body === 'object') {
+    return req.body as Record<string, unknown>;
+  }
+  if (typeof req.body === 'string') {
+    try {
+      const parsed = JSON.parse(req.body) as unknown;
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { message: req.body };
+    } catch {
+      return { message: req.body };
+    }
+  }
+
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (contentType.includes('application/x-www-form-urlencoded')) {
+    const params = new URLSearchParams(raw);
+    const out: Record<string, unknown> = {};
+    params.forEach((v, k) => {
+      out[k] = v;
+    });
+    return out;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { message: raw };
+  } catch {
+    return { message: raw };
+  }
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  try {
+    const rawBodyObj = await readFlexiblePayload(req);
+    const q = parseQuery(req);
+
+    const hSms = req.headers['x-sms-secret'];
+    const hWebhook = req.headers['x-webhook-secret'];
+    const hAuth = req.headers.authorization;
+    const headerSecret =
+      (typeof hSms === 'string' && hSms.trim()) ||
+      (typeof hWebhook === 'string' && hWebhook.trim()) ||
+      (typeof hAuth === 'string' && hAuth.startsWith('Bearer ') ? hAuth.slice(7).trim() : '');
+    const querySecret = (q.secret || '').trim();
+    const bodySecret = typeof rawBodyObj.secret === 'string' ? rawBodyObj.secret.trim() : '';
+    const providedSecret = headerSecret || querySecret || bodySecret;
+
+    const { secret } = await getTillWebhookSecretAsync();
+    if (!providedSecret || !safeEqualText(providedSecret, secret)) {
+      res.status(401).json({ ok: false, error: 'Ufunguo wa webhook (secret) si sahihi.' });
+      return;
+    }
+
+    const knownMsgCandidate =
+      rawBodyObj.message ??
+      rawBodyObj.text ??
+      rawBodyObj.body ??
+      rawBodyObj.sms ??
+      rawBodyObj.content ??
+      rawBodyObj.msg ??
+      rawBodyObj.payload ??
+      rawBodyObj.data ??
+      rawBodyObj.fullMessage ??
+      q.message ??
+      q.text ??
+      q.body ??
+      q.sms ??
+      q.content ??
+      q.msg;
+
+    let rawMessage = typeof knownMsgCandidate === 'string' ? knownMsgCandidate.trim() : '';
+    if (!rawMessage) {
+      for (const [k, v] of Object.entries(rawBodyObj)) {
+        if (/secret|token|password/i.test(k)) continue;
+        if (typeof v === 'string' && v.trim().length > rawMessage.length) {
+          rawMessage = v.trim();
+        }
+      }
+    }
+
+    const senderCandidate =
+      rawBodyObj.sender ?? rawBodyObj.from ?? rawBodyObj.address ?? q.sender ?? q.from ?? 'Simu';
+    let sender = typeof senderCandidate === 'string' ? senderCandidate.trim() : 'Simu';
+    const fromPrefixMatch = rawMessage.match(/^From\s*:\s*([^\r\n]+)\r?\n([\s\S]+)$/i);
+    if (fromPrefixMatch?.[1] && fromPrefixMatch?.[2]) {
+      if (sender === 'Simu') sender = fromPrefixMatch[1].trim().slice(0, 64);
+      rawMessage = fromPrefixMatch[2].trim();
+    }
+
+    if (rawMessage.length < 5 || rawMessage.length > 1200) {
+      res.status(400).json({ ok: false, error: 'Ujumbe wa SMS haupo au ni mfupi mno.' });
+      return;
+    }
+
+    const { record, duplicate } = await ingestTillSmsAsync({ rawMessage, sender });
+    res.status(200).json({
+      ok: true,
+      id: record.id,
+      duplicate,
+      status: record.status,
+      parsed: record.parsed,
+    });
+  } catch {
+    res.status(500).json({ ok: false, error: 'Hitilafu ya seva wakati wa kupokea SMS.' });
+  }
+}

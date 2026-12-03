@@ -1,0 +1,2306 @@
+import { signInWithPopup, type User as FirebaseUser } from 'firebase/auth';
+import {
+  collection,
+  collectionGroup,
+  deleteField,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+  writeBatch,
+  type FieldValue,
+  type Timestamp,
+} from 'firebase/firestore';
+import {
+  Activity,
+  AlertCircle,
+  ArrowDownCircle,
+  ArrowLeft,
+  ArrowRightLeft,
+  ArrowUpCircle,
+  CheckCircle2,
+  Clock3,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  GitBranch,
+  Globe,
+  KeyRound,
+  Loader2,
+  Lock,
+  LogOut,
+  Phone,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  TrendingUp,
+  UserCheck,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatTsh } from '../constants/config';
+import {
+  getPackageById,
+  PACKAGE_COMMISSIONS,
+  PACKAGE_RANK,
+  PAYMENT_PACKAGES,
+  type PackageId,
+} from '../constants/packages';
+import type { CommissionRecord, MemberProfile } from '../hooks/useMemberSession';
+import {
+  auth,
+  db,
+  googleProvider,
+  isFirestoreUnavailableError,
+} from '../lib/firebase';
+import { OS_SPRING_CONTROL, OS_SPRING_PAGE, OS_SPRING_SOFT, OS_TAP, OS_TAP_SUBTLE } from '../utils/motion';
+import { AdminTillSmsPanel } from './AdminTillSmsPanel';
+
+const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
+
+interface AdminOrderRow {
+  orderId: string;
+  status: string;
+  amount: number;
+  phone: string;
+  packageId: string;
+  updatedAt: string;
+}
+
+interface AdminWithdrawalRow {
+  id: string;
+  userId: string;
+  amount: number;
+  phone: string;
+  status: 'pending' | 'approved';
+  createdAt: string;
+}
+
+interface SelcomDiagnosticResult {
+  configured: boolean;
+  egressIp: string;
+  ipWhitelisted: boolean;
+  gatewayResponse?: string;
+  message: string;
+}
+
+interface AdminPageProps {
+  firebaseUser: FirebaseUser | null;
+  onExit: () => void;
+}
+
+function tsToIso(value: unknown): string {
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toDate' in value &&
+    typeof (value as Timestamp).toDate === 'function'
+  ) {
+    return (value as Timestamp).toDate().toISOString();
+  }
+  if (typeof value === 'string') return value;
+  return new Date().toISOString();
+}
+
+function maskPublicPhone(rawPhone: string): string {
+  const digits = rawPhone.replace(/\D/g, '');
+  const normalized =
+    digits.startsWith('255') && digits.length === 12
+      ? digits
+      : digits.startsWith('0') && digits.length === 10
+        ? `255${digits.slice(1)}`
+        : digits.length === 9 && (digits.startsWith('6') || digits.startsWith('7'))
+          ? `255${digits}`
+          : '255755000100';
+  return `+255 ${normalized.slice(3, 6)}...${normalized.slice(-3)}`;
+}
+
+function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '-';
+  return date.toLocaleString('sw-TZ', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatPhone(msisdn: string): string {
+  if (msisdn.startsWith('255') && msisdn.length === 12) {
+    return `+255 ${msisdn.slice(3, 6)} ${msisdn.slice(6, 9)} ${msisdn.slice(9)}`;
+  }
+  return msisdn || '-';
+}
+
+function matchesMemberQuery(m: MemberProfile, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const cleanHandle = q.replace(/^@+/, '');
+  const qDigits = q.replace(/\D/g, '');
+  const normalizedPhoneDigits =
+    qDigits.startsWith('0') && qDigits.length >= 2 ? `255${qDigits.slice(1)}` : qDigits;
+  const memberDigits = m.phone.replace(/\D/g, '');
+  const memberLocalDigits = memberDigits.startsWith('255')
+    ? `0${memberDigits.slice(3)}`
+    : memberDigits;
+
+  return (
+    m.username.toLowerCase().includes(cleanHandle) ||
+    m.fullName.toLowerCase().includes(q) ||
+    m.phone.toLowerCase().includes(q) ||
+    (qDigits.length > 0 &&
+      (memberDigits.includes(qDigits) ||
+        memberDigits.includes(normalizedPhoneDigits) ||
+        memberLocalDigits.includes(qDigits))) ||
+    (m.email ?? '').toLowerCase().includes(q) ||
+    (m.lastOrderId ?? '').toLowerCase().includes(q) ||
+    m.activationStatus.toLowerCase().includes(q)
+  );
+}
+
+export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
+  // Server-verified session token kept strictly in React memory (never persisted in Web Storage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminUsername, setAdminUsername] = useState<string>('');
+  const [envLocked, setEnvLocked] = useState(false);
+
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [needsSetup, setNeedsSetup] = useState(false);
+
+  // Auth form state
+  const [usernameInput, setUsernameInput] = useState('Admin350');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Change password panel state
+  const [showPasswordChange, setShowPasswordChange] = useState(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [pwChangeLoading, setPwChangeLoading] = useState(false);
+  const [pwChangeMsg, setPwChangeMsg] = useState<string | null>(null);
+  const [pwChangeErr, setPwChangeErr] = useState<string | null>(null);
+
+  // Server overview & Selcom diagnostic state
+  const [selcomConfigured, setSelcomConfigured] = useState(false);
+  const [selcomVendor, setSelcomVendor] = useState<string | null>(null);
+  const [relayConfigured, setRelayConfigured] = useState(false);
+  const [serverOrders, setServerOrders] = useState<AdminOrderRow[]>([]);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagResult, setDiagResult] = useState<SelcomDiagnosticResult | null>(null);
+
+  // Live Firestore admin collections state
+  const [members, setMembers] = useState<MemberProfile[]>([]);
+  const [withdrawals, setWithdrawals] = useState<AdminWithdrawalRow[]>([]);
+  const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
+  const [firestoreError, setFirestoreError] = useState<string | null>(null);
+  const [usePerUserWithdrawalsFallback, setUsePerUserWithdrawalsFallback] = useState(false);
+  const [listenerVersion, setListenerVersion] = useState(0);
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
+
+  // Workspace tabs & filters
+  const [activeTab, setActiveTab] = useState<'members' | 'withdrawals' | 'commissions'>('members');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [memberFilter, setMemberFilter] = useState<'all' | 'active' | 'pending'>('all');
+  const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'approved'>('pending');
+  const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
+  const [actionToast, setActionToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [reassignMemberUid, setReassignMemberUid] = useState<string | null>(null);
+  const [reassignTargetCode, setReassignTargetCode] = useState<string>('');
+  const [reassignSponsorQuery, setReassignSponsorQuery] = useState<string>('');
+  const [initialSharedSms, setInitialSharedSms] = useState<string>('');
+  const syncedPublicPayoutIdsRef = useRef<Set<string>>(new Set());
+
+  const isOwnerGoogleVerified =
+    Boolean(firebaseUser?.email) &&
+    firebaseUser?.email?.toLowerCase() === OWNER_ADMIN_EMAIL &&
+    firebaseUser?.emailVerified !== false;
+
+  const pushToast = useCallback((type: 'ok' | 'err', text: string) => {
+    setActionToast({ type, text });
+    window.setTimeout(() => {
+      setActionToast((curr) => (curr?.text === text ? null : curr));
+    }, 5000);
+  }, []);
+
+  // Load initial Admin status from Express backend
+  const loadAdminStatus = useCallback(async () => {
+    setStatusLoading(true);
+    try {
+      const res = await fetch('/api/admin/status');
+      const data = (await res.json().catch(() => ({}))) as {
+        configured?: boolean;
+        envLocked?: boolean;
+      };
+      setNeedsSetup(!data.configured);
+      setEnvLocked(Boolean(data.envLocked));
+    } catch {
+      setAuthError('Imeshindwa kuwasiliana na seva ya Admin.');
+    } finally {
+      setStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAdminStatus();
+  }, [loadAdminStatus]);
+
+  // Capture SMS shared via Android PWA Share Target (/admin?share_text=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedText = (params.get('share_text') || '').trim();
+    const sharedTitle = (params.get('share_title') || '').trim();
+    const combined = [sharedTitle, sharedText].filter(Boolean).join('\n').trim();
+    if (combined.length >= 5) {
+      setInitialSharedSms(combined);
+      window.history.replaceState({}, '', '/admin');
+    }
+  }, []);
+
+  const fetchOverview = useCallback(async (token: string) => {
+    try {
+      const res = await fetch('/api/admin/overview', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        setAdminToken(null);
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        username?: string;
+        selcomConfigured?: boolean;
+        selcomVendor?: string | null;
+        relayConfigured?: boolean;
+        envLocked?: boolean;
+        orders?: AdminOrderRow[];
+      };
+      if (data.username) setAdminUsername(data.username);
+      setSelcomConfigured(Boolean(data.selcomConfigured));
+      setSelcomVendor(data.selcomVendor ?? null);
+      setRelayConfigured(Boolean(data.relayConfigured));
+      setEnvLocked(Boolean(data.envLocked));
+      if (Array.isArray(data.orders)) setServerOrders(data.orders);
+    } catch {
+      // Non-fatal overview fetch error
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!adminToken) return;
+    void fetchOverview(adminToken);
+  }, [adminToken, fetchOverview]);
+
+  // Attach live Firestore snapshots once BOTH Admin350 server gate AND verified owner Google auth are active
+  useEffect(() => {
+    if (!adminToken || !isOwnerGoogleVerified) {
+      setMembers([]);
+      setWithdrawals([]);
+      setCommissions([]);
+      setFirestoreError(null);
+      setUsePerUserWithdrawalsFallback(false);
+      return;
+    }
+
+    setFirestoreError(null);
+
+    const unsubUsers = onSnapshot(
+      collection(db, 'users'),
+      (snap) => {
+        setFirestoreError(null);
+        const list: MemberProfile[] = snap.docs.map((dSnap) => {
+          const d = dSnap.data();
+          return {
+            uid: String(d.uid ?? dSnap.id),
+            username: String(d.username ?? ''),
+            email: typeof d.email === 'string' ? d.email : undefined,
+            fullName: String(d.fullName ?? ''),
+            phone: String(d.phone ?? ''),
+            packageId: (d.packageId as PackageId) ?? 'starter',
+            activationStatus:
+              (d.activationStatus as MemberProfile['activationStatus']) ?? 'unpaid',
+            lastOrderId: typeof d.lastOrderId === 'string' ? d.lastOrderId : undefined,
+            invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
+            commissionEarned: typeof d.commissionEarned === 'number' ? d.commissionEarned : 0,
+            lastClaimedCommissionId:
+              typeof d.lastClaimedCommissionId === 'string' ? d.lastClaimedCommissionId : undefined,
+            profit: typeof d.profit === 'number' ? d.profit : 0,
+            balance: typeof d.balance === 'number' ? d.balance : 0,
+            watchedIds: Array.isArray(d.watchedIds)
+              ? d.watchedIds.filter((id): id is number => typeof id === 'number')
+              : [],
+            createdAt: tsToIso(d.createdAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
+        setMembers(list);
+      },
+      (error) => {
+        if (isFirestoreUnavailableError(error)) return;
+        console.error('Admin users snapshot error:', error);
+        setFirestoreError(
+          'Imeshindwa kusoma orodha ya wanachama. Hakikisha umeingia na Google ya mmiliki na jaribu tena.',
+        );
+      },
+    );
+
+    const unsubWithdrawals = onSnapshot(
+      collectionGroup(db, 'withdrawals'),
+      (snap) => {
+        setUsePerUserWithdrawalsFallback(false);
+        const list: AdminWithdrawalRow[] = snap.docs.map((dSnap) => {
+          const d = dSnap.data();
+          return {
+            id: String(d.id ?? dSnap.id),
+            userId: String(d.userId ?? dSnap.ref.parent.parent?.id ?? ''),
+            amount: typeof d.amount === 'number' ? d.amount : 0,
+            phone: String(d.phone ?? ''),
+            status: d.status === 'approved' ? 'approved' : 'pending',
+            createdAt: tsToIso(d.createdAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setWithdrawals(list);
+      },
+      (error) => {
+        if (isFirestoreUnavailableError(error)) return;
+        console.warn('Admin collectionGroup(withdrawals) fallback engaged:', error);
+        setUsePerUserWithdrawalsFallback(true);
+      },
+    );
+
+    const unsubCommissions = onSnapshot(
+      collection(db, 'commissions'),
+      (snap) => {
+        const list: CommissionRecord[] = snap.docs.map((dSnap) => {
+          const d = dSnap.data();
+          const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
+          return {
+            id: String(d.id ?? dSnap.id),
+            recipientUid: String(d.recipientUid ?? ''),
+            buyerUid: String(d.buyerUid ?? ''),
+            buyerUsername: String(d.buyerUsername ?? ''),
+            packageId: (d.packageId as PackageId) ?? 'starter',
+            level: lvl,
+            amount: typeof d.amount === 'number' ? d.amount : 0,
+            orderId: String(d.orderId ?? ''),
+            status: d.status === 'claimed' ? 'claimed' : 'earned',
+            createdAt: tsToIso(d.createdAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setCommissions(list);
+      },
+      (error) => {
+        if (isFirestoreUnavailableError(error)) return;
+        console.error('Admin commissions snapshot error:', error);
+      },
+    );
+
+    return () => {
+      unsubUsers();
+      unsubWithdrawals();
+      unsubCommissions();
+    };
+  }, [adminToken, isOwnerGoogleVerified, listenerVersion]);
+
+  // Resilient fallback if Firestore collectionGroup('withdrawals') lacks an index/exemption
+  useEffect(() => {
+    if (!usePerUserWithdrawalsFallback || !adminToken || !isOwnerGoogleVerified || members.length === 0) {
+      return;
+    }
+    let cancelled = false;
+
+    const loadWithdrawalsPerUser = async () => {
+      const results = await Promise.allSettled(
+        members.map((m) => getDocs(collection(db, 'users', m.uid, 'withdrawals'))),
+      );
+      if (cancelled) return;
+      const merged: AdminWithdrawalRow[] = [];
+      results.forEach((res, idx) => {
+        if (res.status !== 'fulfilled') return;
+        const memberUid = members[idx]?.uid ?? '';
+        for (const dSnap of res.value.docs) {
+          const d = dSnap.data();
+          merged.push({
+            id: String(d.id ?? dSnap.id),
+            userId: String(d.userId ?? memberUid),
+            amount: typeof d.amount === 'number' ? d.amount : 0,
+            phone: String(d.phone ?? ''),
+            status: d.status === 'approved' ? 'approved' : 'pending',
+            createdAt: tsToIso(d.createdAt),
+          });
+        }
+      });
+      merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      setWithdrawals(merged);
+    };
+
+    void loadWithdrawalsPerUser();
+    return () => {
+      cancelled = true;
+    };
+  }, [usePerUserWithdrawalsFallback, adminToken, isOwnerGoogleVerified, members]);
+
+  const membersByUid = useMemo(() => {
+    const map = new Map<string, MemberProfile>();
+    for (const m of members) {
+      map.set(m.uid, m);
+    }
+    return map;
+  }, [members]);
+
+  const payableCommissionByUid = useMemo(() => {
+    const approvedSumByUid = new Map<string, number>();
+    for (const w of withdrawals) {
+      if (w.status === 'approved') {
+        approvedSumByUid.set(w.userId, (approvedSumByUid.get(w.userId) ?? 0) + w.amount);
+      }
+    }
+    const map = new Map<string, number>();
+    for (const m of members) {
+      const alreadyPaid = approvedSumByUid.get(m.uid) ?? 0;
+      map.set(m.uid, Math.max(0, m.commissionEarned - alreadyPaid));
+    }
+    return map;
+  }, [members, withdrawals]);
+
+  const stats = useMemo(() => {
+    let activeCount = 0;
+    let totalBalance = 0;
+    for (const m of members) {
+      if (m.activationStatus === 'active') activeCount += 1;
+      totalBalance += m.balance;
+    }
+    let pendingWithdrawCount = 0;
+    let pendingWithdrawSum = 0;
+    for (const w of withdrawals) {
+      if (w.status === 'pending') {
+        const payableLeft = payableCommissionByUid.get(w.userId) ?? 0;
+        if (payableLeft >= w.amount) {
+          pendingWithdrawCount += 1;
+          pendingWithdrawSum += w.amount;
+        }
+      }
+    }
+    let totalCommissionSum = 0;
+    for (const c of commissions) {
+      totalCommissionSum += c.amount;
+    }
+    return {
+      totalMembers: members.length,
+      activeCount,
+      pendingCount: members.length - activeCount,
+      totalBalance,
+      pendingWithdrawCount,
+      pendingWithdrawSum,
+      totalCommissionSum,
+    };
+  }, [members, withdrawals, commissions, payableCommissionByUid]);
+
+  const filteredMembers = useMemo(() => {
+    return members.filter((m) => {
+      if (memberFilter === 'active' && m.activationStatus !== 'active') return false;
+      if (memberFilter === 'pending' && m.activationStatus === 'active') return false;
+      return matchesMemberQuery(m, searchQuery);
+    });
+  }, [members, memberFilter, searchQuery]);
+
+  const filteredWithdrawals = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return withdrawals
+      .filter((w) => {
+        if (withdrawalFilter !== 'all' && w.status !== withdrawalFilter) return false;
+        if (!q) return true;
+        const member = membersByUid.get(w.userId);
+        return (
+          w.id.toLowerCase().includes(q) ||
+          w.phone.toLowerCase().includes(q) ||
+          (member?.username ?? '').toLowerCase().includes(q) ||
+          (member?.fullName ?? '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        // Prioritize payable referral-commission withdrawals above non-payable video requests
+        const aPayable =
+          a.status === 'pending' && (payableCommissionByUid.get(a.userId) ?? 0) >= a.amount ? 0 : 1;
+        const bPayable =
+          b.status === 'pending' && (payableCommissionByUid.get(b.userId) ?? 0) >= b.amount ? 0 : 1;
+        if (aPayable !== bPayable) return aPayable - bPayable;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+  }, [withdrawals, withdrawalFilter, searchQuery, membersByUid, payableCommissionByUid]);
+
+  const filteredCommissions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return commissions;
+    return commissions.filter((c) => {
+      const recipient = membersByUid.get(c.recipientUid);
+      return (
+        c.buyerUsername.toLowerCase().includes(q) ||
+        (recipient?.username ?? '').toLowerCase().includes(q) ||
+        c.orderId.toLowerCase().includes(q) ||
+        `level ${c.level}`.includes(q)
+      );
+    });
+  }, [commissions, searchQuery, membersByUid]);
+
+  // Backfill existing approved referral-commission withdrawals into non-PII public_payouts feed
+  useEffect(() => {
+    if (!adminToken || !isOwnerGoogleVerified || withdrawals.length === 0 || members.length === 0) {
+      return;
+    }
+    const candidates = withdrawals
+      .filter((w) => w.status === 'approved' && !syncedPublicPayoutIdsRef.current.has(w.id))
+      .filter((w) => (membersByUid.get(w.userId)?.commissionEarned ?? 0) > 0)
+      .slice(0, 15);
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      for (const row of candidates) {
+        if (cancelled) break;
+        syncedPublicPayoutIdsRef.current.add(row.id);
+        try {
+          const pubRef = doc(db, 'public_payouts', row.id);
+          const existingSnap = await getDoc(pubRef);
+          if (!existingSnap.exists() && !cancelled) {
+            const member = membersByUid.get(row.userId);
+            await setDoc(pubRef, {
+              id: row.id,
+              memberName: (member?.fullName || 'Mwanachama AdsCenter').trim().slice(0, 80),
+              maskedPhone: maskPublicPhone(row.phone),
+              amount: row.amount,
+              createdAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-fatal sync skip
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [adminToken, isOwnerGoogleVerified, withdrawals, members.length, membersByUid]);
+
+  const handleAdminAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const cleanUser = usernameInput.trim();
+    if (cleanUser.length < 3) {
+      setAuthError('Weka username sahihi ya Admin (mfano: Admin350).');
+      return;
+    }
+
+    if (needsSetup) {
+      if (passwordInput.length < 8) {
+        setAuthError('Neno la siri linapaswa kuwa na angalau herufi 8.');
+        return;
+      }
+      if (passwordInput !== confirmPasswordInput) {
+        setAuthError('Maneno ya siri hayafanani. Hakikisha yameandikwa sawa.');
+        return;
+      }
+    } else if (!passwordInput) {
+      setAuthError('Weka neno la siri.');
+      return;
+    }
+
+    setAuthSubmitting(true);
+    try {
+      const endpoint = needsSetup ? '/api/admin/setup' : '/api/admin/login';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: cleanUser, password: passwordInput }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        username?: string;
+        envLocked?: boolean;
+        needsSetup?: boolean;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        if (data.needsSetup) setNeedsSetup(true);
+        setAuthError(data.error || 'Imeshindwa kuingia.');
+        return;
+      }
+
+      if (data.token) {
+        setAdminToken(data.token);
+        setAdminUsername(data.username || cleanUser);
+        setEnvLocked(Boolean(data.envLocked));
+        setNeedsSetup(false);
+        setPasswordInput('');
+        setConfirmPasswordInput('');
+      }
+    } catch {
+      setAuthError('Hitilafu ya mtandao wakati wa kuingia.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLogoutAdmin = async () => {
+    if (adminToken) {
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }).catch(() => {});
+    }
+    setAdminToken(null);
+    setAdminUsername('');
+    setPasswordInput('');
+  };
+
+  const handlePasswordChangeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    setPwChangeErr(null);
+    setPwChangeMsg(null);
+    if (newPasswordInput.length < 8) {
+      setPwChangeErr('Neno jipya la siri liwe na angalau herufi 8.');
+      return;
+    }
+    setPwChangeLoading(true);
+    try {
+      const res = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          currentPassword: currentPasswordInput,
+          newPassword: newPasswordInput,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setPwChangeErr(data.error || 'Imeshindwa kubadili neno la siri.');
+        return;
+      }
+      setCurrentPasswordInput('');
+      setNewPasswordInput('');
+      setPwChangeMsg('Neno la siri limebadilishwa kikamilifu.');
+    } catch {
+      setPwChangeErr('Hitilafu ya mtandao.');
+    } finally {
+      setPwChangeLoading(false);
+    }
+  };
+
+  const handleRunSelcomDiagnostic = async () => {
+    if (!adminToken) return;
+    setDiagLoading(true);
+    try {
+      const res = await fetch('/api/admin/selcom-check', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as SelcomDiagnosticResult & { error?: string };
+      if (!res.ok && !data.egressIp) {
+        pushToast('err', data.error || 'Imeshindwa kukagua Selcom.');
+        return;
+      }
+      setDiagResult(data);
+    } catch {
+      pushToast('err', 'Imeshindwa kuwasiliana na seva.');
+    } finally {
+      setDiagLoading(false);
+    }
+  };
+
+  const handleGoogleOwnerVerify = async () => {
+    setGoogleAuthError(null);
+    setGoogleAuthLoading(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred.user.email?.toLowerCase() !== OWNER_ADMIN_EMAIL) {
+        setGoogleAuthError(
+          `Akaunti iliyochaguliwa (${cred.user.email || 'haijulikani'}) si akaunti ya mmiliki (${OWNER_ADMIN_EMAIL}).`,
+        );
+      }
+    } catch {
+      setGoogleAuthError('Dirisha la Google halikukamilika. Hakikisha pop-up imeruhusiwa.');
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
+
+  const handleAdminActivateOrUpgrade = async (
+    member: MemberProfile,
+    targetPkg: PackageId,
+    overrideOrderId?: string,
+  ): Promise<boolean> => {
+    const isAlreadyActive = member.activationStatus === 'active';
+    const isSamePackage = member.packageId === targetPkg;
+    if (isAlreadyActive && isSamePackage) {
+      return false;
+    }
+    const isDowngrade =
+      isAlreadyActive && PACKAGE_RANK[targetPkg] < PACKAGE_RANK[member.packageId];
+
+    const busyKey = `member-${member.uid}-${targetPkg}`;
+    setActionBusyKey(busyKey);
+    const orderId =
+      overrideOrderId?.trim() ||
+      member.lastOrderId ||
+      `ADMIN_${Date.now().toString().slice(-8)}`;
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', member.uid), {
+        activationStatus: 'active',
+        packageId: targetPkg,
+        lastOrderId: orderId,
+        updatedAt: serverTimestamp(),
+      });
+
+      const teamSnap = await getDoc(doc(db, 'team_members', member.uid));
+      if (teamSnap.exists()) {
+        batch.update(doc(db, 'team_members', member.uid), {
+          activationStatus: 'active',
+          packageId: targetPkg,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Issue deterministic L1-L3 upline commissions on initial activation or upgrade (skip on downgrade)
+      if (!isDowngrade) {
+        const schedule = PACKAGE_COMMISSIONS[targetPkg];
+        const amounts: [number, number, number] = [
+          schedule.level1,
+          schedule.level2,
+          schedule.level3,
+        ];
+        let nextCode = member.invitedByCode;
+        const seenUids = new Set<string>([member.uid]);
+
+        for (let idx = 0; idx < 3; idx++) {
+          if (!nextCode) break;
+          const refSnap = await getDoc(doc(db, 'referrals', nextCode));
+          if (!refSnap.exists()) break;
+          const refData = refSnap.data();
+          const recipientUid = String(refData.ownerUid ?? '');
+          const level = (idx + 1) as 1 | 2 | 3;
+
+          if (recipientUid && !seenUids.has(recipientUid)) {
+            seenUids.add(recipientUid);
+            const commissionId = `${member.uid}_${targetPkg}_L${level}`;
+            const existingComm = await getDoc(doc(db, 'commissions', commissionId));
+            if (!existingComm.exists()) {
+              batch.set(doc(db, 'commissions', commissionId), {
+                id: commissionId,
+                recipientUid,
+                buyerUid: member.uid,
+                buyerUsername: member.username,
+                packageId: targetPkg,
+                level,
+                amount: amounts[idx],
+                orderId,
+                status: 'earned',
+                createdAt: serverTimestamp(),
+              });
+            }
+          }
+          nextCode = typeof refData.parentCode === 'string' ? refData.parentCode : undefined;
+        }
+      }
+
+      await batch.commit();
+      const targetPkgName = getPackageById(targetPkg).name;
+      pushToast(
+        'ok',
+        !isAlreadyActive
+          ? `@${member.username} amethibitishwa kwenye ${targetPkgName}.`
+          : isDowngrade
+            ? `@${member.username} ameshushwa rasmi kwenda ${targetPkgName}.`
+            : `@${member.username} amepandishwa rasmi kwenda ${targetPkgName}.`,
+      );
+      return true;
+    } catch (error) {
+      console.error('Admin activation/package change error:', error);
+      pushToast('err', 'Imeshindwa kusasisha akaunti. Hakikisha umeunganisha Google ya mmiliki.');
+      return false;
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  const handleReassignMemberSponsor = async (member: MemberProfile, targetSponsorCode: string) => {
+    const cleanTarget = targetSponsorCode.trim().toLowerCase();
+    const currentSponsor = (member.invitedByCode ?? '').trim().toLowerCase();
+    if (cleanTarget === currentSponsor) {
+      setReassignMemberUid(null);
+      return;
+    }
+    if (cleanTarget && cleanTarget === member.username) {
+      pushToast('err', 'Mwanachama hawezi kuwekwa chini yake mwenyewe.');
+      return;
+    }
+
+    const busyKey = `reassign-${member.uid}`;
+    setActionBusyKey(busyKey);
+
+    try {
+      let newUpline1Uid: string | undefined;
+      let newUpline2Uid: string | undefined;
+      let newUpline3Uid: string | undefined;
+
+      if (cleanTarget) {
+        const ref1Snap = await getDoc(doc(db, 'referrals', cleanTarget));
+        if (!ref1Snap.exists()) {
+          pushToast('err', `Mwanachama @${cleanTarget} hana rekodi ya mwaliko kwenye mfumo.`);
+          return;
+        }
+
+        const ref1Data = ref1Snap.data();
+        const uid1 = String(ref1Data.ownerUid ?? '');
+        if (!uid1 || uid1 === member.uid) {
+          pushToast('err', 'Mwalikaji aliyechaguliwa si sahihi kwa mwanachama huyu.');
+          return;
+        }
+        newUpline1Uid = uid1;
+
+        // Prevent referral cycle: walk up target sponsor's ancestors to confirm member is not above them
+        const visited = new Set<string>([member.username, cleanTarget]);
+        let cursor = typeof ref1Data.parentCode === 'string' ? ref1Data.parentCode : '';
+        let hops = 0;
+        while (cursor && hops < 30) {
+          if (cursor === member.username) {
+            pushToast(
+              'err',
+              `Huwezi kumhamishia @${member.username} chini ya @${cleanTarget} kwa sababu @${cleanTarget} yuko chini ya timu yake.`,
+            );
+            return;
+          }
+          if (visited.has(cursor)) break;
+          visited.add(cursor);
+
+          const hopSnap = await getDoc(doc(db, 'referrals', cursor));
+          if (!hopSnap.exists()) break;
+          const hopData = hopSnap.data();
+          const hopOwnerUid = String(hopData.ownerUid ?? '');
+          if (hopOwnerUid === member.uid) {
+            pushToast(
+              'err',
+              `Huwezi kumhamishia @${member.username} chini ya @${cleanTarget} kwa sababu @${cleanTarget} yuko chini ya timu yake.`,
+            );
+            return;
+          }
+          if (hops === 0 && hopOwnerUid && hopOwnerUid !== uid1) {
+            newUpline2Uid = hopOwnerUid;
+          } else if (hops === 1 && hopOwnerUid && hopOwnerUid !== uid1 && hopOwnerUid !== newUpline2Uid) {
+            newUpline3Uid = hopOwnerUid;
+          }
+          cursor = typeof hopData.parentCode === 'string' ? hopData.parentCode : '';
+          hops += 1;
+        }
+      }
+
+      const batch = writeBatch(db);
+
+      // 1. Update primary user document
+      batch.update(doc(db, 'users', member.uid), {
+        invitedByCode: cleanTarget || deleteField(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // 2. Update referral tree parentCode if node exists
+      const memberRefDoc = doc(db, 'referrals', member.username);
+      const memberRefSnap = await getDoc(memberRefDoc);
+      if (memberRefSnap.exists()) {
+        const existingParent =
+          typeof memberRefSnap.data().parentCode === 'string'
+            ? memberRefSnap.data().parentCode
+            : '';
+        if (cleanTarget !== existingParent) {
+          batch.update(memberRefDoc, {
+            parentCode: cleanTarget || deleteField(),
+          });
+        }
+      }
+
+      // 3. Update member's own team_members doc
+      const memberTeamDoc = doc(db, 'team_members', member.uid);
+      const memberTeamSnap = await getDoc(memberTeamDoc);
+      if (memberTeamSnap.exists()) {
+        if (cleanTarget && newUpline1Uid) {
+          batch.update(memberTeamDoc, {
+            invitedByCode: cleanTarget,
+            upline1Uid: newUpline1Uid,
+            upline2Uid: newUpline2Uid ?? deleteField(),
+            upline3Uid: newUpline3Uid ?? deleteField(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.update(memberTeamDoc, {
+            invitedByCode: deleteField(),
+            upline1Uid: deleteField(),
+            upline2Uid: deleteField(),
+            upline3Uid: deleteField(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      // 4. Cascade upline shifts to existing L1 & L2 downlines of this member
+      const [directSnap, grandSnap] = await Promise.all([
+        getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', member.uid))),
+        getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', member.uid))),
+      ]);
+
+      const touchedTeamIds = new Set<string>([member.uid]);
+      for (const childDoc of directSnap.docs) {
+        if (touchedTeamIds.has(childDoc.id)) continue;
+        touchedTeamIds.add(childDoc.id);
+        const childUpdate: Record<string, FieldValue | string> = {
+          upline2Uid:
+            newUpline1Uid && newUpline1Uid !== childDoc.id ? newUpline1Uid : deleteField(),
+          upline3Uid:
+            newUpline1Uid && newUpline2Uid && newUpline2Uid !== childDoc.id
+              ? newUpline2Uid
+              : deleteField(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.update(childDoc.ref, childUpdate);
+      }
+
+      for (const grandDoc of grandSnap.docs) {
+        if (touchedTeamIds.has(grandDoc.id)) continue;
+        touchedTeamIds.add(grandDoc.id);
+        batch.update(grandDoc.ref, {
+          upline3Uid:
+            newUpline1Uid && newUpline1Uid !== grandDoc.id ? newUpline1Uid : deleteField(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      setReassignMemberUid(null);
+      setReassignTargetCode('');
+      setReassignSponsorQuery('');
+      pushToast(
+        'ok',
+        cleanTarget
+          ? `@${member.username} amehamishiwa rasmi chini ya @${cleanTarget}.`
+          : `@${member.username} sasa hana mwalikaji (amewekwa kama mzizi).`,
+      );
+    } catch (error) {
+      console.error('Admin reassign sponsor error:', error);
+      pushToast(
+        'err',
+        'Imeshindwa kuhamisha mwanachama. Hakikisha Google ya mmiliki imethibitishwa na Firestore Rules ziko tayari.',
+      );
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  const handleCheckMemberSelcomOrder = async (member: MemberProfile) => {
+    if (!member.lastOrderId) return;
+    const busyKey = `order-${member.uid}`;
+    setActionBusyKey(busyKey);
+    try {
+      const res = await fetch(
+        `/api/selcom/order-status?orderId=${encodeURIComponent(member.lastOrderId)}`,
+      );
+      const data = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
+      if (!res.ok) {
+        pushToast('err', data.error || 'Imeshindwa kukagua hali ya oda.');
+        return;
+      }
+      if (data.status === 'COMPLETED' && member.activationStatus !== 'active') {
+        await handleAdminActivateOrUpgrade(member, member.packageId);
+      } else {
+        pushToast('ok', `Oda ${member.lastOrderId}: ${data.status || 'PENDING'}`);
+      }
+    } catch {
+      pushToast('err', 'Hitilafu ya mtandao wakati wa kukagua oda.');
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  const handleApproveWithdrawal = async (row: AdminWithdrawalRow) => {
+    const payableRemaining = payableCommissionByUid.get(row.userId) ?? 0;
+    if (row.amount > payableRemaining) {
+      pushToast(
+        'err',
+        `Ombi hili haliwezi kulipwa: kamisheni halali inayoweza kutoka ni ${formatTsh(payableRemaining)} pekee (fedha za video hazitoki).`,
+      );
+      return;
+    }
+    const busyKey = `wd-${row.id}`;
+    setActionBusyKey(busyKey);
+    try {
+      const member = membersByUid.get(row.userId);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', row.userId, 'withdrawals', row.id), {
+        status: 'approved',
+      });
+      const pubRef = doc(db, 'public_payouts', row.id);
+      const existingPub = await getDoc(pubRef).catch(() => null);
+      if (!existingPub?.exists()) {
+        batch.set(pubRef, {
+          id: row.id,
+          memberName: (member?.fullName || 'Mwanachama AdsCenter').trim().slice(0, 80),
+          maskedPhone: maskPublicPhone(row.phone),
+          amount: row.amount,
+          createdAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      syncedPublicPayoutIdsRef.current.add(row.id);
+      if (usePerUserWithdrawalsFallback) {
+        setWithdrawals((prev) =>
+          prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
+        );
+      }
+      pushToast('ok', `Ombi ${row.id} (${formatTsh(row.amount)}) limethibitishwa (Approved).`);
+    } catch (error) {
+      console.error('Admin approve withdrawal error:', error);
+      pushToast('err', 'Imeshindwa kuthibitisha ombi la kutoa pesa.');
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  // --- Render Unauthenticated Admin350 Login / 1-Time Setup Gate ---
+  if (!adminToken) {
+    return (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={OS_SPRING_PAGE}
+        className="relative flex min-h-screen flex-col justify-between overflow-hidden bg-[#050E1F] px-4 py-8 text-white sm:px-6"
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            backgroundImage:
+              'radial-gradient(ellipse 75% 50% at 50% -10%, rgba(21, 94, 239, 0.35), transparent 70%), radial-gradient(circle at 85% 85%, rgba(56, 189, 248, 0.14), transparent 45%)',
+          }}
+        />
+
+        <div className="relative z-10 mx-auto flex w-full max-w-[440px] items-center justify-between">
+          <motion.button
+            whileTap={OS_TAP}
+            transition={OS_SPRING_CONTROL}
+            type="button"
+            onClick={onExit}
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-white/[0.12]"
+          >
+            <ArrowLeft className="size-4" aria-hidden="true" />
+            <span>Rudi AdsCenter</span>
+          </motion.button>
+
+          <span className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/25 bg-[#0C2147] px-3 py-1.5 text-[11px] font-bold text-sky-300">
+            <ShieldCheck className="size-3.5" aria-hidden="true" />
+            <span>Admin Portal</span>
+          </span>
+        </div>
+
+        <div className="relative z-10 mx-auto my-auto w-full max-w-[440px] py-8">
+          <motion.div
+            initial={{ opacity: 0, y: 18, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={OS_SPRING_SOFT}
+            className="rounded-[28px] border border-white/15 bg-[#0A1931]/90 p-6 shadow-2xl shadow-blue-950/60 backdrop-blur-2xl sm:p-8"
+          >
+            <div className="flex items-center gap-3">
+              <span className="grid size-11 place-items-center rounded-2xl bg-[#155EEF]/25 text-sky-300 ring-1 ring-sky-400/30">
+                <Lock className="size-5" aria-hidden="true" />
+              </span>
+              <div>
+                <p className="text-xs font-bold tracking-wider text-sky-300 uppercase">
+                  AdsCenter Control
+                </p>
+                <h1 className="font-display text-xl font-extrabold text-white">
+                  {statusLoading
+                    ? 'Inakagua Seva...'
+                    : needsSetup
+                      ? 'Sajili Neno la Siri la Admin'
+                      : 'Ingia Admin Portal'}
+                </h1>
+              </div>
+            </div>
+
+            {statusLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-xs text-blue-200">
+                <Loader2 className="size-4 animate-spin text-sky-300" aria-hidden="true" />
+                <span>Inaandaa mfumo wa ulinzi...</span>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleAdminAuthSubmit(e)} className="mt-6 space-y-4">
+                {needsSetup && (
+                  <div className="rounded-2xl border border-sky-400/25 bg-sky-400/10 p-3.5 text-xs leading-relaxed text-sky-100">
+                    Hatua ya mara ya kwanza: weka neno la siri la akaunti yako ya{' '}
+                    <strong className="font-mono text-white">Admin350</strong> ili uanze kutumia
+                    dashibodi ya usimamizi.
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="admin-username"
+                    className="mb-1.5 block text-xs font-semibold text-blue-100/85"
+                  >
+                    Username ya Admin
+                  </label>
+                  <input
+                    id="admin-username"
+                    type="text"
+                    autoComplete="username"
+                    required
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    placeholder="Admin350"
+                    className="min-h-12 w-full rounded-2xl border border-white/15 bg-[#050E1F]/80 px-4 font-mono text-sm font-semibold text-white outline-none transition focus:border-sky-400 focus:ring-4 focus:ring-sky-400/15"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-password"
+                    className="mb-1.5 block text-xs font-semibold text-blue-100/85"
+                  >
+                    {needsSetup ? 'Weka Neno la Siri Jipya' : 'Neno la Siri'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="admin-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                      required
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="••••••••••••"
+                      className="min-h-12 w-full rounded-2xl border border-white/15 bg-[#050E1F]/80 pl-4 pr-12 text-sm text-white outline-none transition focus:border-sky-400 focus:ring-4 focus:ring-sky-400/15"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((s) => !s)}
+                      aria-label={showPassword ? 'Ficha neno la siri' : 'Onyesha neno la siri'}
+                      className="absolute right-2 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-xl text-blue-200/75 hover:bg-white/10 hover:text-white"
+                    >
+                      {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {needsSetup && (
+                  <div>
+                    <label
+                      htmlFor="admin-password-confirm"
+                      className="mb-1.5 block text-xs font-semibold text-blue-100/85"
+                    >
+                      Thibitisha Neno la Siri
+                    </label>
+                    <input
+                      id="admin-password-confirm"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      placeholder="Andika tena neno la siri"
+                      className="min-h-12 w-full rounded-2xl border border-white/15 bg-[#050E1F]/80 px-4 text-sm text-white outline-none transition focus:border-sky-400 focus:ring-4 focus:ring-sky-400/15"
+                    />
+                  </div>
+                )}
+
+                {authError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/15 px-3.5 py-3 text-xs text-rose-100"
+                  >
+                    <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-300" aria-hidden="true" />
+                    <span>{authError}</span>
+                  </div>
+                )}
+
+                <motion.button
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-5 py-3 font-display text-sm font-extrabold text-white shadow-lg shadow-blue-600/30 transition hover:bg-[#1D6BFF] disabled:opacity-60"
+                >
+                  {authSubmitting ? (
+                    <>
+                      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                      <span>Inathibitisha...</span>
+                    </>
+                  ) : (
+                    <span>{needsSetup ? 'Hifadhi & Fungua Admin Portal' : 'Ingia Admin Portal'}</span>
+                  )}
+                </motion.button>
+              </form>
+            )}
+          </motion.div>
+        </div>
+
+        <footer className="relative z-10 text-center text-xs text-blue-200/50">
+          AdsCenter Admin Security Gate
+        </footer>
+      </motion.div>
+    );
+  }
+
+  // --- Render Authenticated Admin Management Console ---
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={OS_SPRING_PAGE}
+      className="min-h-screen bg-[#F2F5FA] pb-16 text-[#0A192F]"
+    >
+      {/* Top Sticky Admin Header */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#050E1F]/95 text-white backdrop-blur-xl">
+        <div className="mx-auto flex max-w-[1240px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-3">
+            <motion.button
+              whileTap={OS_TAP}
+              transition={OS_SPRING_CONTROL}
+              type="button"
+              onClick={onExit}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-white transition hover:bg-white/[0.12]"
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              <span>Tovuti</span>
+            </motion.button>
+
+            <div>
+              <p className="font-display text-base font-extrabold tracking-tight text-white">
+                AdsCenter Admin
+              </p>
+              <p className="font-mono text-[11px] font-semibold text-sky-300">
+                @{adminUsername || 'Admin350'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {!envLocked && (
+              <motion.button
+                whileTap={OS_TAP}
+                transition={OS_SPRING_CONTROL}
+                type="button"
+                onClick={() => setShowPasswordChange((s) => !s)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-xs font-semibold text-blue-100 transition hover:bg-white/[0.14]"
+              >
+                <KeyRound className="size-3.5 text-sky-300" aria-hidden="true" />
+                <span className="hidden sm:inline">Badili Neno la Siri</span>
+              </motion.button>
+            )}
+
+            <motion.button
+              whileTap={OS_TAP}
+              transition={OS_SPRING_CONTROL}
+              type="button"
+              onClick={() => void handleLogoutAdmin()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-500/80"
+            >
+              <LogOut className="size-3.5" aria-hidden="true" />
+              <span>Ondoka</span>
+            </motion.button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1240px] space-y-6 px-4 pt-6 sm:px-6">
+        {/* Status Toast */}
+        <AnimatePresence>
+          {actionToast && (
+            <motion.div
+              initial={{ opacity: 0, y: -12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={OS_SPRING_SOFT}
+              role="status"
+              className={`flex items-center gap-2.5 rounded-2xl border px-4 py-3 text-xs font-semibold shadow-sm ${
+                actionToast.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                  : 'border-amber-200 bg-amber-50 text-amber-950'
+              }`}
+            >
+              {actionToast.type === 'ok' ? (
+                <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="size-4 shrink-0 text-amber-600" aria-hidden="true" />
+              )}
+              <span>{actionToast.text}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Change Password Drawer */}
+        <AnimatePresence>
+          {showPasswordChange && !envLocked && (
+            <motion.form
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={OS_SPRING_SOFT}
+              onSubmit={(e) => void handlePasswordChangeSubmit(e)}
+              className="rounded-[24px] border border-[#DCE5F4] bg-white p-5 shadow-xs"
+            >
+              <h2 className="font-display text-sm font-bold text-[#0A192F]">
+                Badili Neno la Siri la Admin (@{adminUsername})
+              </h2>
+              <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                <input
+                  type="password"
+                  required
+                  value={currentPasswordInput}
+                  onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                  placeholder="Neno la siri la sasa"
+                  className="min-h-11 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3.5 text-xs outline-none focus:border-[#155EEF]"
+                />
+                <input
+                  type="password"
+                  required
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  placeholder="Neno jipya (angalau herufi 8)"
+                  className="min-h-11 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3.5 text-xs outline-none focus:border-[#155EEF]"
+                />
+                <button
+                  type="submit"
+                  disabled={pwChangeLoading}
+                  className="min-h-11 rounded-xl bg-[#0A1931] px-4 text-xs font-bold text-white transition hover:bg-[#155EEF] disabled:opacity-60"
+                >
+                  {pwChangeLoading ? 'Inahifadhi...' : 'Hifadhi Neno Jipya'}
+                </button>
+              </div>
+              {pwChangeMsg && <p className="mt-2 text-xs font-semibold text-emerald-700">{pwChangeMsg}</p>}
+              {pwChangeErr && <p className="mt-2 text-xs font-semibold text-rose-600">{pwChangeErr}</p>}
+            </motion.form>
+          )}
+        </AnimatePresence>
+
+        {/* Selcom Payment Gateway & Live IP Diagnostics */}
+        <section className="grid gap-5 lg:grid-cols-12">
+          <div className="rounded-[26px] border border-[#DCE5F4] bg-[#0A1931] p-5 text-white shadow-sm lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="grid size-9 place-items-center rounded-xl bg-sky-400/15 text-sky-300">
+                  <Activity className="size-4" aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="font-display text-base font-bold">
+                    Hali ya Mfumo wa Malipo (Selcom)
+                  </h2>
+                  <p className="text-xs text-blue-200/75">
+                    Kagua muunganisho wa API na IP whitelist moja kwa moja
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!relayConfigured && (
+                  <a
+                    href="/api/selcom/relay-download"
+                    download="selcom-relay.php"
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-bold text-sky-200 transition hover:bg-white/[0.15]"
+                  >
+                    <Download className="size-3.5" aria-hidden="true" />
+                    <span>Pakua Relay PHP</span>
+                  </a>
+                )}
+
+                <motion.button
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
+                  type="button"
+                  disabled={diagLoading}
+                  onClick={() => void handleRunSelcomDiagnostic()}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#1D6BFF] disabled:opacity-60"
+                >
+                  {diagLoading ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>Kagua Selcom & IP</span>
+                </motion.button>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+                <p className="text-[11px] font-medium text-blue-200/70">Selcom Keys</p>
+                <p className="mt-1 font-display text-sm font-bold text-white">
+                  {selcomConfigured ? 'Zimewekwa' : 'Hazijawekwa'}
+                </p>
+                <p className="mt-0.5 font-mono text-[10px] text-sky-200/75 tabular-nums">
+                  API Vendor: {selcomVendor || '61234721'} · Manual: 61251618
+                </p>
+              </div>
+              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+                <p className="text-[11px] font-medium text-blue-200/70">Relay Gateway</p>
+                <p className="mt-1 font-display text-sm font-bold text-white">
+                  {relayConfigured ? 'Imeunganishwa' : 'Moja kwa moja'}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+                <p className="text-[11px] font-medium text-blue-200/70">Server Egress IP</p>
+                <p className="mt-1 font-mono text-sm font-bold text-sky-300 tabular-nums">
+                  {diagResult?.egressIp || 'Bonyeza Kagua'}
+                </p>
+              </div>
+            </div>
+
+            {diagResult && (
+              <div
+                className={`mt-4 flex items-start gap-2.5 rounded-2xl border p-3.5 text-xs ${
+                  diagResult.ipWhitelisted
+                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-100'
+                    : 'border-amber-400/30 bg-amber-500/15 text-amber-100'
+                }`}
+              >
+                <Globe className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <div>
+                  <p className="font-bold">{diagResult.message}</p>
+                  {diagResult.gatewayResponse && (
+                    <p className="mt-1 font-mono text-[11px] opacity-80">
+                      Jibu la Selcom: {diagResult.gatewayResponse}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs lg:col-span-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-[#0A192F]">
+                Oda za Seva ({serverOrders.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => adminToken && void fetchOverview(adminToken)}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#155EEF] hover:underline"
+              >
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+                <span>Onyesha upya</span>
+              </button>
+            </div>
+            {serverOrders.length === 0 ? (
+              <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                Hakuna oda mpya za Selcom zilizopita kwenye seva tangu iwashwe. Miamala mipya ya
+                wateja itaonekana hapa papo hapo.
+              </p>
+            ) : (
+              <div className="mt-3 max-h-44 space-y-2 overflow-y-auto pr-1">
+                {serverOrders.slice(0, 10).map((ord) => (
+                  <div
+                    key={ord.orderId}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#F8FAFD] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-mono font-bold text-[#0A192F]">{ord.orderId}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {formatPhone(ord.phone)} · {ord.packageId.toUpperCase()}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-mono font-bold text-[#0A192F]">{formatTsh(ord.amount)}</p>
+                      <p className="text-[10px] font-bold text-[#155EEF]">{ord.status}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Phone SMS Auto-Sync Bridge (Lipa Namba 61251618) */}
+        <AdminTillSmsPanel
+          adminToken={adminToken}
+          members={members}
+          isOwnerGoogleVerified={isOwnerGoogleVerified}
+          actionBusyKey={actionBusyKey}
+          initialSharedSms={initialSharedSms}
+          onClearSharedSms={() => setInitialSharedSms('')}
+          onActivateMatchedMember={(member, targetPkg, orderId) =>
+            handleAdminActivateOrUpgrade(member, targetPkg, orderId)
+          }
+          onNotify={pushToast}
+        />
+
+        {/* Firestore Database Verification Gate (Owner Google Sign-In) */}
+        {!isOwnerGoogleVerified ? (
+          <section className="rounded-[26px] border border-[#DCE5F4] bg-white p-6 shadow-xs sm:p-8">
+            <div className="flex flex-col items-start justify-between gap-5 md:flex-row md:items-center">
+              <div className="flex items-start gap-3.5">
+                <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-[#EEF3FC] text-[#155EEF]">
+                  <ShieldAlert className="size-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="font-display text-lg font-extrabold text-[#0A192F]">
+                    Thibitisha Akaunti ya Mmiliki Kufungua Database
+                  </h2>
+                  <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-600 sm:text-sm">
+                    Kwa ulinzi wa taarifa za wateja, kuona wanachama wote, kuwasha akaunti kwa
+                    mkono, na kuthibitisha maombi ya Toa Pesa kunahitaji uthibitisho wa Google ya
+                    mmiliki (<span className="font-mono font-semibold">{OWNER_ADMIN_EMAIL}</span>).
+                  </p>
+                  {firebaseUser?.email && firebaseUser.email.toLowerCase() !== OWNER_ADMIN_EMAIL && (
+                    <p className="mt-2 text-xs font-semibold text-amber-700">
+                      Umeingia kama {firebaseUser.email}. Tafadhali chagua {OWNER_ADMIN_EMAIL}.
+                    </p>
+                  )}
+                  {googleAuthError && (
+                    <p className="mt-2 text-xs font-semibold text-rose-600">{googleAuthError}</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <motion.button
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
+                  type="button"
+                  disabled={googleAuthLoading}
+                  onClick={() => void handleGoogleOwnerVerify()}
+                  className="inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-6 py-3 text-xs font-extrabold text-white shadow-md transition hover:bg-[#1049C5] disabled:opacity-60"
+                >
+                  {googleAuthLoading ? (
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <UserCheck className="size-4" aria-hidden="true" />
+                  )}
+                  <span>Thibitisha na Google</span>
+                </motion.button>
+
+                <a
+                  href="/admin"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 py-3 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100"
+                >
+                  <ExternalLink className="size-3.5 text-[#155EEF]" aria-hidden="true" />
+                  <span>Tab Mpya</span>
+                </a>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <>
+            {firestoreError && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="size-4 shrink-0 text-amber-700" aria-hidden="true" />
+                  <span>{firestoreError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setListenerVersion((v) => v + 1)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-amber-900 px-3 text-xs font-bold text-white transition hover:bg-amber-950"
+                >
+                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                  <span>Jaribu Tena</span>
+                </button>
+              </div>
+            )}
+            {/* Live Database KPI Strip */}
+            <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <div className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span>Wanachama Wote</span>
+                  <Users className="size-4 text-[#155EEF]" aria-hidden="true" />
+                </div>
+                <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
+                  {stats.totalMembers}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {stats.activeCount} Active · {stats.pendingCount} Wanasubiri
+                </p>
+              </div>
+
+              <div className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span>Salio la Wanachama</span>
+                  <Wallet className="size-4 text-[#155EEF]" aria-hidden="true" />
+                </div>
+                <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
+                  {formatTsh(stats.totalBalance)}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">Jumla ya Balance zilizopo</p>
+              </div>
+
+              <div className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span>Toa Pesa Pending</span>
+                  <Clock3 className="size-4 text-amber-600" aria-hidden="true" />
+                </div>
+                <p className="mt-2 font-mono text-2xl font-extrabold text-amber-700 tabular-nums">
+                  {stats.pendingWithdrawCount}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Jumla: {formatTsh(stats.pendingWithdrawSum)}
+                </p>
+              </div>
+
+              <div className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span>Kamisheni Zote</span>
+                  <TrendingUp className="size-4 text-emerald-600" aria-hidden="true" />
+                </div>
+                <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
+                  {formatTsh(stats.totalCommissionSum)}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Miamala {commissions.length} ya Level 1–3
+                </p>
+              </div>
+            </section>
+
+            {/* Management Tabs & Search Bar */}
+            <section className="rounded-[26px] border border-[#DCE5F4] bg-white p-4 shadow-xs sm:p-6">
+              <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-4 lg:flex-row lg:items-center">
+                <div
+                  role="tablist"
+                  aria-label="Sehemu za usimamizi"
+                  className="inline-flex flex-wrap gap-1 rounded-2xl border border-slate-200 bg-slate-50 p-1"
+                >
+                  {(
+                    [
+                      { id: 'members', label: `Wanachama (${members.length})` },
+                      {
+                        id: 'withdrawals',
+                        label: `Toa Pesa (${stats.pendingWithdrawCount})`,
+                      },
+                      { id: 'commissions', label: `Kamisheni (${commissions.length})` },
+                    ] as const
+                  ).map((tab) => {
+                    const isActive = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`relative min-h-10 rounded-xl px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                          isActive ? 'text-white' : 'text-slate-600 hover:text-[#0A192F]'
+                        }`}
+                      >
+                        {isActive && (
+                          <motion.span
+                            layoutId="admin-main-tab"
+                            transition={OS_SPRING_CONTROL}
+                            className="absolute inset-0 rounded-xl bg-[#0A1931] shadow-xs"
+                          />
+                        )}
+                        <span className="relative z-10">{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="relative w-full lg:w-80">
+                  <Search
+                    className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Tafuta username, simu, au Order ID..."
+                    className="min-h-11 w-full rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] pl-10 pr-3.5 text-xs font-medium text-[#0A192F] outline-none transition focus:border-[#155EEF] focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <AnimatePresence mode="wait" initial={false}>
+                {activeTab === 'members' && (
+                  <motion.div
+                    key="tab-members"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={OS_SPRING_SOFT}
+                    className="mt-4 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(
+                        [
+                          { id: 'all', label: `Wote (${members.length})` },
+                          { id: 'active', label: `Active (${stats.activeCount})` },
+                          { id: 'pending', label: `Hawajalipia (${stats.pendingCount})` },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setMemberFilter(f.id)}
+                          className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                            memberFilter === f.id
+                              ? 'bg-[#155EEF] text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {filteredMembers.length === 0 ? (
+                      <p className="py-10 text-center text-xs text-slate-500">
+                        Hakuna mwanachama aliyepatikana.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {filteredMembers.map((m) => {
+                          const pkg = getPackageById(m.packageId);
+                          const isActive = m.activationStatus === 'active';
+                          const otherPackageOptions = PAYMENT_PACKAGES.filter(
+                            (p) => p.id !== m.packageId,
+                          );
+                          const isReassignOpen = reassignMemberUid === m.uid;
+                          const sponsorCandidates = members
+                            .filter((candidate) => candidate.uid !== m.uid && candidate.username)
+                            .sort((a, b) => a.username.localeCompare(b.username));
+
+                          return (
+                            <div
+                              key={m.uid}
+                              className="rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-4"
+                            >
+                              <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+                                <div className="min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono text-sm font-extrabold text-[#0A192F]">
+                                      @{m.username}
+                                    </span>
+                                    <span className="text-xs font-semibold text-slate-600">
+                                      ({m.fullName})
+                                    </span>
+                                    <span
+                                      className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                                        isActive
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-amber-100 text-amber-900'
+                                      }`}
+                                    >
+                                      {isActive ? `Active · ${pkg.name}` : `Inasubiri · ${pkg.name}`}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                                    <span className="inline-flex items-center gap-1 font-mono">
+                                      <Phone className="size-3.5 text-slate-400" aria-hidden="true" />
+                                      {formatPhone(m.phone)}
+                                    </span>
+                                    <span>Balance: {formatTsh(m.balance)}</span>
+                                    <span>Profit: {formatTsh(m.profit)}</span>
+                                    <span>Video: {m.watchedIds.length}</span>
+                                    <span className="inline-flex items-center gap-1 font-semibold text-[#155EEF]">
+                                      <GitBranch className="size-3.5" aria-hidden="true" />
+                                      {m.invitedByCode
+                                        ? `Chini ya: @${m.invitedByCode}`
+                                        : 'Mzizi (Hana Mwalikaji)'}
+                                    </span>
+                                    {m.lastOrderId && (
+                                      <span
+                                        className={`font-mono text-[11px] ${
+                                          m.lastOrderId.startsWith('TILL_')
+                                            ? 'rounded-md bg-[#EEF3FC] px-1.5 py-0.5 font-bold text-[#155EEF]'
+                                            : 'text-slate-500'
+                                        }`}
+                                      >
+                                        {m.lastOrderId.startsWith('TILL_')
+                                          ? `Lipa Namba: ${m.lastOrderId.replace(/^TILL_/, '')}`
+                                          : `Order: ${m.lastOrderId}`}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  <motion.button
+                                    whileTap={OS_TAP_SUBTLE}
+                                    type="button"
+                                    onClick={() => {
+                                      if (isReassignOpen) {
+                                        setReassignMemberUid(null);
+                                        setReassignSponsorQuery('');
+                                      } else {
+                                        setReassignMemberUid(m.uid);
+                                        setReassignTargetCode(m.invitedByCode ?? '');
+                                        setReassignSponsorQuery('');
+                                      }
+                                    }}
+                                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
+                                      isReassignOpen
+                                        ? 'border-[#0A1931] bg-[#0A1931] text-white'
+                                        : 'border-[#D5E0F0] bg-white text-[#0A192F] hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    <ArrowRightLeft className="size-3.5" aria-hidden="true" />
+                                    <span>Hamisha Timu</span>
+                                  </motion.button>
+
+                                  {m.lastOrderId && !m.lastOrderId.startsWith('TILL_') && (
+                                    <motion.button
+                                      whileTap={OS_TAP_SUBTLE}
+                                      type="button"
+                                      disabled={actionBusyKey === `order-${m.uid}`}
+                                      onClick={() => void handleCheckMemberSelcomOrder(m)}
+                                      className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#D5E0F0] bg-white px-3 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100"
+                                    >
+                                      <RefreshCw className="size-3.5 text-[#155EEF]" />
+                                      <span>Kagua Oda</span>
+                                    </motion.button>
+                                  )}
+
+                                  {!isActive ? (
+                                    <>
+                                      <motion.button
+                                        whileTap={OS_TAP}
+                                        type="button"
+                                        disabled={actionBusyKey === `member-${m.uid}-${m.packageId}`}
+                                        onClick={() =>
+                                          void handleAdminActivateOrUpgrade(m, m.packageId)
+                                        }
+                                        className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
+                                      >
+                                        <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                                        <span>Washa Akaunti ({pkg.priceTsh / 1000}k)</span>
+                                      </motion.button>
+                                      {otherPackageOptions.map((alt) => (
+                                        <motion.button
+                                          key={alt.id}
+                                          whileTap={OS_TAP_SUBTLE}
+                                          type="button"
+                                          disabled={actionBusyKey === `member-${m.uid}-${alt.id}`}
+                                          onClick={() =>
+                                            void handleAdminActivateOrUpgrade(m, alt.id)
+                                          }
+                                          className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 transition hover:bg-emerald-600 hover:text-white disabled:opacity-60"
+                                        >
+                                          <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                                          <span>Washa {alt.priceTsh / 1000}k</span>
+                                        </motion.button>
+                                      ))}
+                                    </>
+                                  ) : (
+                                    otherPackageOptions.map((target) => {
+                                      const isUpgrade =
+                                        PACKAGE_RANK[target.id] > PACKAGE_RANK[m.packageId];
+                                      return (
+                                        <motion.button
+                                          key={target.id}
+                                          whileTap={OS_TAP_SUBTLE}
+                                          type="button"
+                                          disabled={
+                                            actionBusyKey === `member-${m.uid}-${target.id}`
+                                          }
+                                          onClick={() =>
+                                            void handleAdminActivateOrUpgrade(m, target.id)
+                                          }
+                                          className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
+                                            isUpgrade
+                                              ? 'border-[#155EEF]/30 bg-[#EEF3FC] text-[#155EEF] hover:bg-[#155EEF] hover:text-white'
+                                              : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-600 hover:text-white'
+                                          }`}
+                                        >
+                                          {isUpgrade ? (
+                                            <ArrowUpCircle
+                                              className="size-3.5"
+                                              aria-hidden="true"
+                                            />
+                                          ) : (
+                                            <ArrowDownCircle
+                                              className="size-3.5"
+                                              aria-hidden="true"
+                                            />
+                                          )}
+                                          <span>
+                                            {isUpgrade ? 'Pandisha' : 'Shusha'}{' '}
+                                            {target.priceTsh / 1000}k
+                                          </span>
+                                        </motion.button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              </div>
+
+                              <AnimatePresence>
+                                {isReassignOpen && (
+                                  <motion.div
+                                    initial={{ opacity: 0, height: 0 }}
+                                    animate={{ opacity: 1, height: 'auto' }}
+                                    exit={{ opacity: 0, height: 0 }}
+                                    transition={OS_SPRING_SOFT}
+                                    className="overflow-hidden"
+                                  >
+                                    {(() => {
+                                      const filteredSponsors = sponsorCandidates.filter((cand) =>
+                                        matchesMemberQuery(cand, reassignSponsorQuery),
+                                      );
+                                      const selectedSponsorObj = reassignTargetCode
+                                        ? sponsorCandidates.find(
+                                            (c) => c.username === reassignTargetCode,
+                                          )
+                                        : undefined;
+
+                                      return (
+                                        <div className="mt-3 space-y-3 border-t border-[#DCE5F4] pt-3">
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <label
+                                              htmlFor={`reassign-search-${m.uid}`}
+                                              className="text-[11px] font-bold text-slate-700"
+                                            >
+                                              Mhamishie @{m.username} akae chini ya nani?
+                                            </label>
+                                            <span className="rounded-lg bg-[#EEF3FC] px-2.5 py-1 text-[11px] font-bold text-[#155EEF]">
+                                              {reassignTargetCode
+                                                ? `Umechagua: @${reassignTargetCode}${selectedSponsorObj ? ` (${formatPhone(selectedSponsorObj.phone)})` : ''}`
+                                                : 'Umechagua: Mzizi (Hana Mwalikaji)'}
+                                            </span>
+                                          </div>
+
+                                          <div className="flex flex-col gap-2 sm:flex-row">
+                                            <div className="relative flex-1">
+                                              <Search
+                                                className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-slate-400"
+                                                aria-hidden="true"
+                                              />
+                                              <input
+                                                id={`reassign-search-${m.uid}`}
+                                                type="search"
+                                                value={reassignSponsorQuery}
+                                                onChange={(e) =>
+                                                  setReassignSponsorQuery(e.target.value)
+                                                }
+                                                placeholder="Tafuta mwalikaji kwa username (mfano @juma), namba ya simu (07...), au jina..."
+                                                className="min-h-10 w-full rounded-xl border border-[#D5E0F0] bg-white pl-9 pr-3 text-xs font-medium text-[#0A192F] outline-none focus:border-[#155EEF]"
+                                              />
+                                            </div>
+
+                                            <button
+                                              type="button"
+                                              onClick={() => setReassignTargetCode('')}
+                                              className={`min-h-10 shrink-0 rounded-xl border px-3 text-xs font-bold transition ${
+                                                reassignTargetCode === ''
+                                                  ? 'border-[#155EEF] bg-[#EEF3FC] text-[#155EEF]'
+                                                  : 'border-[#D5E0F0] bg-white text-slate-700 hover:bg-slate-100'
+                                              }`}
+                                            >
+                                              Ondoa Mwalikaji (Awe Mzizi)
+                                            </button>
+                                          </div>
+
+                                          <div className="max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-[#D5E0F0] bg-white">
+                                            {filteredSponsors.length === 0 ? (
+                                              <p className="px-3.5 py-4 text-center text-xs text-slate-500">
+                                                Hakuna mwanachama anayefanana na &ldquo;
+                                                {reassignSponsorQuery}&rdquo;.
+                                              </p>
+                                            ) : (
+                                              filteredSponsors.slice(0, 40).map((cand) => {
+                                                const isChosen =
+                                                  reassignTargetCode === cand.username;
+                                                return (
+                                                  <button
+                                                    key={cand.uid}
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setReassignTargetCode(cand.username)
+                                                    }
+                                                    className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition ${
+                                                      isChosen
+                                                        ? 'bg-[#EEF4FF] text-[#0A192F]'
+                                                        : 'hover:bg-slate-50'
+                                                    }`}
+                                                  >
+                                                    <div className="min-w-0">
+                                                      <p className="truncate font-semibold text-[#0A192F]">
+                                                        <span className="font-mono font-bold">
+                                                          @{cand.username}
+                                                        </span>{' '}
+                                                        <span className="text-slate-600">
+                                                          — {cand.fullName}
+                                                        </span>
+                                                      </p>
+                                                      <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                                                        {formatPhone(cand.phone)} ·{' '}
+                                                        {cand.activationStatus === 'active'
+                                                          ? 'Active'
+                                                          : 'Inasubiri'}
+                                                      </p>
+                                                    </div>
+
+                                                    {isChosen && (
+                                                      <CheckCircle2
+                                                        className="size-4 shrink-0 text-[#155EEF]"
+                                                        aria-hidden="true"
+                                                      />
+                                                    )}
+                                                  </button>
+                                                );
+                                              })
+                                            )}
+                                          </div>
+
+                                          <div className="flex items-center justify-end gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setReassignMemberUid(null);
+                                                setReassignSponsorQuery('');
+                                              }}
+                                              className="inline-flex min-h-10 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                                            >
+                                              <X className="size-3.5" aria-hidden="true" />
+                                              <span>Ghairi</span>
+                                            </button>
+
+                                            <button
+                                              type="button"
+                                              disabled={actionBusyKey === `reassign-${m.uid}`}
+                                              onClick={() =>
+                                                void handleReassignMemberSponsor(
+                                                  m,
+                                                  reassignTargetCode,
+                                                )
+                                              }
+                                              className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-[#0A1931] px-4 text-xs font-bold text-white transition hover:bg-[#155EEF] disabled:opacity-60"
+                                            >
+                                              {actionBusyKey === `reassign-${m.uid}` ? (
+                                                <Loader2
+                                                  className="size-3.5 animate-spin"
+                                                  aria-hidden="true"
+                                                />
+                                              ) : (
+                                                <CheckCircle2
+                                                  className="size-3.5"
+                                                  aria-hidden="true"
+                                                />
+                                              )}
+                                              <span>Hifadhi Mabadiliko</span>
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </motion.div>
+                )}
+
+                {activeTab === 'withdrawals' && (
+                  <motion.div
+                    key="tab-withdrawals"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={OS_SPRING_SOFT}
+                    className="mt-4 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(
+                        [
+                          { id: 'pending', label: `Yanayosubiri (${stats.pendingWithdrawCount})` },
+                          { id: 'approved', label: 'Yaliyolipwa' },
+                          { id: 'all', label: `Yote (${withdrawals.length})` },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setWithdrawalFilter(f.id)}
+                          className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                            withdrawalFilter === f.id
+                              ? 'bg-[#155EEF] text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {filteredWithdrawals.length === 0 ? (
+                      <p className="py-10 text-center text-xs text-slate-500">
+                        Hakuna maombi ya kutoa pesa kwenye kundi hili.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {filteredWithdrawals.map((w) => {
+                          const owner = membersByUid.get(w.userId);
+                          const isApproved = w.status === 'approved';
+                          const payableRemaining = payableCommissionByUid.get(w.userId) ?? 0;
+                          const isCommissionEligible = payableRemaining >= w.amount;
+                          return (
+                            <div
+                              key={`${w.userId}-${w.id}`}
+                              className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-4 sm:flex-row sm:items-center"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-sm font-extrabold text-[#0A192F]">
+                                    {formatTsh(w.amount)}
+                                  </span>
+                                  <span className="font-mono text-xs text-slate-500">#{w.id}</span>
+                                  <span
+                                    className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                                      isApproved
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : isCommissionEligible
+                                          ? 'bg-emerald-100 text-emerald-900'
+                                          : 'bg-rose-100 text-rose-800'
+                                    }`}
+                                  >
+                                    {isApproved
+                                      ? 'Approved'
+                                      : isCommissionEligible
+                                        ? 'Halali · Kamisheni'
+                                        : 'Hela za Video · Hazitoki'}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-600">
+                                  {owner ? `@${owner.username} (${owner.fullName})` : w.userId} ·{' '}
+                                  <span className="font-mono">{formatPhone(w.phone)}</span> ·{' '}
+                                  {formatDateTime(w.createdAt)}
+                                </p>
+                                {!isApproved && (
+                                  <p className="text-[11px] font-semibold text-slate-500">
+                                    Kamisheni inayoweza kulipwa: {formatTsh(payableRemaining)}
+                                  </p>
+                                )}
+                              </div>
+
+                              {!isApproved &&
+                                (isCommissionEligible ? (
+                                  <motion.button
+                                    whileTap={OS_TAP}
+                                    type="button"
+                                    disabled={actionBusyKey === `wd-${w.id}`}
+                                    onClick={() => void handleApproveWithdrawal(w)}
+                                    className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
+                                  >
+                                    <CheckCircle2 className="size-4" aria-hidden="true" />
+                                    <span>Thibitisha Malipo (Approve)</span>
+                                  </motion.button>
+                                ) : (
+                                  <span className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-bold text-rose-700">
+                                    <Lock className="size-3.5" aria-hidden="true" />
+                                    <span>Imezuiwa (Video Pekee)</span>
+                                  </span>
+                                ))}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </motion.div>
+                )}
+
+                {activeTab === 'commissions' && (
+                  <motion.div
+                    key="tab-commissions"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={OS_SPRING_SOFT}
+                    className="mt-4 overflow-x-auto"
+                  >
+                    {filteredCommissions.length === 0 ? (
+                      <p className="py-10 text-center text-xs text-slate-500">
+                        Bado hakuna kumbukumbu za kamisheni.
+                      </p>
+                    ) : (
+                      <table className="w-full min-w-[720px] text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                            <th className="py-3 pr-4">Mpokeaji</th>
+                            <th className="py-3 px-4">Mnunuzi</th>
+                            <th className="py-3 px-4">Ngazi & Kifurushi</th>
+                            <th className="py-3 px-4">Oda</th>
+                            <th className="py-3 px-4">Hali</th>
+                            <th className="py-3 pl-4 text-right">Kiasi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredCommissions.map((c) => {
+                            const recipient = membersByUid.get(c.recipientUid);
+                            return (
+                              <tr key={c.id} className="hover:bg-slate-50">
+                                <td className="py-3 pr-4 font-mono font-bold text-[#0A192F]">
+                                  {recipient ? `@${recipient.username}` : c.recipientUid}
+                                </td>
+                                <td className="py-3 px-4 font-mono text-slate-700">
+                                  @{c.buyerUsername}
+                                </td>
+                                <td className="py-3 px-4">
+                                  Level {c.level} · {getPackageById(c.packageId).name}
+                                </td>
+                                <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
+                                  {c.orderId}
+                                </td>
+                                <td className="py-3 px-4">
+                                  <span
+                                    className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                                      c.status === 'claimed'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-sky-100 text-sky-900'
+                                    }`}
+                                  >
+                                    {c.status === 'claimed' ? 'Imeingia Wallet' : 'Inasubiri'}
+                                  </span>
+                                </td>
+                                <td className="py-3 pl-4 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                                  {formatTsh(c.amount)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </section>
+          </>
+        )}
+      </main>
+    </motion.div>
+  );
+}

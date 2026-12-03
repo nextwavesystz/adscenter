@@ -1,0 +1,735 @@
+import {
+  ArrowLeft,
+  ArrowUpCircle,
+  CalendarClock,
+  Check,
+  Copy,
+  Link2,
+  Mail,
+  Phone,
+  Search,
+  Users,
+  Volume2,
+  Wallet,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useEffect, useMemo, useState } from 'react';
+import { formatTsh } from '../constants/config';
+import { getPackageById, PACKAGE_COMMISSIONS, PAYMENT_PACKAGES } from '../constants/packages';
+import type { DashboardTierTheme } from '../constants/themes';
+import {
+  formatMemberReferralLink,
+  type CommissionRecord,
+  type MemberProfile,
+  type TeamMemberRecord,
+} from '../hooks/useMemberSession';
+import { useVoiceTutorial, type VoiceTutorialScript } from '../hooks/useVoiceTutorial';
+import { OS_SPRING_CONTROL, OS_SPRING_SOFT, OS_TAP, OS_TAP_SUBTLE } from '../utils/motion';
+import { VoiceTutorialBanner } from './VoiceTutorialBanner';
+
+type TeamCueTarget = 'team-link' | 'team-levels' | 'team-table';
+
+const TEAM_TUTORIAL_DIRECTORY: VoiceTutorialScript<TeamCueTarget> = {
+  id: 'team-directory',
+  title: 'Mwongozo · Timu Yangu & Kamisheni',
+  speechText:
+    'Karibu kwenye Timu Yangu. <breath> Nakili link yako ya kualika hapa juu na uwatumie marafiki wajisajili. <breath> Utawaona kwenye Team Level one, two, na three kulingana na ngazi waliojiunga. <breath> Chini unaweza kutafuta kwa username, simu, au email, na kuona status pamoja na kiasi cha kamisheni kwa kila aliyelipia.',
+  audioUrl: '/audio/team-directory.mp3',
+  cues: [
+    { atSeconds: 0, target: 'team-link', label: '1/3 · Nakili Link Yako ya Kualika' },
+    { atSeconds: 8.0, target: 'team-levels', label: '2/3 · Team Level 1, 2 na 3' },
+    { atSeconds: 14.5, target: 'team-table', label: '3/3 · Tafuta, Status & Kamisheni' },
+  ],
+};
+
+interface TeamPageProps {
+  profile: MemberProfile | null;
+  teamMembers: TeamMemberRecord[];
+  commissions: CommissionRecord[];
+  theme: DashboardTierTheme;
+  onBackToVideos: () => void;
+  onOpenRegister: () => void;
+}
+
+const SWAHILI_DAYS = [
+  'Jumapili',
+  'Jumatatu',
+  'Jumanne',
+  'Jumatano',
+  'Alhamisi',
+  'Ijumaa',
+  'Jumamosi',
+];
+
+function formatExactJoinTimestamp(iso: string): { dayDate: string; timeWithSeconds: string } {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return { dayDate: '-', timeWithSeconds: '--:--:--' };
+  }
+  const dayName = SWAHILI_DAYS[date.getDay()] ?? '';
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return {
+    dayDate: `${dayName}, ${dd}/${mm}/${yyyy}`,
+    timeWithSeconds: `${hh}:${min}:${ss}`,
+  };
+}
+
+function formatDisplayPhone(phone: string): string {
+  if (phone.startsWith('255') && phone.length === 12) {
+    return `+${phone.slice(0, 3)} ${phone.slice(3, 6)} ${phone.slice(6, 9)} ${phone.slice(9)}`;
+  }
+  return phone;
+}
+
+export function TeamPage({
+  profile,
+  teamMembers,
+  commissions,
+  theme,
+  onBackToVideos,
+  onOpenRegister,
+}: TeamPageProps) {
+  const [selectedLevel, setSelectedLevel] = useState<'all' | 1 | 2 | 3>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const voice = useVoiceTutorial<TeamCueTarget>();
+  const isActivated = profile?.activationStatus === 'active';
+  const playTeamVoice = voice.play;
+  const closeTeamVoice = voice.close;
+
+  useEffect(() => {
+    if (!isActivated || !profile) {
+      closeTeamVoice();
+      return;
+    }
+
+    const storageKey = `ads_team_voice_played_${profile.uid}`;
+    let alreadyPlayed = false;
+    try {
+      alreadyPlayed = window.sessionStorage.getItem(storageKey) === '1';
+    } catch {
+      alreadyPlayed = false;
+    }
+
+    if (!alreadyPlayed) {
+      try {
+        window.sessionStorage.setItem(storageKey, '1');
+      } catch {
+        // Ignore storage restrictions
+      }
+      void playTeamVoice(TEAM_TUTORIAL_DIRECTORY);
+    }
+  }, [isActivated, profile, playTeamVoice, closeTeamVoice]);
+
+  const cueHighlight = (target: TeamCueTarget) =>
+    voice.isOpen && voice.activeCue?.target === target
+      ? 'ring-2 ring-sky-400 shadow-[0_0_28px_rgba(56,189,248,0.28)] transition-all duration-300'
+      : 'transition-all duration-300';
+
+  const referralUrl = profile ? formatMemberReferralLink(profile.username) : '';
+
+  const counts = useMemo(() => {
+    let l1 = 0;
+    let l2 = 0;
+    let l3 = 0;
+    for (const m of teamMembers) {
+      if (m.level === 1) l1++;
+      else if (m.level === 2) l2++;
+      else l3++;
+    }
+    return { all: teamMembers.length, l1, l2, l3 };
+  }, [teamMembers]);
+
+  const filteredMembers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return teamMembers.filter((m) => {
+      if (selectedLevel !== 'all' && m.level !== selectedLevel) return false;
+      if (!q) return true;
+      const statusText = m.activationStatus === 'active' ? 'active' : 'inactive';
+      return (
+        m.username.toLowerCase().includes(q) ||
+        m.fullName.toLowerCase().includes(q) ||
+        m.phone.toLowerCase().includes(q) ||
+        m.email.toLowerCase().includes(q) ||
+        statusText.includes(q) ||
+        `team level ${m.level}`.includes(q)
+      );
+    });
+  }, [teamMembers, selectedLevel, searchQuery]);
+
+  const handleCopy = async () => {
+    if (!referralUrl) return;
+    try {
+      await navigator.clipboard.writeText(referralUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      setCopiedLink(false);
+    }
+  };
+
+  if (!profile || profile.activationStatus !== 'active') {
+    const isUnpaidAccount = Boolean(profile && profile.activationStatus !== 'active');
+    return (
+      <section className="mx-auto max-w-[960px] px-4 py-12 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <motion.button
+            whileTap={OS_TAP}
+            transition={OS_SPRING_CONTROL}
+            type="button"
+            onClick={onBackToVideos}
+            className="transform-gpu inline-flex min-h-10 items-center gap-2 rounded-xl px-2 py-1 text-xs font-bold text-slate-600 transition-colors hover:text-[#0A192F]"
+          >
+            <ArrowLeft className="size-4" aria-hidden="true" />
+            <span>Rudi kwenye Video Tasks</span>
+          </motion.button>
+        </div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 14, scale: 0.99 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={OS_SPRING_SOFT}
+          className="mt-6 rounded-[26px] border border-[#DCE5F4] bg-white p-8 text-center shadow-xs sm:p-12"
+        >
+          <div className="mx-auto grid size-12 place-items-center rounded-2xl bg-[#EEF3FC] text-[#155EEF]">
+            <Users className="size-6" aria-hidden="true" />
+          </div>
+          <h1 className="mt-4 font-display text-2xl font-extrabold text-[#0A192F]">
+            {isUnpaidAccount
+              ? 'Kamilisha Malipo Kufungua Sehemu Hii'
+              : 'Fungua & Lipia Akaunti Kwanza'}
+          </h1>
+          <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-600">
+            {isUnpaidAccount && profile
+              ? `Akaunti yako (@${profile.username}) bado inasubiri malipo ya package. Kamilisha malipo ili kufungua huduma hii kikamilifu.`
+              : 'Sehemu hii hufunguliwa baada ya kufungua akaunti yako na kukamilisha malipo ya package yako.'}
+          </p>
+          <motion.button
+            whileTap={OS_TAP}
+            transition={OS_SPRING_CONTROL}
+            type="button"
+            onClick={onOpenRegister}
+            className="transform-gpu mt-6 inline-flex min-h-11 items-center justify-center rounded-2xl bg-[#155EEF] px-6 py-3 text-sm font-bold text-white shadow-md transition-colors hover:bg-[#1049C5]"
+          >
+            {isUnpaidAccount ? 'Kamilisha Malipo Sasa' : 'Fungua / Ingia Kwenye Akaunti'}
+          </motion.button>
+        </motion.div>
+      </section>
+    );
+  }
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] pb-16">
+      <audio ref={voice.audioRef} playsInline preload="auto" className="hidden" />
+      {/* Top Tiered Header Band with Team Level 1 / 2 / 3 right at the top */}
+      <section className={`relative overflow-hidden py-7 transition-colors duration-500 sm:py-9 ${theme.heroBgClass}`}>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{ backgroundImage: theme.heroAuraStyle }}
+        />
+
+        <div className="relative z-10 mx-auto max-w-[1200px] px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <motion.button
+              whileTap={OS_TAP}
+              transition={OS_SPRING_CONTROL}
+              type="button"
+              onClick={onBackToVideos}
+              className="transform-gpu inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              <span>Rudi kwenye Video Tasks</span>
+            </motion.button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <motion.button
+                whileTap={OS_TAP}
+                transition={OS_SPRING_CONTROL}
+                type="button"
+                onClick={() => voice.toggle(TEAM_TUTORIAL_DIRECTORY)}
+                aria-pressed={voice.isOpen && voice.status === 'playing'}
+                className={`transform-gpu inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors ${
+                  voice.isOpen && (voice.status === 'playing' || voice.status === 'loading')
+                    ? 'border-sky-300/60 bg-sky-400/25 text-white'
+                    : 'border-white/15 bg-white/[0.08] text-sky-200 hover:bg-white/[0.14] hover:text-white'
+                }`}
+              >
+                <Volume2
+                  className={`size-3.5 ${voice.status === 'playing' ? 'animate-pulse' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>Mwongozo wa Sauti</span>
+              </motion.button>
+
+              {profile.activationStatus !== 'active' ? (
+                <motion.button
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
+                  type="button"
+                  onClick={onOpenRegister}
+                  className={`transform-gpu inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold shadow-md ring-1 transition-colors ${theme.primaryCtaClass}`}
+                >
+                  <ArrowUpCircle className="size-4" aria-hidden="true" />
+                  <span>Kamilisha Malipo</span>
+                </motion.button>
+              ) : profile.packageId !== 'vip' ? (
+                <motion.button
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
+                  type="button"
+                  onClick={onOpenRegister}
+                  className={`transform-gpu inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold shadow-md ring-1 transition-colors ${theme.primaryCtaClass}`}
+                >
+                  <ArrowUpCircle className="size-4" aria-hidden="true" />
+                  <span>Pandisha Daraja</span>
+                </motion.button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="mt-4 empty:hidden">
+            <VoiceTutorialBanner
+              open={voice.isOpen}
+              title={TEAM_TUTORIAL_DIRECTORY.title}
+              cueLabel={voice.activeCue?.label}
+              status={voice.status}
+              error={voice.error}
+              variant="dark"
+              onReplay={voice.replayCurrent}
+              onStop={voice.stop}
+              onClose={voice.close}
+            />
+          </div>
+
+          <div className="mt-6 flex flex-col justify-between gap-4 md:flex-row md:items-end">
+            <div>
+              <p className={`text-xs font-bold tracking-wider uppercase ${theme.kickerTextClass}`}>
+                @{profile.username} · {getPackageById(profile.packageId).name}
+              </p>
+              <h1
+                className="mt-1 font-display font-extrabold tracking-tight text-white"
+                style={{ fontSize: 'clamp(1.65rem, 3vw, 2.35rem)', lineHeight: 1.1 }}
+              >
+                Timu Yangu & Mtandao
+              </h1>
+              <p className="mt-1.5 text-xs leading-relaxed text-white/75 sm:text-sm">
+                Fuatilia wanachama wote waliojiunga kupitia mwaliko wako pamoja na kamisheni za
+                kila ngazi.
+              </p>
+            </div>
+
+            {/* Clean Branded Referral Link Box */}
+            <div className={`w-full rounded-2xl border border-white/15 bg-white/[0.06] p-3 backdrop-blur-md md:w-auto md:min-w-[390px] ${cueHighlight('team-link')}`}>
+              <p className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${theme.kickerTextClass}`}>
+                <Link2 className="size-3.5" aria-hidden="true" />
+                <span>Link Yako ya Kualika</span>
+              </p>
+              <div className="mt-1.5 flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  aria-label="Link yako ya kualika"
+                  value={referralUrl}
+                  className="min-h-9 flex-1 rounded-xl border border-white/10 bg-black/25 px-3 font-mono text-xs text-white outline-none"
+                />
+                <motion.button
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  className={`transform-gpu inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition-colors ${theme.withdrawButtonClass}`}
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="size-3.5" aria-hidden="true" />
+                      <span>Imenakiliwa</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-3.5" aria-hidden="true" />
+                      <span>Nakili</span>
+                    </>
+                  )}
+                </motion.button>
+              </div>
+            </div>
+          </div>
+
+          {/* Top 4 KPI Tiles: Team Level 1, Team Level 2, Team Level 3, Jumla ya Kamisheni */}
+          <div className={`mt-6 grid grid-cols-2 gap-3 rounded-2xl lg:grid-cols-4 ${cueHighlight('team-levels')}`}>
+            <motion.button
+              whileHover={{ y: -2, scale: 1.01 }}
+              whileTap={OS_TAP_SUBTLE}
+              transition={OS_SPRING_CONTROL}
+              type="button"
+              onClick={() => setSelectedLevel((curr) => (curr === 1 ? 'all' : 1))}
+              className={`transform-gpu rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
+                selectedLevel === 1 ? 'ring-2 ring-white/60' : 'hover:bg-white/[0.08]'
+              }`}
+            >
+              <p className={`text-[11px] font-bold tracking-wider uppercase ${theme.kickerTextClass}`}>
+                Team Level 1
+              </p>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-white tabular-nums sm:text-3xl">
+                {counts.l1}
+              </p>
+              <p className="mt-1 text-[11px] text-white/70">Waliojiunga moja kwa moja</p>
+            </motion.button>
+
+            <motion.button
+              whileHover={{ y: -2, scale: 1.01 }}
+              whileTap={OS_TAP_SUBTLE}
+              transition={OS_SPRING_CONTROL}
+              type="button"
+              onClick={() => setSelectedLevel((curr) => (curr === 2 ? 'all' : 2))}
+              className={`transform-gpu rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
+                selectedLevel === 2 ? 'ring-2 ring-white/60' : 'hover:bg-white/[0.08]'
+              }`}
+            >
+              <p className={`text-[11px] font-bold tracking-wider uppercase ${theme.kickerTextClass}`}>
+                Team Level 2
+              </p>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-white tabular-nums sm:text-3xl">
+                {counts.l2}
+              </p>
+              <p className="mt-1 text-[11px] text-white/70">Kizazi cha pili cha timu</p>
+            </motion.button>
+
+            <motion.button
+              whileHover={{ y: -2, scale: 1.01 }}
+              whileTap={OS_TAP_SUBTLE}
+              transition={OS_SPRING_CONTROL}
+              type="button"
+              onClick={() => setSelectedLevel((curr) => (curr === 3 ? 'all' : 3))}
+              className={`transform-gpu rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
+                selectedLevel === 3 ? 'ring-2 ring-white/60' : 'hover:bg-white/[0.08]'
+              }`}
+            >
+              <p className={`text-[11px] font-bold tracking-wider uppercase ${theme.kickerTextClass}`}>
+                Team Level 3
+              </p>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-white tabular-nums sm:text-3xl">
+                {counts.l3}
+              </p>
+              <p className="mt-1 text-[11px] text-white/70">Kizazi cha tatu cha timu</p>
+            </motion.button>
+
+            <div className={`rounded-2xl p-4 ${theme.profitCardClass}`}>
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-bold tracking-wider text-white/90 uppercase">
+                  Jumla ya Kamisheni
+                </p>
+                <Wallet className="size-4 text-white/80" aria-hidden="true" />
+              </div>
+              <p className="mt-2 font-mono text-2xl font-extrabold text-white tabular-nums sm:text-3xl">
+                {formatTsh(profile.commissionEarned)}
+              </p>
+              <p className="mt-1 text-[11px] text-white/80">
+                Watu {counts.all} kwenye timu yako
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Main Team Directory & Search Workspace */}
+      <section className="mx-auto max-w-[1200px] px-4 pt-8 sm:px-6">
+        <div className={`rounded-[24px] border border-[#DCE5F4] bg-white p-4 shadow-xs sm:p-6 ${cueHighlight('team-table')}`}>
+          {/* Search + Level Filter Controls */}
+          <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-5 lg:flex-row lg:items-center">
+            <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-slate-200 bg-slate-50 p-1">
+              {(
+                [
+                  { id: 'all', label: `Wote (${counts.all})` },
+                  { id: 1, label: `Team Level 1 (${counts.l1})` },
+                  { id: 2, label: `Team Level 2 (${counts.l2})` },
+                  { id: 3, label: `Team Level 3 (${counts.l3})` },
+                ] as const
+              ).map((tab) => {
+                const active = selectedLevel === tab.id;
+                return (
+                  <button
+                    key={String(tab.id)}
+                    type="button"
+                    onClick={() => setSelectedLevel(tab.id)}
+                    className={`relative min-h-9 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                      active ? 'text-white' : 'text-slate-600 hover:text-[#0A192F]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="team-level-thumb"
+                        transition={OS_SPRING_CONTROL}
+                        className={`absolute inset-0 rounded-xl shadow-xs ${theme.activeTabIndicatorClass}`}
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative w-full lg:w-80">
+              <Search
+                className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search username, simu, email au jina..."
+                aria-label="Tafuta mwanachama kwenye timu"
+                className="min-h-11 w-full rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] pl-10 pr-3.5 text-xs font-medium text-[#0A192F] outline-none transition focus:border-[#155EEF] focus:bg-white focus:ring-4 focus:ring-blue-500/10 sm:text-sm"
+              />
+            </div>
+          </div>
+
+          {/* Roster Table / Cards */}
+          <AnimatePresence mode="wait" initial={false}>
+          {filteredMembers.length === 0 ? (
+            <motion.div
+              key="team-empty"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={OS_SPRING_SOFT}
+              className="py-12 text-center"
+            >
+              <p className="font-display text-base font-bold text-[#0A192F]">
+                {teamMembers.length === 0
+                  ? 'Bado hujawa na mwanachama kwenye timu yako'
+                  : 'Hakuna mwanachama aliyelingana na utafutaji wako'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {teamMembers.length === 0
+                  ? 'Nakili link yako ya mwaliko hapo juu na uwatumie marafiki wajisajili.'
+                  : 'Jaribu kuandika username, namba ya simu, au email nyingine.'}
+              </p>
+            </motion.div>
+          ) : (
+            <motion.div
+              key={`team-table-${String(selectedLevel)}`}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={OS_SPRING_SOFT}
+              className="mt-4 overflow-x-auto"
+            >
+              <table className="w-full min-w-[880px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                    <th className="py-3 pr-4">Mwanachama & Username</th>
+                    <th className="py-3 px-4">Ngazi ya Timu</th>
+                    <th className="py-3 px-4">Namba ya Simu</th>
+                    <th className="py-3 px-4">Email</th>
+                    <th className="py-3 px-4">Muda Aliojiunga</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 pl-4 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredMembers.map((member, idx) => {
+                    const joined = formatExactJoinTimestamp(member.createdAt);
+                    const schedule = PACKAGE_COMMISSIONS[member.packageId];
+                    const isActive = member.activationStatus === 'active';
+                    const commissionAmount = !isActive
+                      ? 0
+                      : member.level === 1
+                        ? schedule.level1
+                        : member.level === 2
+                          ? schedule.level2
+                          : schedule.level3;
+
+                    return (
+                      <motion.tr
+                        key={`${member.level}-${member.uid}`}
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ ...OS_SPRING_SOFT, delay: Math.min(idx * 0.02, 0.18) }}
+                        className="transform-gpu transition-colors hover:bg-slate-50/80"
+                      >
+                        <td className="py-3.5 pr-4">
+                          <p className="font-display text-sm font-bold text-[#0A192F]">
+                            @{member.username}
+                          </p>
+                          <p className="text-[11px] text-slate-500">{member.fullName}</p>
+                        </td>
+
+                        <td className="py-3.5 px-4">
+                          <span className="font-semibold text-[#0A192F]">
+                            Team Level {member.level}
+                          </span>
+                          {member.invitedByCode && (
+                            <p className="text-[11px] text-slate-500">
+                              Aliunganishwa na @{member.invitedByCode}
+                            </p>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-4 font-mono text-xs font-semibold text-[#0A192F] tabular-nums">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Phone className="size-3.5 text-slate-400" aria-hidden="true" />
+                            <span>{formatDisplayPhone(member.phone)}</span>
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4 text-xs text-slate-700">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Mail className="size-3.5 text-slate-400" aria-hidden="true" />
+                            <span>{member.email}</span>
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4">
+                          <div className="inline-flex items-start gap-1.5">
+                            <CalendarClock
+                              className="mt-0.5 size-3.5 shrink-0 text-slate-400"
+                              aria-hidden="true"
+                            />
+                            <div>
+                              <p className="font-medium text-[#0A192F]">{joined.dayDate}</p>
+                              <p className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums">
+                                {joined.timeWithSeconds}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-4">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                              isActive ? 'text-emerald-700' : 'text-slate-500'
+                            }`}
+                          >
+                            <span
+                              className={`size-2 rounded-full ${
+                                isActive ? 'bg-emerald-500' : 'bg-slate-400'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span>{isActive ? 'Active' : 'Inactive'}</span>
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 pl-4 text-right">
+                          <p
+                            className={`font-mono text-xs font-bold tabular-nums sm:text-sm ${
+                              isActive ? 'text-emerald-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {formatTsh(commissionAmount)}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {isActive ? `Kamisheni Level ${member.level}` : 'Haijalipiwa'}
+                          </p>
+                        </td>
+                      </motion.tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </motion.div>
+          )}
+          </AnimatePresence>
+        </div>
+
+        {/* Bottom 2-Column Info: Commission History + Rate Schedule */}
+        <div className="mt-6 grid gap-5 lg:grid-cols-12">
+          <div className="rounded-[24px] border border-[#DCE5F4] bg-white p-5 shadow-xs lg:col-span-5">
+            <h2 className="font-display text-base font-bold text-[#0A192F]">
+              Historia ya Kamisheni ({commissions.length})
+            </h2>
+            {commissions.length === 0 ? (
+              <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                Kila mwanachama wa timu yako anapolipia au kupandisha kifurushi, kamisheni yako
+                huingia hapa moja kwa moja.
+              </p>
+            ) : (
+              <div className="mt-3 divide-y divide-slate-100">
+                {commissions.map((item) => {
+                  const when = formatExactJoinTimestamp(item.createdAt);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 py-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-[#0A192F]">
+                          Team Level {item.level} · @{item.buyerUsername}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {getPackageById(item.packageId).name} · {when.dayDate} {when.timeWithSeconds}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p className="font-mono font-bold text-emerald-700 tabular-nums">
+                          +{formatTsh(item.amount)}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          {item.status === 'claimed' ? 'Imeingia Wallet' : 'Inachakatwa'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-[24px] border border-[#DCE5F4] bg-white p-5 shadow-xs lg:col-span-7">
+            <h2 className="font-display text-base font-bold text-[#0A192F]">
+              Viwango vya Kamisheni kwa Kila Daraja
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Malipo huhesabiwa kulingana na kifurushi alicholipia mteja aliyepo kwenye timu yako.
+            </p>
+            <div className="mt-3 overflow-x-auto rounded-2xl border border-slate-200">
+              <table className="w-full min-w-[440px] text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600 uppercase">
+                  <tr>
+                    <th className="px-4 py-3">Kifurushi</th>
+                    <th className="px-4 py-3">Team Level 1</th>
+                    <th className="px-4 py-3">Team Level 2</th>
+                    <th className="px-4 py-3">Team Level 3</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {PAYMENT_PACKAGES.map((pkg) => {
+                    const row = PACKAGE_COMMISSIONS[pkg.id];
+                    return (
+                      <tr key={pkg.id}>
+                        <td className="px-4 py-3 font-semibold text-[#0A192F]">
+                          {pkg.name}{' '}
+                          <span className="font-mono text-slate-500 tabular-nums">
+                            ({formatTsh(pkg.priceTsh)})
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono font-bold text-emerald-700 tabular-nums">
+                          {formatTsh(row.level1)}
+                        </td>
+                        <td className="px-4 py-3 font-mono font-semibold text-[#0A192F] tabular-nums">
+                          {formatTsh(row.level2)}
+                        </td>
+                        <td className="px-4 py-3 font-mono font-semibold text-slate-600 tabular-nums">
+                          {formatTsh(row.level3)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

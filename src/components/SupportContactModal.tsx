@@ -41,13 +41,13 @@ interface SupportGuideCue {
 
 const SUPPORT_GUIDE_AUDIO_URL = '/audio/support-guide.mp3';
 const SUPPORT_GUIDE_SPEECH_TEXT =
-  'Hapa kwenye Huduma kwa Wateja, una machaguo matatu. Cha kwanza ni Wasiliana kwa WhatsApp, kwa msaada wa haraka kuhusu akaunti au malipo. Cha pili ni Tuma SMS ya kawaida, kutuma ujumbe wa kawaida moja kwa moja kwenda namba yetu ya huduma. Na cha tatu ni Jiunge na WhatsApp Channel, ili kupata updates mbalimbali kuhusu account yako ya AdsCenter.';
+  'Hapa kwenye Huduma kwa Wateja, una machaguo matatu. <breath> Cha kwanza ni Wasiliana kwa WhatsApp, kwa msaada wa haraka kuhusu akaunti au malipo. <breath> Cha pili ni Tuma SMS ya kawaida, kutuma ujumbe moja kwa moja kwenda namba yetu ya huduma. <breath> Na cha tatu ni Jiunge na WhatsApp Channel, ili kupata updates mbalimbali kuhusu account yako ya AdsCenter.';
 
 const SUPPORT_GUIDE_CUES: SupportGuideCue[] = [
   { atSeconds: 0, option: null, label: 'Utangulizi · Machaguo 3' },
-  { atSeconds: 3.25, option: 'whatsapp', label: '1/3 · Wasiliana kwa WhatsApp' },
-  { atSeconds: 9.55, option: 'sms', label: '2/3 · Tuma SMS ya Kawaida' },
-  { atSeconds: 16.8, option: 'channel', label: '3/3 · Jiunge na WhatsApp Channel' },
+  { atSeconds: 4.15, option: 'whatsapp', label: '1/3 · Wasiliana kwa WhatsApp' },
+  { atSeconds: 10.45, option: 'sms', label: '2/3 · Tuma SMS ya Kawaida' },
+  { atSeconds: 17.5, option: 'channel', label: '3/3 · Jiunge na WhatsApp Channel' },
 ];
 
 function getGuideCueForTime(seconds: number): SupportGuideCue {

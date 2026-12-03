@@ -1,6 +1,7 @@
 import { ArrowRight, Check, Loader2, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { OS_SPRING_CONTROL, OS_SPRING_SHEET, OS_TAP } from '../utils/motion';
 import { unlockAudio } from '../utils/sound';
 
 export interface TourCue {
@@ -16,11 +17,11 @@ export interface TourStep {
   title: string;
   description: string;
   speechText: string;
-  audioUrl: string;
+  audioUrl?: string;
   screen: 'welcome' | 'dashboard';
 }
 
-export const TOUR_STEPS: TourStep[] = [
+export const GUEST_TOUR_STEPS: TourStep[] = [
   {
     id: 'welcome-start',
     selector: '[data-tour="welcome-start"]',
@@ -29,7 +30,7 @@ export const TOUR_STEPS: TourStep[] = [
     description:
       'Kuanza kuangalia video za wafanyabiashara kwenye jukwaa hili na kupokea pesa kwa kila video unayotazama au kununua bidhaa zao utakazo zipenda, bonyeza hapa.',
     speechText:
-      'Karibu AdsCenter! Kuanza kuangalia video za wafanyabiashara kwenye jukwaa hili, na kupokea pesa kwa kila video unayotazama au kununua bidhaa zao utakazozipenda, bonyeza hapa.',
+      'Karibu AdsCenter. <breath> Kuanza kuangalia video za wafanyabiashara kwenye jukwaa hili, na kupokea pesa kwa kila video unayotazama, au kununua bidhaa zao utakazozipenda, <breath> bonyeza hapa.',
     audioUrl: '/audio/welcome-start.mp3',
   },
   {
@@ -40,7 +41,7 @@ export const TOUR_STEPS: TourStep[] = [
     description:
       'Hapa kwenye Net Profit na Balance utaona salio lako likiongezeka papo hapo kila unapomaliza kutazama video ya mfanyabiashara.',
     speechText:
-      'Hapa kwenye Net Profit na Balance, utaona pesa zako zikiongezeka papo hapo kila unapomaliza kutazama video moja hadi mwisho.',
+      'Hapa juu kwenye Net Profit na Balance, <breath> utaona pesa zako zikiongezeka papo hapo, kila unapomaliza kutazama video moja hadi mwisho.',
     audioUrl: '/audio/dashboard-wallet.mp3',
   },
   {
@@ -53,12 +54,12 @@ export const TOUR_STEPS: TourStep[] = [
         hintLabel: 'Chagua video',
       },
       {
-        atSeconds: 3.6,
+        atSeconds: 3.75,
         selector: '[data-tour="first-video-play"]',
         hintLabel: 'Bonyeza Play',
       },
       {
-        atSeconds: 8.3,
+        atSeconds: 7.65,
         selector: '[data-tour="first-video-buy"]',
         hintLabel: 'Bonyeza Nunua / Buy',
       },
@@ -68,7 +69,7 @@ export const TOUR_STEPS: TourStep[] = [
     description:
       'Chagua kundi au video unayoipenda hapa chini. Bonyeza Play kuitazama na ulipwe, au bonyeza Nunua kuwasiliana na muuzaji moja kwa moja.',
     speechText:
-      'Chagua video ya mfanyabiashara unayoipenda hapa chini. Bonyeza Play kuitazama hadi sekunde ziishe upate malipo, au bonyeza Nunua kuwasiliana na muuzaji.',
+      'Chagua video ya mfanyabiashara unayoipenda, hapa chini. <breath> Bonyeza Play, kuitazama hadi sekunde ziishe upate malipo, <breath> au bonyeza Nunua, kuwasiliana na muuzaji moja kwa moja.',
     audioUrl: '/audio/dashboard-tasks.mp3',
   },
   {
@@ -81,18 +82,99 @@ export const TOUR_STEPS: TourStep[] = [
         hintLabel: 'Bonyeza Toa pesa',
       },
       {
-        atSeconds: 8.5,
-        selector: '[data-tour="dashboard-payout"]',
+        atSeconds: 5.85,
+        selector: '[data-tour="dashboard-account-cta"], [data-tour="dashboard-payout"]',
         hintLabel: 'Chagua Package & Fungua Account',
       },
     ],
     screen: 'dashboard',
     title: 'Jisajili & Toa Pesa',
     description:
-      'Bonyeza Toa pesa, kisha jisajili kuweka namba yako ya simu ya kupokelea malipo. Unapofungua account chagua kati ya package tatu: TSh 20,000/=, TSh 30,000/=, au TSh 50,000/=, kisha utaweza kupokea malipo.',
+      'Bonyeza Toa pesa. Ili malipo yako yasipotee, unapaswa kufungua account na kuweka namba yako ya simu ambayo itatumika kupokea pesa, kisha uchague package (TSh 20,000/=, 30,000/=, au 50,000/=).',
     speechText:
-      'Na ukihitaji kutoa pesa zako, bonyeza Toa pesa kisha jisajili ili uweke namba yako ya simu itakayotumika kupokelea malipo. Unapofungua account, utatakiwa kuchagua kati ya package tatu: package ya kwanza shilingi elfu ishirini, ya pili elfu thelathini, au ya tatu shilingi elfu hamsini. Baada ya kufungua account, utaweza kupokea malipo yako moja kwa moja.',
+      'Ukishakusanya salio lako na ukihitaji kutoa pesa, <breath> bonyeza Toa pesa. Ili malipo yako yasipotee, unapaswa kufungua account na kuweka namba yako ya simu, ambayo itatumika kupokea pesa. <breath> Unapofungua account, utatakiwa kuchagua kati ya package tatu: ya kwanza shilingi elfu ishirini, ya pili elfu thelathini, au ya tatu shilingi elfu hamsini. <breath> Baada ya hapo, utaweza kupokea malipo yako kwa usalama.',
     audioUrl: '/audio/dashboard-payout.mp3',
+  },
+];
+
+const ACCOUNT_PASS_STEP: TourStep = {
+  id: 'dashboard-account-pass',
+  selector: '[data-tour="dashboard-account-pass"]',
+  cues: [
+    {
+      atSeconds: 0,
+      selector: '[data-tour="dashboard-account-pass"]',
+      hintLabel: 'Taarifa za Akaunti Yako',
+    },
+    {
+      atSeconds: 6.2,
+      selector: '[data-tour="dashboard-account-cta"]',
+      hintLabel: 'Akaunti Yako & Daraja',
+    },
+  ],
+  screen: 'dashboard',
+  title: 'Taarifa za Akaunti Yako',
+  description:
+    'Hii ndiyo akaunti yako na taarifa zake muhimu: jina lako, username, package uliyolipa, pamoja na hela unayoingiza. Bonyeza Akaunti Yako kuona link ya mwaliko au kupandisha daraja.',
+  speechText:
+    'Karibu kwenye akaunti yako. <breath> Hii hapa juu ndiyo akaunti yako, na hizo hapo ndizo taarifa za akaunti yako, ikiwemo jina lako, username, package uliyolipa, na hela unayoingiza. <breath> Ukibonyeza Akaunti Yako hapo, unaweza kuona maelezo zaidi au kupandisha daraja wakati wowote.',
+};
+
+const PENDING_ACCOUNT_PASS_STEP: TourStep = {
+  id: 'dashboard-account-pass-pending',
+  selector: '[data-tour="dashboard-account-pass"]',
+  cues: [
+    {
+      atSeconds: 0,
+      selector: '[data-tour="dashboard-account-pass"]',
+      hintLabel: 'Taarifa za Akaunti Yako',
+    },
+    {
+      atSeconds: 5.4,
+      selector: '[data-tour="dashboard-account-cta"]',
+      hintLabel: 'Kamilisha Malipo',
+    },
+  ],
+  screen: 'dashboard',
+  title: 'Taarifa za Akaunti Yako',
+  description:
+    'Hii ndiyo akaunti yako na taarifa zake. Bonyeza Kamilisha Malipo kulipia package yako ili kuwasha huduma zote kikamilifu.',
+  speechText:
+    'Karibu kwenye akaunti yako. <breath> Hii hapa juu ndiyo akaunti yako na taarifa zake. <breath> Bonyeza Kamilisha Malipo ili kulipia package yako na kufungua huduma zote kikamilifu.',
+};
+
+export const MEMBER_TOUR_STEPS: TourStep[] = [
+  GUEST_TOUR_STEPS[0],
+  ACCOUNT_PASS_STEP,
+  GUEST_TOUR_STEPS[1],
+  GUEST_TOUR_STEPS[2],
+  {
+    id: 'dashboard-team',
+    selector: '[data-tour="nav-team"], [data-tour="quick-team"]',
+    cues: [
+      {
+        atSeconds: 0,
+        selector: '[data-tour="nav-team"], [data-tour="quick-team"]',
+        hintLabel: 'Fungua Timu Yangu',
+      },
+    ],
+    screen: 'dashboard',
+    title: 'Timu Yangu & Kamisheni Level 1–3',
+    description:
+      'Fungua ukurasa wa Timu Yangu kunakili link yako ya mwaliko, kufuatilia Team Level 1, 2 na 3, na kuona status pamoja na kamisheni za kila mwanachama.',
+    speechText:
+      'Hapa kwenye Timu Yangu, <breath> utapata link yako ya kualika marafiki, na kuona wanachama wote wa Team Level one, two, na three, <breath> pamoja na kamisheni zako za kila aliyelipia.',
+    audioUrl: '/audio/dashboard-team.mp3',
+  },
+  {
+    id: 'dashboard-payout-member',
+    selector: '[data-tour="dashboard-withdraw"]',
+    screen: 'dashboard',
+    title: 'Toa Pesa & Fuatilia Salio',
+    description:
+      'Bonyeza Toa pesa wakati wowote kutuma ombi la malipo kwenda namba yako ya simu iliyothibitishwa, na uangalie historia yako ya miamala hapa chini.',
+    speechText:
+      'Ukishakusanya salio lako na ukihitaji kutoa pesa, <breath> bonyeza Toa pesa hapa ili kutuma ombi la malipo kwenda namba yako ya simu iliyothibitishwa.',
   },
 ];
 
@@ -107,6 +189,8 @@ interface SpotlightVoiceGuideProps {
   active: boolean;
   stepIndex: number;
   currentScreen: 'welcome' | 'dashboard';
+  hasAccount?: boolean;
+  isActivatedMember?: boolean;
   onStepChange: (nextIndex: number) => void;
   onRequestDashboard: () => void;
   onClose: () => void;
@@ -124,19 +208,21 @@ async function fetchStepVoiceUrl(targetStep: TourStep): Promise<string> {
   if (existing) return existing;
 
   const promise = (async () => {
-    try {
-      const staticRes = await fetch(targetStep.audioUrl);
-      const contentType = staticRes.headers.get('content-type') || '';
-      if (staticRes.ok && contentType.includes('audio')) {
-        const blob = await staticRes.blob();
-        if (blob.size > 1000) {
-          const objectUrl = URL.createObjectURL(blob);
-          audioUrlCache.set(cacheKey, objectUrl);
-          return objectUrl;
+    if (targetStep.audioUrl) {
+      try {
+        const staticRes = await fetch(targetStep.audioUrl);
+        const contentType = staticRes.headers.get('content-type') || '';
+        if (staticRes.ok && contentType.includes('audio')) {
+          const blob = await staticRes.blob();
+          if (blob.size > 1000) {
+            const objectUrl = URL.createObjectURL(blob);
+            audioUrlCache.set(cacheKey, objectUrl);
+            return objectUrl;
+          }
         }
+      } catch {
+        // Fall through to live server endpoint
       }
-    } catch {
-      // Fall through to live server endpoint
     }
 
     const res = await fetch('/api/tts', {
@@ -185,11 +271,25 @@ export function SpotlightVoiceGuide({
   active,
   stepIndex,
   currentScreen,
+  hasAccount = false,
+  isActivatedMember = false,
   onStepChange,
   onRequestDashboard,
   onClose,
 }: SpotlightVoiceGuideProps) {
-  const step = TOUR_STEPS[stepIndex] ?? TOUR_STEPS[0];
+  const activeSteps = isActivatedMember
+    ? MEMBER_TOUR_STEPS
+    : hasAccount
+      ? [
+          GUEST_TOUR_STEPS[0],
+          PENDING_ACCOUNT_PASS_STEP,
+          GUEST_TOUR_STEPS[1],
+          GUEST_TOUR_STEPS[2],
+          GUEST_TOUR_STEPS[3],
+        ]
+      : GUEST_TOUR_STEPS;
+  const safeStepIndex = Math.max(0, Math.min(stepIndex, activeSteps.length - 1));
+  const step = activeSteps[safeStepIndex] ?? activeSteps[0];
   const [cueIndex, setCueIndex] = useState(0);
   const [rect, setRect] = useState<TargetRect | null>(null);
   const [viewport, setViewport] = useState({
@@ -278,13 +378,42 @@ export function SpotlightVoiceGuide({
 
       const cachedUrl = audioUrlCache.get(targetStep.id);
       const nextSrc = cachedUrl || targetStep.audioUrl;
+
+      setAudioStatus('loading');
+
+      if (!nextSrc) {
+        void fetchStepVoiceUrl(targetStep)
+          .then((url) => {
+            if (token !== playTokenRef.current) return;
+            if (audio.getAttribute('src') !== url) {
+              audio.src = url;
+            }
+            audio.currentTime = 0;
+            attachAudioCueSync(audio, targetStep, token, false);
+            return audio.play().then(() => {
+              if (token === playTokenRef.current) {
+                setAudioStatus('playing');
+              }
+            });
+          })
+          .catch((err) => {
+            if (token !== playTokenRef.current) return;
+            if (err instanceof DOMException && err.name === 'NotAllowedError') {
+              setAudioStatus('needs-tap');
+              return;
+            }
+            setAudioStatus('error');
+            setAudioError(err instanceof Error ? err.message : 'Sauti imeshindwa kucheza.');
+          });
+        return;
+      }
+
       if (audio.getAttribute('src') !== nextSrc) {
         audio.src = nextSrc;
       }
       audio.currentTime = 0;
       attachAudioCueSync(audio, targetStep, token, !cachedUrl);
 
-      setAudioStatus('loading');
       const playPromise = audio.play();
       if (playPromise !== undefined) {
         playPromise
@@ -317,7 +446,7 @@ export function SpotlightVoiceGuide({
 
     playStepVoice(step);
 
-    const nextStep = TOUR_STEPS[stepIndex + 1];
+    const nextStep = activeSteps[safeStepIndex + 1];
     if (nextStep) {
       void fetchStepVoiceUrl(nextStep).catch(() => {});
     }
@@ -333,7 +462,7 @@ export function SpotlightVoiceGuide({
       document.removeEventListener('visibilitychange', handleVisibility);
       stopAudio();
     };
-  }, [active, stepIndex, step, currentScreen, muted, playStepVoice, stopAudio]);
+  }, [active, activeSteps, safeStepIndex, step, currentScreen, muted, playStepVoice, stopAudio]);
 
   // Fallback cue progression if audio is muted so visual highlight still demonstrates Play & Nunua
   useEffect(() => {
@@ -403,10 +532,17 @@ export function SpotlightVoiceGuide({
     let rafId = 0;
     let trackRafId = 0;
 
+    const pickVisibleEl = (selectorList: string): HTMLElement | null => {
+      const candidates = document.querySelectorAll<HTMLElement>(selectorList);
+      for (const node of candidates) {
+        const b = node.getBoundingClientRect();
+        if (b.width > 0 && b.height > 0) return node;
+      }
+      return null;
+    };
+
     const findTargetEl = () => {
-      const cueEl = document.querySelector(activeSelector) as HTMLElement | null;
-      if (cueEl) return cueEl;
-      return document.querySelector(step.selector) as HTMLElement | null;
+      return pickVisibleEl(activeSelector) ?? pickVisibleEl(step.selector);
     };
 
     const measure = () => {
@@ -494,13 +630,13 @@ export function SpotlightVoiceGuide({
 
   const handleNext = () => {
     unlockAudio();
-    if (stepIndex === 0 && currentScreen === 'welcome') {
+    if (safeStepIndex === 0 && currentScreen === 'welcome') {
       onRequestDashboard();
       onStepChange(1);
       return;
     }
-    if (stepIndex < TOUR_STEPS.length - 1) {
-      onStepChange(stepIndex + 1);
+    if (safeStepIndex < activeSteps.length - 1) {
+      onStepChange(safeStepIndex + 1);
     } else {
       stopAudio();
       onClose();
@@ -546,7 +682,7 @@ export function SpotlightVoiceGuide({
     rect.top > 280 &&
     rect.top + rect.height > viewport.height * 0.54;
 
-  const isLastStep = stepIndex === TOUR_STEPS.length - 1;
+  const isLastStep = safeStepIndex === activeSteps.length - 1;
 
   return (
     <>
@@ -558,7 +694,7 @@ export function SpotlightVoiceGuide({
             aria-live="polite"
             role="dialog"
             aria-modal="true"
-            aria-label={`Mwongozo hatua ${stepIndex + 1} kati ya ${TOUR_STEPS.length}`}
+            aria-label={`Mwongozo hatua ${safeStepIndex + 1} kati ya ${activeSteps.length}`}
           >
           {/* Dimmed backdrop when target is still mounting */}
           {!rect && (
@@ -581,12 +717,12 @@ export function SpotlightVoiceGuide({
                   width: rect.width,
                   height: rect.height,
                 }}
-                transition={{ type: 'spring', stiffness: 320, damping: 30 }}
+                transition={OS_SPRING_SHEET}
                 className="pointer-events-none fixed rounded-[20px] border-2 border-sky-400 shadow-[0_0_0_9999px_rgba(3,9,22,0.82),0_0_28px_rgba(56,189,248,0.5)]"
               />
 
               {/* Allow clicking the highlighted CTA directly on Step 1 */}
-              {stepIndex === 0 && currentScreen === 'welcome' && (
+              {safeStepIndex === 0 && currentScreen === 'welcome' && (
                 <button
                   type="button"
                   onClick={handleNext}
@@ -606,10 +742,10 @@ export function SpotlightVoiceGuide({
           {/* Modern Native-OS Mwongozo Card */}
           <motion.div
             key={step.id}
-            initial={{ opacity: 0, y: placeCardAtTop ? -20 : 24, scale: 0.96 }}
+            initial={{ opacity: 0, y: placeCardAtTop ? -14 : 16, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: placeCardAtTop ? -16 : 20, scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.82 }}
+            exit={{ opacity: 0, y: placeCardAtTop ? -10 : 14, scale: 0.98 }}
+            transition={OS_SPRING_SHEET}
             className={`pointer-events-auto fixed inset-x-0 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-[26px] border border-sky-400/25 bg-[#07142C]/96 p-5 text-white shadow-2xl shadow-blue-950/70 backdrop-blur-2xl ${
               placeCardAtTop ? 'top-4 sm:top-6' : 'bottom-4 sm:bottom-6'
             }`}
@@ -617,16 +753,17 @@ export function SpotlightVoiceGuide({
             {/* Header Row: Collision-free responsive layout */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg border border-sky-400/30 bg-[#0D2B4E] px-2.5 py-1 text-[11px] font-extrabold tracking-wider text-sky-300 uppercase">
-                MWONGOZO {stepIndex + 1}/{TOUR_STEPS.length}
+                MWONGOZO {safeStepIndex + 1}/{activeSteps.length}
               </span>
 
               <div className="flex shrink-0 items-center gap-1.5">
                 {audioStatus === 'needs-tap' || audioStatus === 'paused' ? (
                   <motion.button
-                    whileTap={{ scale: 0.92 }}
+                    whileTap={OS_TAP}
+                    transition={OS_SPRING_CONTROL}
                     type="button"
                     onClick={handleManualPlay}
-                    className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/35 bg-sky-400/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition hover:bg-sky-400/25"
+                    className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/35 bg-sky-400/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition-colors hover:bg-sky-400/25"
                   >
                     <Volume2 className="size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
                     <span>{audioStatus === 'needs-tap' ? 'Washa Sauti' : 'Rudia Sauti'}</span>
@@ -638,22 +775,24 @@ export function SpotlightVoiceGuide({
                   </span>
                 ) : audioStatus === 'playing' ? (
                   <motion.button
-                    whileTap={{ scale: 0.92 }}
+                    whileTap={OS_TAP}
+                    transition={OS_SPRING_CONTROL}
                     type="button"
                     onClick={handleToggleMute}
                     aria-label="Zima sauti"
-                    className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/30 bg-sky-400/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition hover:bg-sky-400/25"
+                    className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/30 bg-sky-400/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition-colors hover:bg-sky-400/25"
                   >
                     <Volume2 className="size-3.5 shrink-0 animate-pulse text-sky-300" aria-hidden="true" />
                     <span>Inaongea</span>
                   </motion.button>
                 ) : (
                   <motion.button
-                    whileTap={{ scale: 0.92 }}
+                    whileTap={OS_TAP}
+                    transition={OS_SPRING_CONTROL}
                     type="button"
                     onClick={handleToggleMute}
                     aria-label={muted ? 'Washa sauti' : 'Zima sauti'}
-                    className="grid size-8 shrink-0 place-items-center rounded-lg bg-white/5 text-blue-200/80 transition hover:bg-white/10"
+                    className="grid size-8 shrink-0 place-items-center rounded-lg bg-white/5 text-blue-200/80 transition-colors hover:bg-white/10"
                   >
                     {muted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
                   </motion.button>
@@ -662,7 +801,7 @@ export function SpotlightVoiceGuide({
                 <button
                   type="button"
                   onClick={handleSkip}
-                  className="min-h-8 shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-semibold text-blue-200/75 transition hover:bg-white/10 hover:text-white"
+                  className="min-h-8 shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-semibold text-blue-200/75 transition-colors hover:bg-white/10 hover:text-white"
                 >
                   Ruka
                 </button>
@@ -688,7 +827,7 @@ export function SpotlightVoiceGuide({
               <button
                 type="button"
                 onClick={handleManualPlay}
-                className="mt-3 flex w-full items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-left text-xs font-semibold text-sky-200 transition hover:bg-sky-400/20"
+                className="mt-3 flex w-full items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-left text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-400/20"
               >
                 <Volume2 className="size-4 shrink-0 text-sky-300" aria-hidden="true" />
                 <span>Gusa hapa au popote kusikiliza sauti ya mwongozo</span>
@@ -712,8 +851,8 @@ export function SpotlightVoiceGuide({
             {/* Bottom Progress Dots + Endelea CTA */}
             <div className="mt-5 flex items-center justify-between gap-4">
               <div className="flex items-center gap-1.5" aria-label="Hatua za mwongozo">
-                {TOUR_STEPS.map((s, idx) => {
-                  const isCurrent = idx === stepIndex;
+                {activeSteps.map((s, idx) => {
+                  const isCurrent = idx === safeStepIndex;
                   return (
                     <button
                       key={s.id}
@@ -738,10 +877,11 @@ export function SpotlightVoiceGuide({
               </div>
 
               <motion.button
-                whileTap={{ scale: 0.95 }}
+                whileTap={OS_TAP}
+                transition={OS_SPRING_CONTROL}
                 type="button"
                 onClick={handleNext}
-                className="inline-flex min-h-11 items-center gap-2 rounded-2xl bg-sky-400 px-5 py-2.5 font-display text-sm font-extrabold text-[#050E1F] shadow-lg shadow-sky-500/20 transition hover:bg-sky-300"
+                className="inline-flex min-h-11 items-center gap-2 rounded-2xl bg-sky-400 px-5 py-2.5 font-display text-sm font-extrabold text-[#050E1F] shadow-lg shadow-sky-500/20 transition-colors hover:bg-sky-300"
               >
                 <span>{isLastStep ? 'Maliza' : 'Endelea'}</span>
                 {isLastStep ? (

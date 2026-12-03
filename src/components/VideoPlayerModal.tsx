@@ -11,24 +11,31 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatSeconds, formatTsh, REGISTER_URL } from '../constants/config';
+import { formatSeconds, formatTsh } from '../constants/config';
 import type { VideoTask } from '../data/videos';
+import { OS_SPRING_CONTROL, OS_SPRING_SHEET, OS_SPRING_SOFT, OS_TAP } from '../utils/motion';
 import { playRewardChime, unlockAudio } from '../utils/sound';
 
 interface VideoPlayerModalProps {
   video: VideoTask | null;
+  hasAccount?: boolean;
+  isActivatedMember?: boolean;
   onClose: () => void;
   onComplete: (videoId: number, rewardTsh: number) => void;
   onBuyClick: (video: VideoTask) => void;
   onNextVideo: (currentId: number) => void;
+  onOpenRegister: () => void;
 }
 
 export function VideoPlayerModal({
   video,
+  hasAccount = false,
+  isActivatedMember = false,
   onClose,
   onComplete,
   onBuyClick,
   onNextVideo,
+  onOpenRegister,
 }: VideoPlayerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const maxTimeRef = useRef(0);
@@ -217,10 +224,10 @@ export function VideoPlayerModal({
     <AnimatePresence>
       {video && (
         <motion.div
-          initial={{ opacity: 0, y: 24 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 24 }}
-          transition={{ type: 'spring', stiffness: 360, damping: 32, mass: 0.85 }}
+          initial={{ opacity: 0, y: 18, scale: 0.99 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 14, scale: 0.99 }}
+          transition={OS_SPRING_SHEET}
           className="fixed inset-0 z-50 overflow-y-auto bg-[#061124]/95 text-white backdrop-blur-xl"
           role="dialog"
           aria-modal="true"
@@ -231,10 +238,11 @@ export function VideoPlayerModal({
             <div className="flex items-center justify-between gap-4 border-b border-[#1A335C] pb-4">
               <div className="flex min-w-0 items-center gap-3">
                 <motion.button
-                  whileTap={{ scale: 0.92 }}
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
                   type="button"
                   onClick={onClose}
-                  className="grid size-10 shrink-0 place-items-center rounded-2xl border border-[#1E3B70] bg-[#0B1F42] text-blue-100 transition hover:bg-[#132E5E] hover:text-white"
+                  className="transform-gpu grid size-10 shrink-0 place-items-center rounded-2xl border border-[#1E3B70] bg-[#0B1F42] text-blue-100 transition-colors hover:bg-[#132E5E] hover:text-white"
                   aria-label="Rudi kwenye dashboard"
                 >
                   <ArrowLeft className="size-5" />
@@ -302,10 +310,11 @@ export function VideoPlayerModal({
 
                 {isMutedBanner && !videoFailed && (
                   <motion.button
-                    whileTap={{ scale: 0.94 }}
+                    whileTap={OS_TAP}
+                    transition={OS_SPRING_CONTROL}
                     type="button"
                     onClick={handleUnmute}
-                    className="absolute bottom-14 right-3 z-10 flex items-center gap-2 rounded-full bg-[#0A1931]/90 px-4 py-2 text-xs font-bold text-white shadow-lg ring-1 ring-sky-400/30 backdrop-blur-md transition hover:bg-[#13294E]"
+                    className="transform-gpu absolute bottom-14 right-3 z-10 flex items-center gap-2 rounded-full bg-[#0A1931]/90 px-4 py-2 text-xs font-bold text-white shadow-lg ring-1 ring-sky-400/30 backdrop-blur-md transition-colors hover:bg-[#13294E]"
                   >
                     <VolumeX className="size-4" aria-hidden="true" />
                     <span>Washa sauti</span>
@@ -319,7 +328,7 @@ export function VideoPlayerModal({
                     aria-label="Cheza video"
                     className="absolute inset-0 z-10 grid place-items-center bg-[#061124]/65"
                   >
-                    <span className="grid size-20 place-items-center rounded-full bg-[#155EEF] text-white shadow-2xl transition active:scale-95 hover:scale-105">
+                    <span className="grid size-20 place-items-center rounded-full bg-[#155EEF] text-white shadow-2xl transition-transform active:scale-[0.975] hover:scale-105">
                       <Play className="size-9 fill-current" aria-hidden="true" />
                     </span>
                   </button>
@@ -327,10 +336,11 @@ export function VideoPlayerModal({
 
                 {(isPlaying || videoFailed || phase === 'completed') && (
                   <motion.button
-                    whileTap={{ scale: 0.94 }}
+                    whileTap={OS_TAP}
+                    transition={OS_SPRING_CONTROL}
                     type="button"
                     onClick={() => onBuyClick(video)}
-                    className="absolute left-1/2 top-4 z-10 flex -translate-x-1/2 items-center gap-2 rounded-xl bg-sky-400 px-5 py-2 font-display text-sm font-extrabold uppercase text-[#061124] shadow-xl transition hover:bg-sky-300"
+                    className="transform-gpu absolute left-1/2 top-4 z-10 flex -translate-x-1/2 items-center gap-2 rounded-xl bg-sky-400 px-5 py-2 font-display text-sm font-extrabold uppercase text-[#061124] shadow-xl transition-colors hover:bg-sky-300"
                   >
                     <ShoppingBag className="size-4" aria-hidden="true" />
                     <span className="whitespace-nowrap">Nunua / Buy</span>
@@ -340,7 +350,7 @@ export function VideoPlayerModal({
 
               <div className="h-1.5 w-full bg-[#11264D]">
                 <div
-                  className="h-full bg-sky-400 transition-[width] duration-200"
+                  className="h-full bg-sky-400 transition-[width] duration-300 ease-out"
                   style={{ width: `${phase === 'completed' ? 100 : progressPct}%` }}
                 />
               </div>
@@ -378,8 +388,9 @@ export function VideoPlayerModal({
 
               {phase === 'verifying' && (
                 <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={OS_SPRING_SOFT}
                   className="flex items-center gap-3 py-1"
                 >
                   <Loader2
@@ -402,7 +413,7 @@ export function VideoPlayerModal({
                 <motion.div
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+                  transition={OS_SPRING_SOFT}
                   className="space-y-4"
                 >
                   <div className="rounded-2xl border border-emerald-400/35 bg-emerald-500/15 p-4">
@@ -413,30 +424,43 @@ export function VideoPlayerModal({
                           Hongera! Umepata +{formatTsh(video.rewardTsh)}
                         </p>
                         <p className="text-xs text-emerald-100/85">
-                          Pesa imeongezwa kwenye Balance na Net Profit yako. Fungua akaunti sasa
-                          ili malipo yako yasipotee.
+                          {isActivatedMember
+                            ? 'Pesa imeongezwa kwenye Balance na Net Profit yako. Endelea kutazama video zaidi.'
+                            : hasAccount
+                              ? 'Pesa imeongezwa kwenye Balance na Net Profit yako. Kamilisha malipo ya package yako ili kupokea pesa zako.'
+                              : 'Pesa imeongezwa kwenye Balance na Net Profit yako. Fungua akaunti sasa ili malipo yako yasipotee.'}
                         </p>
                       </div>
                     </div>
                   </div>
 
                   <div className="flex flex-col gap-3 sm:flex-row">
-                    <motion.a
-                      whileTap={{ scale: 0.97 }}
-                      href={REGISTER_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#1049C5]"
+                    <motion.button
+                      whileTap={OS_TAP}
+                      transition={OS_SPRING_CONTROL}
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenRegister();
+                      }}
+                      className="transform-gpu flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1049C5]"
                     >
-                      <span>Fungua Account Sasa</span>
+                      <span>
+                        {isActivatedMember
+                          ? 'Angalia Akaunti Yako'
+                          : hasAccount
+                            ? 'Kamilisha Malipo Sasa'
+                            : 'Fungua Account Sasa'}
+                      </span>
                       <ArrowUpRight className="size-4" aria-hidden="true" />
-                    </motion.a>
+                    </motion.button>
 
                     <motion.button
-                      whileTap={{ scale: 0.97 }}
+                      whileTap={OS_TAP}
+                      transition={OS_SPRING_CONTROL}
                       type="button"
                       onClick={() => onNextVideo(video.id)}
-                      className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-[#244682] bg-[#132E5E] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#193B77]"
+                      className="transform-gpu flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-[#244682] bg-[#132E5E] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#193B77]"
                     >
                       <span>Tazama Video Inayofuata</span>
                       <ArrowRight className="size-4" aria-hidden="true" />

@@ -1,0 +1,446 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated AdsCenter member account, package tier, referral ancestry, wallet balances, and video completion progression.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 6,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Lowercase member handle used for sign-in and referral link.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Member contact email address.",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Member full display name.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "description": "Normalized Tanzania payout phone number (255XXXXXXXXX).",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^255[67][0-9]{8}$"
+        },
+        "packageId": {
+          "type": "string",
+          "description": "Selected or active membership tier package.",
+          "enum": ["starter", "pro", "vip"]
+        },
+        "activationStatus": {
+          "type": "string",
+          "description": "Account activation payment status.",
+          "enum": ["unpaid", "pending_payment", "active"]
+        },
+        "lastOrderId": {
+          "type": "string",
+          "description": "Latest mobile checkout order reference.",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitedByCode": {
+          "type": "string",
+          "description": "Lowercase referral code of the Level 1 inviter, if any.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "commissionEarned": {
+          "type": "number",
+          "description": "Total referral commissions earned in TSh."
+        },
+        "lastClaimedCommissionId": {
+          "type": "string",
+          "description": "ID of the most recently claimed commission document.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "profit": {
+          "type": "number",
+          "description": "Cumulative net earnings (videos + commissions) in TSh."
+        },
+        "balance": {
+          "type": "number",
+          "description": "Current withdrawable wallet balance in TSh."
+        },
+        "watchedIds": {
+          "type": "array",
+          "description": "Bounded list of completed video task IDs (max 100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "fullName",
+        "phone",
+        "packageId",
+        "activationStatus",
+        "commissionEarned",
+        "profit",
+        "balance",
+        "watchedIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WithdrawalRecord": {
+      "title": "WithdrawalRecord",
+      "description": "Immutable payout request entry belonging to a member.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique withdrawal transaction ID.",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent user document.",
+          "minLength": 6,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amount": {
+          "type": "number",
+          "description": "Requested withdrawal amount in TSh."
+        },
+        "phone": {
+          "type": "string",
+          "description": "Destination Tanzania phone number.",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^255[67][0-9]{8}$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Payout processing status.",
+          "enum": ["pending", "approved"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["id", "userId", "amount", "phone", "status", "createdAt"]
+    },
+    "ReferralNode": {
+      "title": "ReferralNode",
+      "description": "Non-PII referral tree node mapping a member handle to its owner UID and Level 1 inviter code.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Lowercase referral code matching document ID.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the referral owner.",
+          "minLength": 6,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUsername": {
+          "type": "string",
+          "description": "Lowercase display handle of the referrer.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "parentCode": {
+          "type": "string",
+          "description": "Optional referral code of the person who invited this member.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["code", "ownerUid", "ownerUsername", "createdAt"]
+    },
+    "CommissionRecord": {
+      "title": "CommissionRecord",
+      "description": "Verified Level 1, 2, or 3 commission payout created when a downline member activates or upgrades a package.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Deterministic ID ({buyerUid}_{packageId}_L{level}).",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientUid": {
+          "type": "string",
+          "description": "UID of the upline member receiving this commission.",
+          "minLength": 6,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUid": {
+          "type": "string",
+          "description": "UID of the member whose package payment triggered the commission.",
+          "minLength": 6,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUsername": {
+          "type": "string",
+          "description": "Username of the member whose package payment triggered the commission.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "packageId": {
+          "type": "string",
+          "description": "Activated package tier paid by buyer.",
+          "enum": ["starter", "pro", "vip"]
+        },
+        "level": {
+          "type": "number",
+          "description": "Upline level (1, 2, or 3)."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Commission amount in TSh strictly tied to buyer packageId and level."
+        },
+        "orderId": {
+          "type": "string",
+          "description": "Payment order reference.",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Claim status of the commission.",
+          "enum": ["earned", "claimed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server claim timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "recipientUid",
+        "buyerUid",
+        "buyerUsername",
+        "packageId",
+        "level",
+        "amount",
+        "orderId",
+        "status",
+        "createdAt"
+      ]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Directory projection visible strictly to the member and their verified Level 1, 2, and 3 uplines for displaying the Team page.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Member Auth UID matching document ID.",
+          "minLength": 6,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Lowercase member handle.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Member full name.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "description": "Normalized Tanzania phone number.",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^255[67][0-9]{8}$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Member email address.",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "packageId": {
+          "type": "string",
+          "description": "Current membership tier.",
+          "enum": ["starter", "pro", "vip"]
+        },
+        "activationStatus": {
+          "type": "string",
+          "description": "Activation payment status.",
+          "enum": ["unpaid", "pending_payment", "active"]
+        },
+        "invitedByCode": {
+          "type": "string",
+          "description": "Direct Level 1 inviter username.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
+        "upline1Uid": {
+          "type": "string",
+          "description": "UID of Team Level 1 upline."
+        },
+        "upline2Uid": {
+          "type": "string",
+          "description": "UID of Team Level 2 upline."
+        },
+        "upline3Uid": {
+          "type": "string",
+          "description": "UID of Team Level 3 upline."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Exact signup timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Latest profile sync timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "fullName",
+        "phone",
+        "email",
+        "packageId",
+        "activationStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicPayout": {
+      "title": "PublicPayout",
+      "description": "Non-PII public announcement record for an approved member referral-commission payout.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Withdrawal payout ID matching document ID.",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "description": "Member display name shown on payout toast.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "maskedPhone": {
+          "type": "string",
+          "description": "Masked phone number (e.g. +255 755...123) containing no full PII.",
+          "minLength": 8,
+          "maxLength": 24,
+          "pattern": "^\\+255 [67][0-9]{2}\\.\\.\\.[0-9]{3}$"
+        },
+        "amount": {
+          "type": "number",
+          "description": "Approved payout amount in TSh."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server approval timestamp."
+        }
+      },
+      "required": ["id", "memberName", "maskedPhone", "amount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private member account, package tier, wallet balance, and progression state."
+    },
+    "/users/{userId}/withdrawals/{withdrawalId}": {
+      "schema": {
+        "$ref": "#/entities/WithdrawalRecord"
+      },
+      "description": "Subcollection storing a member's payout attempt receipts."
+    },
+    "/referrals/{code}": {
+      "schema": {
+        "$ref": "#/entities/ReferralNode"
+      },
+      "description": "Non-PII referral ancestry graph for resolving 3-level upline chains."
+    },
+    "/commissions/{commissionId}": {
+      "schema": {
+        "$ref": "#/entities/CommissionRecord"
+      },
+      "description": "Level 1, 2, and 3 referral commission payouts earned from downline package activations and upgrades."
+    },
+    "/team_members/{memberUid}": {
+      "schema": {
+        "$ref": "#/entities/TeamMember"
+      },
+      "description": "Upline-scoped member directory for rendering Team Level 1, 2, and 3 rosters."
+    },
+    "/public_payouts/{payoutId}": {
+      "schema": {
+        "$ref": "#/entities/PublicPayout"
+      },
+      "description": "Non-PII verified payout announcement stream populated solely by verified admin approvals."
+    }
+  }
+}
