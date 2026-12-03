@@ -23,6 +23,9 @@ export type VoiceTutorialStatus =
   | 'paused'
   | 'error';
 
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 const voiceBlobCache = new Map<string, string>();
 const inFlightVoiceRequests = new Map<string, Promise<string>>();
 
@@ -104,7 +107,6 @@ export function useVoiceTutorial<TTarget extends string = string>() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playTokenRef = useRef(0);
   const activeScriptRef = useRef<VoiceTutorialScript<TTarget> | null>(null);
-  const synthTimersRef = useRef<number[]>([]);
 
   const [isOpen, setIsOpen] = useState(false);
   const [status, setStatus] = useState<VoiceTutorialStatus>('idle');
@@ -112,76 +114,8 @@ export function useVoiceTutorial<TTarget extends string = string>() {
   const [activeCue, setActiveCue] = useState<VoiceCue<TTarget> | null>(null);
   const [activeScriptId, setActiveScriptId] = useState<string | null>(null);
 
-  const clearSynthFallback = useCallback(() => {
-    synthTimersRef.current.forEach((id) => window.clearTimeout(id));
-    synthTimersRef.current = [];
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // Ignore speech synthesis cancel error
-      }
-    }
-  }, []);
-
-  const speakBrowserFallback = useCallback(
-    (script: VoiceTutorialScript<TTarget>, token: number): boolean => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        return false;
-      }
-      try {
-        clearSynthFallback();
-        const clean = script.speechText
-          .replace(/<breath>/gi, ', ')
-          .replace(/\s{2,}/g, ' ')
-          .trim();
-        const utterance = new SpeechSynthesisUtterance(clean);
-        utterance.lang = 'sw-TZ';
-        utterance.rate = 0.94;
-        const voices = window.speechSynthesis.getVoices();
-        const swVoice =
-          voices.find((v) => v.lang.toLowerCase().startsWith('sw')) ||
-          voices.find((v) => /female|samantha|victoria|zira|karen/i.test(v.name));
-        if (swVoice) utterance.voice = swVoice;
-
-        utterance.onend = () => {
-          if (token !== playTokenRef.current) return;
-          clearSynthFallback();
-          setActiveCue(null);
-          setStatus('paused');
-        };
-        utterance.onerror = () => {
-          if (token !== playTokenRef.current) return;
-          clearSynthFallback();
-          setActiveCue(null);
-          setStatus('error');
-        };
-
-        if (script.cues && script.cues.length > 0) {
-          setActiveCue(script.cues[0]);
-          script.cues.slice(1).forEach((cue) => {
-            const tId = window.setTimeout(() => {
-              if (token !== playTokenRef.current) return;
-              setActiveCue(cue);
-            }, Math.round(cue.atSeconds * 1000));
-            synthTimersRef.current.push(tId);
-          });
-        }
-
-        window.speechSynthesis.speak(utterance);
-        setError(null);
-        setStatus('playing');
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    [clearSynthFallback],
-  );
-
   const stop = useCallback(() => {
     playTokenRef.current += 1;
-    clearSynthFallback();
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.ontimeupdate = null;
@@ -190,7 +124,35 @@ export function useVoiceTutorial<TTarget extends string = string>() {
     }
     setActiveCue(null);
     setStatus('idle');
-  }, [clearSynthFallback]);
+  }, []);
+
+  /**
+   * Synchronously unlocks the shared <audio> element inside an explicit user click/submit
+   * handler so subsequent async transitions (e.g. completing registration -> payment screen)
+   * can immediately autoplay without mobile browser gesture expiration.
+   */
+  const primeForAutoplay = useCallback(() => {
+    unlockAudio();
+    const audio = audioRef.current;
+    if (!audio) return;
+    try {
+      playTokenRef.current += 1;
+      audio.pause();
+      audio.ontimeupdate = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.src = SILENT_WAV_DATA_URI;
+      audio.currentTime = 0;
+      const p = audio.play();
+      if (p !== undefined) {
+        p.then(() => {
+          audio.pause();
+        }).catch(() => {});
+      }
+    } catch {
+      // Ignore prime errors on strict browsers; needs-tap handler catches if blocked
+    }
+  }, []);
 
   const close = useCallback(() => {
     stop();
@@ -238,7 +200,6 @@ export function useVoiceTutorial<TTarget extends string = string>() {
             return;
           } catch (err) {
             if (token !== playTokenRef.current) return;
-            if (speakBrowserFallback(script, token)) return;
             const msg = err instanceof Error ? err.message : 'Sauti imeshindwa kucheza.';
             setActiveCue(null);
             setStatus('error');
@@ -246,13 +207,12 @@ export function useVoiceTutorial<TTarget extends string = string>() {
             return;
           }
         }
-        if (speakBrowserFallback(script, token)) return;
         setActiveCue(null);
         setStatus('error');
         setError('Sauti imeshindwa kucheza. Jaribu tena.');
       };
     },
-    [speakBrowserFallback],
+    [],
   );
 
   const play = useCallback(
@@ -294,7 +254,6 @@ export function useVoiceTutorial<TTarget extends string = string>() {
             setStatus('needs-tap');
             return;
           }
-          if (speakBrowserFallback(script, token)) return;
           const msg = err instanceof Error ? err.message : 'Sauti imeshindwa kucheza.';
           setStatus('error');
           setError(msg);
@@ -326,13 +285,12 @@ export function useVoiceTutorial<TTarget extends string = string>() {
           setStatus('needs-tap');
           return;
         }
-        if (speakBrowserFallback(script, token)) return;
         const msg = err instanceof Error ? err.message : 'Sauti imeshindwa kucheza.';
         setStatus('error');
         setError(msg);
       }
     },
-    [attachSync, speakBrowserFallback, stop],
+    [attachSync, stop],
   );
 
   const toggle = useCallback(
@@ -393,12 +351,11 @@ export function useVoiceTutorial<TTarget extends string = string>() {
   useEffect(() => {
     return () => {
       playTokenRef.current += 1;
-      clearSynthFallback();
       if (audioRef.current) {
         audioRef.current.pause();
       }
     };
-  }, [clearSynthFallback]);
+  }, []);
 
   return {
     audioRef,
@@ -412,5 +369,6 @@ export function useVoiceTutorial<TTarget extends string = string>() {
     close,
     toggle,
     replayCurrent,
+    primeForAutoplay,
   };
 }

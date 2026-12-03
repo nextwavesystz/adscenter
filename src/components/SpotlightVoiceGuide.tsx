@@ -107,7 +107,7 @@ const ACCOUNT_PASS_STEP: TourStep = {
       hintLabel: 'Taarifa za Akaunti Yako',
     },
     {
-      atSeconds: 6.2,
+      atSeconds: 14.0,
       selector: '[data-tour="dashboard-account-cta"]',
       hintLabel: 'Akaunti Yako & Daraja',
     },
@@ -118,6 +118,7 @@ const ACCOUNT_PASS_STEP: TourStep = {
     'Hii ndiyo akaunti yako na taarifa zake muhimu: jina lako, username, package uliyolipa, pamoja na hela unayoingiza. Bonyeza Akaunti Yako kuona link ya mwaliko au kupandisha daraja.',
   speechText:
     'Karibu kwenye akaunti yako. <breath> Hii hapa juu ndiyo akaunti yako, na hizo hapo ndizo taarifa za akaunti yako, ikiwemo jina lako, username, package uliyolipa, na hela unayoingiza. <breath> Ukibonyeza Akaunti Yako hapo, unaweza kuona maelezo zaidi au kupandisha daraja wakati wowote.',
+  audioUrl: '/audio/dashboard-account-pass.mp3',
 };
 
 const PENDING_ACCOUNT_PASS_STEP: TourStep = {
@@ -130,7 +131,7 @@ const PENDING_ACCOUNT_PASS_STEP: TourStep = {
       hintLabel: 'Taarifa za Akaunti Yako',
     },
     {
-      atSeconds: 5.4,
+      atSeconds: 5.5,
       selector: '[data-tour="dashboard-account-cta"]',
       hintLabel: 'Kamilisha Malipo',
     },
@@ -141,6 +142,7 @@ const PENDING_ACCOUNT_PASS_STEP: TourStep = {
     'Hii ndiyo akaunti yako na taarifa zake. Bonyeza Kamilisha Malipo kulipia package yako ili kuwasha huduma zote kikamilifu.',
   speechText:
     'Karibu kwenye akaunti yako. <breath> Hii hapa juu ndiyo akaunti yako na taarifa zake. <breath> Bonyeza Kamilisha Malipo ili kulipia package yako na kufungua huduma zote kikamilifu.',
+  audioUrl: '/audio/dashboard-account-pass-pending.mp3',
 };
 
 export const MEMBER_TOUR_STEPS: TourStep[] = [
@@ -175,6 +177,7 @@ export const MEMBER_TOUR_STEPS: TourStep[] = [
       'Bonyeza Toa pesa wakati wowote kutuma ombi la malipo kwenda namba yako ya simu iliyothibitishwa, na uangalie historia yako ya miamala hapa chini.',
     speechText:
       'Ukishakusanya salio lako na ukihitaji kutoa pesa, <breath> bonyeza Toa pesa hapa ili kutuma ombi la malipo kwenda namba yako ya simu iliyothibitishwa.',
+    audioUrl: '/audio/dashboard-payout-member.mp3',
   },
 ];
 

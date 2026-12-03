@@ -33,7 +33,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const TTS_MODEL = 'gemini-3.8-flash-tts';
 const VOICE_NAME = 'Kore';
 const VOICE_STYLE =
   'Soft, calm, warm, silky young Tanzanian female voice speaking fluent Swahili at a relaxed, unhurried, smooth pace. Gentle, poised, and trustworthy tone with natural comma pauses — never over-excited, rushed, or loud; effortlessly engaging so the listener feels relaxed and hooked.';

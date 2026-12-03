@@ -154,37 +154,38 @@ const ACCOUNT_TUTORIALS: Record<
     id: 'account-unpaid-v2',
     title: 'Mwongozo · Kulipia (Automatic & USSD)',
     speechText:
-      'Hongera kwa kufungua akaunti. <breath> Kwanza chagua package yako ya elfu ishirini, thelathini, au hamsini hapa juu. <breath> Unaweza kujaribu kulipia kwa mfumo wa automatic kwa kubonyeza PIN Kwenye Simu, kisha uweke PIN yako ikifika. <breath> Lakini kama utashindwa kulipia kwa automatic au ujumbe wa PIN haukufika, bonyeza hapa pembeni kwenye Lipa Namba 61251618 upate maelekezo ya kulipia kwa kufuata hatua za kawaida za USSD. <breath> Ukishabonyeza, chagua mtandao wako: bonyeza hapa kama utatumia Vodacom M-PESA, <breath> bonyeza hapa kama utatumia Tigo kupata Mixx by Yas, <breath> bonyeza hapa kwa Airtel Money, au hapa kwa Halopesa, kisha fuata hatua zinazoonekana. <breath> Ukimaliza kulipa, bonyeza Nimeshalipa Thibitisha kuwasha akaunti yako.',
+      'Hongera kwa kufungua akaunti. <breath> Kwanza chagua package yako ya elfu ishirini, elfu thelathini, au elfu hamsini hapa juu. <breath> Unaweza kulipia kwa mfumo wa automatic kwa kubonyeza PIN Kwenye Simu, kisha uweke pini yako ikifika. <breath> Lakini kama ujumbe wa pini haukufika au ukikwama, bonyeza hapa pembeni kwenye Lipa Namba sita moja mbili, tano moja sita, moja nane, upate maelekezo ya kulipia kwa USSD. <breath> Ukishabonyeza, chagua mtandao wako: bonyeza hapa kama utatumia Vodacom Em Pesa, <breath> bonyeza hapa kama utatumia Tigo kupata Mix by Yas, <breath> bonyeza hapa kwa Airtel Money, au hapa kwa Halopesa, kisha fuata hatua zinazoonekana. <breath> Ukimaliza kulipa, bonyeza Nimeshalipa Thibitisha kuwasha akaunti yako.',
+    audioUrl: '/audio/account-unpaid-v2.mp3',
     cues: [
       { atSeconds: 0, target: 'pay-switcher', label: '1/8 · Chagua Kiasi cha Package (20k / 30k / 50k)' },
-      { atSeconds: 7.5, target: 'pay-push-tab', label: '2/8 · Jaribu PIN Kwenye Simu (Automatic)' },
+      { atSeconds: 8.6, target: 'pay-push-tab', label: '2/8 · Jaribu PIN Kwenye Simu (Automatic)' },
       {
-        atSeconds: 14.5,
+        atSeconds: 15.6,
         target: 'pay-till-tab',
         label: '3/8 · Ukikwama, Bonyeza Lipa Namba 61251618 (USSD)',
       },
       {
-        atSeconds: 24.5,
+        atSeconds: 30.3,
         target: 'pay-net-vodacom',
         label: '4/8 · Bonyeza Hapa kwa Vodacom (M-PESA)',
       },
       {
-        atSeconds: 28.5,
+        atSeconds: 36.6,
         target: 'pay-net-yas',
         label: '5/8 · Bonyeza Hapa kwa Tigo (Mixx by Yas)',
       },
       {
-        atSeconds: 32.5,
+        atSeconds: 41.1,
         target: 'pay-net-airtel',
         label: '6/8 · Bonyeza Hapa kwa Airtel Money',
       },
       {
-        atSeconds: 35.8,
+        atSeconds: 43.6,
         target: 'pay-net-halotel',
         label: '7/8 · Au Hapa kwa Halopesa',
       },
       {
-        atSeconds: 38.8,
+        atSeconds: 48.3,
         target: 'pay-cta',
         label: '8/8 · Bonyeza Nimeshalipa · Thibitisha',
       },
@@ -364,6 +365,10 @@ export function RegisterAccountModal({
 
     setFormError(null);
     setAuthLoading(true);
+    if (!editingProfile) {
+      voice.primeForAutoplay();
+      void loadVoiceTutorialUrl(ACCOUNT_TUTORIALS.unpaid).catch(() => {});
+    }
     try {
       if (editingProfile && profile) {
         await onUpdateProfile({
@@ -416,6 +421,8 @@ export function RegisterAccountModal({
 
     setFormError(null);
     setAuthLoading(true);
+    voice.primeForAutoplay();
+    void loadVoiceTutorialUrl(ACCOUNT_TUTORIALS.unpaid).catch(() => {});
     try {
       await onSignIn(loginIdentifier, loginPassword);
     } catch (error) {
@@ -428,6 +435,8 @@ export function RegisterAccountModal({
   const handleGoogleSignIn = async () => {
     setFormError(null);
     setGoogleLoading(true);
+    voice.primeForAutoplay();
+    void loadVoiceTutorialUrl(ACCOUNT_TUTORIALS.unpaid).catch(() => {});
     try {
       await onGoogleAuth();
     } catch (error) {
@@ -663,7 +672,10 @@ export function RegisterAccountModal({
     }
 
     const previousMode = prevVoiceModeRef.current;
-    if (previousMode === 'unpaid' && accountVoiceMode === 'active') {
+    if (
+      accountVoiceMode === 'unpaid' ||
+      (previousMode === 'unpaid' && accountVoiceMode === 'active')
+    ) {
       dismissedVoiceRef.current = false;
     }
 
