@@ -1,10 +1,19 @@
 import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
-import { OS_EASE, OS_SPRING_CONTROL, OS_SPRING_SHEET, OS_TAP } from '../utils/motion';
+import { useOriginSheet } from '../hooks/useOriginSheet';
+import {
+  OS_EASE,
+  OS_SPRING_CONTROL,
+  OS_SPRING_ORIGIN,
+  OS_TAP,
+  type ModalOriginPoint,
+} from '../utils/motion';
+import { OriginReturnPulse } from './OriginReturnPulse';
 
 interface InstallAppModalProps {
   open: boolean;
+  originPoint?: ModalOriginPoint | null;
   onClose: () => void;
   isInstallable: boolean;
   isInstalled: boolean;
@@ -14,6 +23,7 @@ interface InstallAppModalProps {
 
 export function InstallAppModal({
   open,
+  originPoint,
   onClose,
   isInstallable,
   isInstalled,
@@ -22,6 +32,11 @@ export function InstallAppModal({
 }: InstallAppModalProps) {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
+  const { sheetRef, hasOrigin, initialDelta, exitDelta, closingPulseOrigin } = useOriginSheet(
+    open,
+    originPoint,
+    { isBottomSheet: true, bottomPaddingPx: 12, estimatedMobileCenterRatio: 0.65 },
+  );
 
   const handleInstallClick = async () => {
     setInstalling(true);
@@ -56,27 +71,47 @@ export function InstallAppModal({
   };
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.3, ease: OS_EASE }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#061124]/70 p-3 backdrop-blur-md sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="install-modal-title"
-        >
+    <>
+      <OriginReturnPulse origin={closingPulseOrigin} />
+      <AnimatePresence>
+        {open && (
           <motion.div
-            initial={{ opacity: 0, y: 26, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 20, scale: 0.98 }}
-            transition={OS_SPRING_SHEET}
-            onClick={(e) => e.stopPropagation()}
-            className="transform-gpu relative w-full max-w-sm rounded-[26px] border border-[#D5E0F0] bg-white p-6 text-center text-[#0A192F] shadow-2xl"
+            key="install-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, transition: { duration: 0.22, ease: OS_EASE } }}
+            transition={{ duration: 0.24, ease: OS_EASE }}
+            onClick={onClose}
+            className="fixed inset-0 z-50 flex items-end justify-center bg-[#061124]/78 p-3 sm:items-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="install-modal-title"
           >
+            <motion.div
+              ref={sheetRef}
+              initial={{
+                opacity: hasOrigin ? 0.2 : 0,
+                x: initialDelta.x,
+                y: initialDelta.y,
+                scale: hasOrigin ? 0.2 : 0.94,
+              }}
+              animate={{
+                opacity: 1,
+                x: 0,
+                y: 0,
+                scale: 1,
+                transition: OS_SPRING_ORIGIN,
+              }}
+              exit={{
+                opacity: 0,
+                x: exitDelta.x,
+                y: exitDelta.y,
+                scale: hasOrigin ? 0.16 : 0.95,
+                transition: { duration: 0.26, ease: OS_EASE },
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="transform-gpu will-change-transform relative w-full max-w-sm rounded-[26px] border border-[#D5E0F0] bg-white p-6 text-center text-[#0A192F] shadow-2xl"
+            >
             <button
               type="button"
               onClick={onClose}
@@ -160,7 +195,8 @@ export function InstallAppModal({
             </div>
           </motion.div>
         </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </AnimatePresence>
+    </>
   );
 }

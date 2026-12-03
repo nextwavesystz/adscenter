@@ -10,7 +10,7 @@ const audioCache = new Map<string, Buffer>();
 
 type VercelRequest = IncomingMessage & {
   method?: string;
-  body?: { text?: unknown };
+  body?: unknown;
 };
 
 type VercelResponse = ServerResponse & {
@@ -20,8 +20,12 @@ type VercelResponse = ServerResponse & {
 };
 
 async function readJsonBody(req: VercelRequest): Promise<{ text?: unknown }> {
+  if (typeof req.body === 'string') {
+    const trimmed = req.body.trim();
+    return trimmed ? (JSON.parse(trimmed) as { text?: unknown }) : {};
+  }
   if (req.body && typeof req.body === 'object') {
-    return req.body;
+    return req.body as { text?: unknown };
   }
   const chunks: Buffer[] = [];
   for await (const chunk of req) {

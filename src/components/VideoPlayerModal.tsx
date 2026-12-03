@@ -13,22 +13,33 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatSeconds, formatTsh } from '../constants/config';
 import type { VideoTask } from '../data/videos';
-import { OS_SPRING_CONTROL, OS_SPRING_SHEET, OS_SPRING_SOFT, OS_TAP } from '../utils/motion';
+import { useOriginSheet } from '../hooks/useOriginSheet';
+import {
+  OS_EASE,
+  OS_SPRING_CONTROL,
+  OS_SPRING_ORIGIN,
+  OS_SPRING_SOFT,
+  OS_TAP,
+  type ModalOriginPoint,
+} from '../utils/motion';
 import { playRewardChime, unlockAudio } from '../utils/sound';
+import { OriginReturnPulse } from './OriginReturnPulse';
 
 interface VideoPlayerModalProps {
   video: VideoTask | null;
+  originPoint?: ModalOriginPoint | null;
   hasAccount?: boolean;
   isActivatedMember?: boolean;
   onClose: () => void;
   onComplete: (videoId: number, rewardTsh: number) => void;
   onBuyClick: (video: VideoTask) => void;
   onNextVideo: (currentId: number) => void;
-  onOpenRegister: () => void;
+  onOpenRegister: (origin?: ModalOriginPoint | null) => void;
 }
 
 export function VideoPlayerModal({
   video,
+  originPoint,
   hasAccount = false,
   isActivatedMember = false,
   onClose,
@@ -37,6 +48,11 @@ export function VideoPlayerModal({
   onNextVideo,
   onOpenRegister,
 }: VideoPlayerModalProps) {
+  const { sheetRef, hasOrigin, initialDelta, exitDelta, closingPulseOrigin } = useOriginSheet(
+    Boolean(video),
+    originPoint,
+    { isBottomSheet: false, estimatedMobileCenterRatio: 0.5 },
+  );
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const maxTimeRef = useRef(0);
   const completedRef = useRef(false);
@@ -221,19 +237,45 @@ export function VideoPlayerModal({
     : 0;
 
   return (
-    <AnimatePresence>
-      {video && (
-        <motion.div
-          initial={{ opacity: 0, y: 18, scale: 0.99 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 14, scale: 0.99 }}
-          transition={OS_SPRING_SHEET}
-          className="fixed inset-0 z-50 overflow-y-auto bg-[#061124]/95 text-white backdrop-blur-xl"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Tazama video: ${video.title}`}
-        >
-          <div className="mx-auto flex min-h-full max-w-4xl flex-col px-4 py-4 sm:px-6 sm:py-6">
+    <>
+      <OriginReturnPulse origin={closingPulseOrigin} />
+      <AnimatePresence>
+        {video && (
+          <motion.div
+            key="video-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, transition: { duration: 0.22, ease: OS_EASE } }}
+            transition={{ duration: 0.24, ease: OS_EASE }}
+            className="fixed inset-0 z-50 overflow-y-auto bg-[#061124]/95 text-white"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Tazama video: ${video.title}`}
+          >
+            <motion.div
+              ref={sheetRef}
+              initial={{
+                opacity: hasOrigin ? 0.2 : 0,
+                x: initialDelta.x,
+                y: initialDelta.y,
+                scale: hasOrigin ? 0.24 : 0.96,
+              }}
+              animate={{
+                opacity: 1,
+                x: 0,
+                y: 0,
+                scale: 1,
+                transition: OS_SPRING_ORIGIN,
+              }}
+              exit={{
+                opacity: 0,
+                x: exitDelta.x,
+                y: exitDelta.y,
+                scale: hasOrigin ? 0.2 : 0.96,
+                transition: { duration: 0.26, ease: OS_EASE },
+              }}
+              className="transform-gpu will-change-transform mx-auto flex min-h-full max-w-4xl flex-col px-4 py-4 sm:px-6 sm:py-6"
+            >
             {/* Theater Header */}
             <div className="flex items-center justify-between gap-4 border-b border-[#1A335C] pb-4">
               <div className="flex min-w-0 items-center gap-3">
@@ -439,9 +481,13 @@ export function VideoPlayerModal({
                       whileTap={OS_TAP}
                       transition={OS_SPRING_CONTROL}
                       type="button"
-                      onClick={() => {
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
                         onClose();
-                        onOpenRegister();
+                        onOpenRegister({
+                          x: Math.round(rect.left + rect.width / 2),
+                          y: Math.round(rect.top + rect.height / 2),
+                        });
                       }}
                       className="transform-gpu flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1049C5]"
                     >
@@ -469,9 +515,10 @@ export function VideoPlayerModal({
                 </motion.div>
               )}
             </div>
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
   );
 }

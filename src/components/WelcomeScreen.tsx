@@ -1,13 +1,13 @@
 import { ArrowRight, Play, ShieldCheck, Sparkles, TrendingUp, Volume2, Wallet } from 'lucide-react';
 import { motion } from 'motion/react';
-import { OS_EASE, OS_SPRING_CONTROL, OS_SPRING_PAGE, OS_TAP } from '../utils/motion';
+import { captureOriginPoint, OS_EASE, OS_SPRING_CONTROL, OS_SPRING_PAGE, OS_TAP, type ModalOriginPoint } from '../utils/motion';
 import { unlockAudio } from '../utils/sound';
 
 interface WelcomeScreenProps {
   accountLabel?: string;
   onEnter: () => void;
   onReplayGuide?: () => void;
-  onOpenRegister: () => void;
+  onOpenRegister: (origin?: ModalOriginPoint | null) => void;
   onOpenAdmin?: () => void;
 }
 
@@ -79,9 +79,9 @@ export function WelcomeScreen({
             whileTap={OS_TAP}
             transition={OS_SPRING_CONTROL}
             type="button"
-            onClick={() => {
+            onClick={(e) => {
               unlockAudio();
-              onOpenRegister();
+              onOpenRegister(captureOriginPoint(e));
             }}
             className="transform-gpu inline-flex min-h-10 items-center rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-blue-100 backdrop-blur-md transition-colors hover:border-sky-300/40 hover:bg-white/10 hover:text-white"
           >

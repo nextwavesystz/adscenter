@@ -10,13 +10,13 @@ import { fileURLToPath } from 'url';
 import {
   buildSelcomEndpoint,
   buildSelcomHeaders,
-  extractGatewayErrorText,
   fetchSelcomOrderStatus,
   getSelcomCredentials,
   getSelcomUrlIssue,
   isSelcomRelayEnabled,
   normalizeTzMsisdn,
   PACKAGE_PRICES,
+  parseSelcomResponse,
 } from './api/_selcom';
 import {
   getTillWebhookSecret,
@@ -378,6 +378,12 @@ async function startServer() {
         return;
       }
 
+      const urlIssue = getSelcomUrlIssue();
+      if (urlIssue) {
+        res.status(502).json({ configured: true, error: urlIssue });
+        return;
+      }
+
       const orderId = `AC-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
       const transId = `TX-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
       const buyerEmail = `user.${msisdn}@adscentertz.site`;
@@ -405,25 +411,28 @@ async function startServer() {
         headers: buildSelcomHeaders(creds, createOrderPayload),
         body: JSON.stringify(createOrderPayload),
       });
-      const createOrderJson = (await createOrderRes.json().catch(() => ({}))) as {
+      const parsedOrder = await parseSelcomResponse<{
         result?: string;
         resultcode?: string;
         message?: string;
         error?: unknown;
         detail?: string;
         data?: Array<{ payment_gateway_url?: string }>;
-      };
+      }>(createOrderRes);
+      const createOrderJson = parsedOrder.json;
 
       if (!createOrderRes.ok || createOrderJson.result === 'FAIL') {
-        const rawMsg = extractGatewayErrorText(createOrderJson) || '';
+        const rawMsg = parsedOrder.errorText || '';
         const isIpBlocked =
-          String(createOrderJson.resultcode) === '4032' || /not whitelisted/i.test(rawMsg);
+          String(createOrderJson.resultcode) === '4032' || /not whitelisted|4032/i.test(rawMsg);
         res.status(502).json({
           configured: true,
-          code: isIpBlocked ? 'IP_NOT_WHITELISTED' : undefined,
+          code: isIpBlocked ? 'IP_NOT_WHITELISTED' : createOrderJson.resultcode,
           error: isIpBlocked
-            ? 'IP ya seva hii bado haijaruhusiwa (4032) upande wa malipo. Tumia seva iliyosajiliwa au sajili IP ya seva hii.'
-            : rawMsg || 'Imeshindwa kuanzisha oda ya malipo. Jaribu tena.',
+            ? 'IP ya seva hii bado haijaruhusiwa (4032) upande wa Selcom. Tumia Lipa Namba 61251618 (USSD) pembeni au subiri Selcom waruhusu IP.'
+            : rawMsg
+              ? `Imeshindwa kuanzisha oda ya malipo (${rawMsg}). Jaribu USSD 61251618.`
+              : 'Imeshindwa kuanzisha oda ya malipo. Jaribu tena au tumia Lipa Namba 61251618.',
         });
         return;
       }
@@ -439,13 +448,14 @@ async function startServer() {
         headers: buildSelcomHeaders(creds, walletPushPayload),
         body: JSON.stringify(walletPushPayload),
       });
-      const walletPushJson = (await walletPushRes.json().catch(() => ({}))) as {
+      const parsedPush = await parseSelcomResponse<{
         result?: string;
         resultcode?: string;
         message?: string;
         error?: unknown;
         detail?: string;
-      };
+      }>(walletPushRes);
+      const walletPushJson = parsedPush.json;
 
       selcomOrders.set(orderId, {
         status: 'PENDING',
@@ -460,15 +470,19 @@ async function startServer() {
         : undefined;
 
       if (!walletPushRes.ok || walletPushJson.result === 'FAIL') {
-        const pushMsg = extractGatewayErrorText(walletPushJson) || '';
+        const pushMsg = parsedPush.errorText || '';
+        const isIpBlocked =
+          String(walletPushJson.resultcode) === '4032' || /not whitelisted|4032/i.test(pushMsg);
         res.status(502).json({
           configured: true,
           orderId,
           status: 'PENDING',
           paymentGatewayUrl: gatewayUrl,
-          error:
-            pushMsg ||
-            'Imeshindwa kutuma ombi la PIN kwenye simu yako. Hakikisha namba iko hewani au tumia kiungo cha malipo.',
+          error: isIpBlocked
+            ? 'IP ya seva hii bado haijaruhusiwa (4032) upande wa Selcom. Tumia Lipa Namba 61251618 (USSD).'
+            : pushMsg
+              ? `Imeshindwa kutuma ombi la PIN (${pushMsg}). Hakikisha namba iko hewani au tumia Lipa Namba 61251618.`
+              : 'Imeshindwa kutuma ombi la PIN kwenye simu yako. Hakikisha namba iko hewani au tumia Lipa Namba 61251618.',
         });
         return;
       }
@@ -483,7 +497,11 @@ async function startServer() {
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Hitilafu ya kuwasiliana na seva ya malipo.';
       console.error('[Checkout Error]:', msg);
-      res.status(500).json({ error: 'Hitilafu ya seva wakati wa kuanzisha malipo.' });
+      res.status(500).json({
+        error: msg
+          ? `Hitilafu ya seva wakati wa kuanzisha malipo (${msg}). Tumia Lipa Namba 61251618.`
+          : 'Hitilafu ya seva wakati wa kuanzisha malipo. Tumia Lipa Namba 61251618.',
+      });
     }
   });
 

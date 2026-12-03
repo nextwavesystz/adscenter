@@ -35,12 +35,14 @@ import { VIDEO_CATEGORIES, VIDEO_TASKS, type VideoCategory, type VideoTask } fro
 import { useMemberSession } from './hooks/useMemberSession';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import {
+  captureOriginPoint,
   OS_HOVER_LIFT,
   OS_SPRING_CONTROL,
   OS_SPRING_PAGE,
   OS_SPRING_SOFT,
   OS_TAP,
   OS_TAP_SUBTLE,
+  type ModalOriginPoint,
 } from './utils/motion';
 import { unlockAudio } from './utils/sound';
 
@@ -150,11 +152,16 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
   const [activeVideo, setActiveVideo] = useState<VideoTask | null>(null);
+  const [videoOrigin, setVideoOrigin] = useState<ModalOriginPoint | null>(null);
 
   const [registerOpen, setRegisterOpen] = useState(false);
+  const [registerOrigin, setRegisterOrigin] = useState<ModalOriginPoint | null>(null);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawOrigin, setWithdrawOrigin] = useState<ModalOriginPoint | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOrigin, setHistoryOrigin] = useState<ModalOriginPoint | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
+  const [installOrigin, setInstallOrigin] = useState<ModalOriginPoint | null>(null);
   const [supportOpen, setSupportOpen] = useState(false);
   const [supportProductTitle, setSupportProductTitle] = useState<string | null>(null);
   const [heroImageError, setHeroImageError] = useState(false);
@@ -192,8 +199,12 @@ export default function App() {
     setSupportOpen(true);
   };
 
-  const handlePlayVideo = (task: VideoTask) => {
+  const handlePlayVideo = (
+    task: VideoTask,
+    event?: { currentTarget?: EventTarget | null } | null,
+  ) => {
     unlockAudio();
+    setVideoOrigin(captureOriginPoint(event));
     setActiveVideo(task);
   };
 
@@ -275,10 +286,45 @@ export default function App() {
     ? Math.max(0, profile.commissionEarned - approvedWithdrawalsSum)
     : 0;
 
-  const handleOpenRegister = () => {
+  const resolveOrigin = (
+    arg?: ModalOriginPoint | { currentTarget?: EventTarget | null } | null,
+  ): ModalOriginPoint | null => {
+    if (!arg) return null;
+    if ('x' in arg && 'y' in arg && typeof arg.x === 'number' && typeof arg.y === 'number') {
+      return arg;
+    }
+    return captureOriginPoint(arg as { currentTarget?: EventTarget | null });
+  };
+
+  const handleOpenRegister = (
+    arg?: ModalOriginPoint | { currentTarget?: EventTarget | null } | null,
+  ) => {
     unlockAudio();
     setTourActive(false);
+    setRegisterOrigin(resolveOrigin(arg));
     setRegisterOpen(true);
+  };
+
+  const handleOpenWithdraw = (
+    arg?: ModalOriginPoint | { currentTarget?: EventTarget | null } | null,
+  ) => {
+    unlockAudio();
+    setWithdrawOrigin(resolveOrigin(arg));
+    setWithdrawOpen(true);
+  };
+
+  const handleOpenHistory = (
+    arg?: ModalOriginPoint | { currentTarget?: EventTarget | null } | null,
+  ) => {
+    setHistoryOrigin(resolveOrigin(arg));
+    setHistoryOpen(true);
+  };
+
+  const handleOpenInstall = (
+    arg?: ModalOriginPoint | { currentTarget?: EventTarget | null } | null,
+  ) => {
+    setInstallOrigin(resolveOrigin(arg));
+    setInstallOpen(true);
   };
 
   const openTeamPage = () => {
@@ -435,7 +481,7 @@ export default function App() {
                   )}
                   <button
                     type="button"
-                    onClick={() => setWithdrawOpen(true)}
+                    onClick={handleOpenWithdraw}
                     className="py-2 whitespace-nowrap shrink-0 transition-colors hover:text-white"
                   >
                     Toa Pesa
@@ -730,7 +776,7 @@ export default function App() {
                             whileTap={OS_TAP}
                             type="button"
                             data-tour="dashboard-withdraw"
-                            onClick={() => setWithdrawOpen(true)}
+                            onClick={handleOpenWithdraw}
                             className={`transform-gpu mt-4 flex min-h-11 w-full items-center justify-center rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${theme.withdrawButtonClass}`}
                           >
                             Toa pesa
@@ -770,7 +816,7 @@ export default function App() {
                           <motion.button
                             whileTap={OS_TAP}
                             type="button"
-                            onClick={() => setHistoryOpen(true)}
+                            onClick={handleOpenHistory}
                             className="transform-gpu flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
                           >
                             <History className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
@@ -802,7 +848,7 @@ export default function App() {
                           <motion.button
                             whileTap={OS_TAP}
                             type="button"
-                            onClick={() => setInstallOpen(true)}
+                            onClick={handleOpenInstall}
                             className="transform-gpu flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
                           >
                             <Download className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
@@ -1048,7 +1094,7 @@ export default function App() {
                           >
                             <button
                               type="button"
-                              onClick={() => handlePlayVideo(task)}
+                              onClick={(e) => handlePlayVideo(task, e)}
                               aria-label={`Tazama video ${task.title}`}
                               className="relative aspect-[16/9] w-full overflow-hidden bg-[#0A1931] text-left focus:outline-none"
                             >
@@ -1107,7 +1153,7 @@ export default function App() {
                                   whileTap={OS_TAP}
                                   type="button"
                                   data-tour={idx === 0 ? 'first-video-play' : undefined}
-                                  onClick={() => handlePlayVideo(task)}
+                                  onClick={(e) => handlePlayVideo(task, e)}
                                   className={`transform-gpu inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap ${theme.cardPlayButtonClass}`}
                                 >
                                   <Play
@@ -1195,14 +1241,14 @@ export default function App() {
                   )}
                   <button
                     type="button"
-                    onClick={() => setWithdrawOpen(true)}
+                    onClick={handleOpenWithdraw}
                     className="hover:text-[#0A1931]"
                   >
                     Toa Pesa
                   </button>
                   <button
                     type="button"
-                    onClick={() => setInstallOpen(true)}
+                    onClick={handleOpenInstall}
                     className="hover:text-[#0A1931]"
                   >
                     Download App
@@ -1277,6 +1323,7 @@ export default function App() {
             {/* Modals */}
             <VideoPlayerModal
               video={activeVideo}
+              originPoint={videoOrigin}
               hasAccount={Boolean(profile)}
               isActivatedMember={hasActivatedAccount}
               onClose={() => setActiveVideo(null)}
@@ -1288,6 +1335,7 @@ export default function App() {
 
             <WithdrawModal
               open={withdrawOpen}
+              originPoint={withdrawOrigin}
               balance={balance}
               withdrawableCommission={withdrawableCommission}
               registeredAccount={profile}
@@ -1298,6 +1346,7 @@ export default function App() {
 
             <WithdrawHistoryModal
               open={historyOpen}
+              originPoint={historyOrigin}
               records={withdrawHistory}
               registeredAccount={profile}
               onClose={() => setHistoryOpen(false)}
@@ -1306,6 +1355,7 @@ export default function App() {
 
             <InstallAppModal
               open={installOpen}
+              originPoint={installOrigin}
               onClose={() => setInstallOpen(false)}
               isInstallable={isInstallable}
               isInstalled={isInstalled}
@@ -1325,6 +1375,7 @@ export default function App() {
       {/* In-App Account, Login & Selcom Checkout Sheet */}
       <RegisterAccountModal
         open={registerOpen}
+        originPoint={registerOrigin}
         isSignedIn={Boolean(firebaseUser)}
         needsProfileSetup={needsProfileSetup}
         defaultDisplayName={firebaseUser?.displayName}

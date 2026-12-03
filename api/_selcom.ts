@@ -233,7 +233,34 @@ export async function fetchSelcomOrderStatus(
   };
 }
 
+export async function parseSelcomResponse<T extends Record<string, unknown>>(res: Response): Promise<{
+  rawText: string;
+  json: T;
+  errorText?: string;
+}> {
+  const rawText = await res.text().catch(() => '');
+  let json = {} as T;
+  try {
+    json = rawText ? (JSON.parse(rawText) as T) : ({} as T);
+  } catch {
+    json = {} as T;
+  }
+  const textSnippet = rawText
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+  const errorText =
+    extractGatewayErrorText(json) ||
+    (!res.ok ? `HTTP ${res.status}${textSnippet ? ` — ${textSnippet}` : ''}` : undefined);
+  return { rawText, json, errorText };
+}
+
 export async function readJsonBody<T = Record<string, unknown>>(req: VercelRequest): Promise<T> {
+  if (typeof req.body === 'string') {
+    const trimmed = req.body.trim();
+    return trimmed ? (JSON.parse(trimmed) as T) : ({} as T);
+  }
   if (req.body && typeof req.body === 'object') {
     return req.body as T;
   }

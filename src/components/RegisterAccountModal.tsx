@@ -47,6 +47,7 @@ import {
   normalizeUsername,
   type MemberProfile,
 } from '../hooks/useMemberSession';
+import { useOriginSheet } from '../hooks/useOriginSheet';
 import {
   loadVoiceTutorialUrl,
   useVoiceTutorial,
@@ -56,16 +57,19 @@ import { normalizeTzPhone } from '../hooks/useWalletAffiliate';
 import {
   OS_EASE,
   OS_SPRING_CONTROL,
-  OS_SPRING_SHEET,
+  OS_SPRING_ORIGIN,
   OS_SPRING_SOFT,
   OS_TAP,
   OS_TAP_SUBTLE,
+  type ModalOriginPoint,
 } from '../utils/motion';
+import { OriginReturnPulse } from './OriginReturnPulse';
 import { SelcomTillCard } from './SelcomTillCard';
 import { VoiceTutorialBanner } from './VoiceTutorialBanner';
 
 interface RegisterAccountModalProps {
   open: boolean;
+  originPoint?: ModalOriginPoint | null;
   isSignedIn: boolean;
   needsProfileSetup: boolean;
   defaultDisplayName?: string | null;
@@ -213,11 +217,11 @@ const ACCOUNT_TUTORIALS: Record<
   },
 };
 
-const SPRING_SHEET = OS_SPRING_SHEET;
 const SPRING_SNAP = OS_SPRING_CONTROL;
 
 export function RegisterAccountModal({
   open,
+  originPoint,
   isSignedIn,
   needsProfileSetup,
   defaultDisplayName,
@@ -267,6 +271,11 @@ export function RegisterAccountModal({
   const [tillReference, setTillReference] = useState('');
 
   const voice = useVoiceTutorial<AccountCueTarget>();
+  const { sheetRef, hasOrigin, initialDelta, exitDelta, closingPulseOrigin } = useOriginSheet(
+    open,
+    originPoint,
+    { isBottomSheet: true, bottomPaddingPx: 0, estimatedMobileCenterRatio: 0.54 },
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -535,14 +544,23 @@ export function RegisterAccountModal({
           packageId: checkoutTargetPkg,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
+      const rawText = await res.text().catch(() => '');
+      let data = {} as {
         orderId?: string;
         message?: string;
         error?: string;
       };
+      try {
+        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        data = {};
+      }
 
       if (!res.ok) {
-        setPayError(data.error || 'Imeshindwa kuanzisha malipo.');
+        setPayError(
+          data.error ||
+            `Imeshindwa kuanzisha malipo (HTTP ${res.status}). Jaribu Lipa Namba 61251618.`,
+        );
         return;
       }
 
@@ -667,7 +685,8 @@ export function RegisterAccountModal({
     if (!open) {
       dismissedVoiceRef.current = false;
       prevVoiceModeRef.current = null;
-      closeVoice();
+      // Cut audio immediately on close, but leave VoiceTutorialBanner UI frozen until exit animation completes
+      stopVoice();
       return;
     }
 
@@ -692,7 +711,7 @@ export function RegisterAccountModal({
     } else if (accountVoiceMode === 'unpaid') {
       void loadVoiceTutorialUrl(ACCOUNT_TUTORIALS.active).catch(() => {});
     }
-  }, [open, accountVoiceMode, currentVoiceScript, closeVoice, playVoice]);
+  }, [open, accountVoiceMode, currentVoiceScript, stopVoice, playVoice]);
 
   const activeCueTarget = voice.isOpen ? voice.activeCue?.target ?? null : null;
 
@@ -749,26 +768,45 @@ export function RegisterAccountModal({
   return (
     <>
       <audio ref={voice.audioRef} playsInline preload="auto" className="hidden" />
-      <AnimatePresence>
+      <OriginReturnPulse origin={closingPulseOrigin} />
+      <AnimatePresence onExitComplete={closeVoice}>
       {open && (
         <motion.div
+          key="register-backdrop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.32, ease: OS_EASE }}
+          exit={{ opacity: 0, transition: { duration: 0.22, ease: OS_EASE } }}
+          transition={{ duration: 0.24, ease: OS_EASE }}
           onClick={onClose}
-          className="fixed inset-0 z-[70] flex items-end justify-center bg-[#040B1A]/75 backdrop-blur-xl sm:items-center sm:p-5"
+          className="fixed inset-0 z-[70] flex items-end justify-center bg-[#040B1A]/78 sm:items-center sm:p-5"
           role="dialog"
           aria-modal="true"
           aria-labelledby="register-modal-title"
         >
           <motion.div
-            initial={{ opacity: 0, y: 28, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 22, scale: 0.98 }}
-            transition={SPRING_SHEET}
+            ref={sheetRef}
+            initial={{
+              opacity: hasOrigin ? 0.2 : 0,
+              x: initialDelta.x,
+              y: initialDelta.y,
+              scale: hasOrigin ? 0.2 : 0.94,
+            }}
+            animate={{
+              opacity: 1,
+              x: 0,
+              y: 0,
+              scale: 1,
+              transition: OS_SPRING_ORIGIN,
+            }}
+            exit={{
+              opacity: 0,
+              x: exitDelta.x,
+              y: exitDelta.y,
+              scale: hasOrigin ? 0.16 : 0.95,
+              transition: { duration: 0.26, ease: OS_EASE },
+            }}
             onClick={(e) => e.stopPropagation()}
-            className="transform-gpu flex max-h-[92vh] w-full max-w-[460px] flex-col overflow-hidden rounded-t-[34px] bg-[#F2F5FA] text-[#0A192F] shadow-[0_28px_80px_rgba(4,11,26,0.55)] ring-1 ring-white/40 sm:rounded-[34px]"
+            className="transform-gpu will-change-transform flex max-h-[92vh] w-full max-w-[460px] flex-col overflow-hidden rounded-t-[34px] bg-[#F2F5FA] text-[#0A192F] shadow-[0_28px_80px_rgba(4,11,26,0.55)] ring-1 ring-white/40 sm:rounded-[34px]"
           >
             {/* Mobile Grab Handle */}
             <div className="flex justify-center pt-3 sm:hidden" aria-hidden="true">
