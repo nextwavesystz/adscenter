@@ -3,6 +3,7 @@ import {
   handleAdminChangePassword,
   handleAdminLogin,
   handleAdminLogout,
+  handleAdminNuntioTest,
   handleAdminOverview,
   handleAdminSelcomCheck,
   handleAdminSetup,
@@ -56,6 +57,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await handleAdminChangePassword(req, res);
       case 'overview':
         return await handleAdminOverview(req, res);
+      case 'nuntio-test':
+        return await handleAdminNuntioTest(req, res);
       case 'selcom-check':
         return await handleAdminSelcomCheck(req, res);
       case 'till-sms':

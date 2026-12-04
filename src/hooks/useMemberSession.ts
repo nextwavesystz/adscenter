@@ -175,7 +175,7 @@ export function mapAuthErrorToSwahili(error: unknown): string {
 
   switch (code) {
     case 'auth/email-already-in-use':
-      return 'Username hii tayari inatumika. Chagua username nyingine au ingia kwenye akaunti yako.';
+      return 'Username hii tayari ilishatumika. Chagua username nyingine mpya au ingia kwenye tab ya Ingia (Login).';
     case 'auth/invalid-email':
       return 'Username au barua pepe si sahihi. Tumia herufi na namba bila alama za ajabu.';
     case 'auth/weak-password':
@@ -495,10 +495,11 @@ export function useMemberSession() {
         auth.currentUser?.email && !auth.currentUser.email.endsWith('.local')
           ? auth.currentUser.email.toLowerCase()
           : '';
-      const contactEmail =
+      const contactEmail = (
         /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)
           ? trimmedEmail
-          : authEmailFallback || `${cleanUsername}@adscentertz.site`;
+          : authEmailFallback || `${cleanUsername}@adscentertz.site`
+      ).slice(0, 120);
 
       let validParentCode: string | undefined;
       let upline1Uid: string | undefined;
@@ -548,7 +549,9 @@ export function useMemberSession() {
 
       const seedProfit = Math.max(0, Math.round(guestWallet.profit));
       const seedBalance = Math.max(0, Math.round(guestWallet.balance));
-      const seedWatched = guestWallet.watchedIds.slice(0, 100);
+      const seedWatched = guestWallet.watchedIds
+        .filter((id) => Number.isInteger(id) && id > 0)
+        .slice(0, 100);
 
       const userPath = `users/${uid}`;
       try {
@@ -606,13 +609,13 @@ export function useMemberSession() {
 
         await batch.commit();
 
-        // Trigger Nuntio welcome/payment-reminder SMS right as signup finishes (non-blocking if unconfigured)
+        // Trigger Nuntio welcome/payment-reminder SMS right as signup finishes (keepalive, non-blocking if unconfigured)
         try {
           const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
           if (idToken) {
             const controller = new AbortController();
-            const timeoutId = window.setTimeout(() => controller.abort(), 3800);
-            await fetch('/api/till/welcome-sms', {
+            const timeoutId = window.setTimeout(() => controller.abort(), 9500);
+            void fetch('/api/till/welcome-sms', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -622,9 +625,22 @@ export function useMemberSession() {
                 phone: normalizedPhone,
                 username: cleanUsername,
               }),
+              keepalive: true,
               signal: controller.signal,
-            }).catch(() => null);
-            window.clearTimeout(timeoutId);
+            })
+              .then(async (smsRes) => {
+                window.clearTimeout(timeoutId);
+                const smsJson = (await smsRes.json().catch(() => null)) as {
+                  ok?: boolean;
+                  error?: string;
+                } | null;
+                if (!smsRes.ok || smsJson?.ok === false) {
+                  console.warn('Welcome SMS status:', smsRes.status, smsJson?.error || 'unknown');
+                }
+              })
+              .catch(() => {
+                window.clearTimeout(timeoutId);
+              });
           }
         } catch {
           // Non-fatal: account creation proceeds cleanly to checkout even if SMS gateway is busy
@@ -658,16 +674,28 @@ export function useMemberSession() {
         throw new Error('Weka namba sahihi ya simu ya Tanzania (mfano 07XXXXXXXX au 06XXXXXXXX).');
       }
 
+      const existingRef = await getDoc(doc(db, 'referrals', cleanUsername)).catch(() => null);
+      if (existingRef?.exists()) {
+        throw new Error(
+          'Username hii tayari inatumika. Chagua username nyingine mpya au ingia kwenye akaunti yako.',
+        );
+      }
+
       const authEmail = identifierToAuthEmail(cleanUsername);
       const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
-      await createProfileDoc(cred.user.uid, {
-        username: cleanUsername,
-        email: payload.email,
-        fullName: payload.fullName,
-        phone: normalizedPhone,
-        packageId: payload.packageId,
-        invitedByCode: payload.invitedByCode,
-      });
+      try {
+        await createProfileDoc(cred.user.uid, {
+          username: cleanUsername,
+          email: payload.email,
+          fullName: payload.fullName,
+          phone: normalizedPhone,
+          packageId: payload.packageId,
+          invitedByCode: payload.invitedByCode,
+        });
+      } catch (err) {
+        await cred.user.delete().catch(() => signOut(auth).catch(() => {}));
+        throw err;
+      }
     },
     [createProfileDoc],
   );

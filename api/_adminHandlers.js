@@ -26,6 +26,12 @@ import {
   rotateTillWebhookSecretAsync,
   setTillSmsRecordStatusAsync,
 } from './_tillSms.js';
+import {
+  dispatchAdminTestNuntioSms,
+  getLastNuntioStatusAsync,
+  getNuntioSenderId,
+  isNuntioConfigured,
+} from './_nuntioSms.js';
 
 export async function handleAdminStatus(req, res) {
   if (req.method !== 'GET') {
@@ -209,15 +215,43 @@ export async function handleAdminOverview(req, res) {
   }
 
   const creds = getSelcomCredentials();
+  const lastNuntioStatus = await getLastNuntioStatusAsync();
   res.status(200).json({
     username: adminSession.username,
     selcomConfigured: Boolean(creds),
     selcomVendor: creds?.vendor || null,
     relayConfigured: isSelcomRelayEnabled(),
+    nuntioConfigured: isNuntioConfigured(),
+    nuntioSenderId: getNuntioSenderId(),
+    lastNuntioStatus,
     envLocked: Boolean(getEnvAdminConfig()),
     orders: [],
     serverTime: new Date().toISOString(),
   });
+}
+
+export async function handleAdminNuntioTest(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+
+  try {
+    const body = await readJsonBody(req);
+    const phone = typeof body?.phone === 'string' ? body.phone.trim() : '';
+    const message = typeof body?.message === 'string' ? body.message : '';
+    const senderId = typeof body?.senderId === 'string' ? body.senderId.trim() : '';
+    const result = await dispatchAdminTestNuntioSms({ phone, message, senderId });
+    res.status(result.statusCode).json(result.body);
+  } catch {
+    res.status(500).json({ ok: false, error: 'Imeshindwa kujaribu Nuntio SMS.' });
+  }
 }
 
 export async function handleAdminSelcomCheck(req, res) {

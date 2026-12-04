@@ -346,7 +346,7 @@ service cloud.firestore {
           ))
         );
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(userId);
 
       // Withdrawals Subcollection (Master Gate checks parent user existence)
       match /withdrawals/{withdrawalId} {
@@ -375,7 +375,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
 
-        allow delete: if false;
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(withdrawalId);
       }
     }
 
@@ -404,7 +404,7 @@ service cloud.firestore {
             && exists(/databases/$(database)/documents/referrals/$(incoming().parentCode))))
         && incoming().diff(existing()).affectedKeys().hasOnly(['parentCode']);
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidUsername(code);
     }
 
     // 3-Level Referral Commissions
@@ -446,7 +446,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt'])
         && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastClaimedCommissionId == commissionId;
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(commissionId);
     }
 
     // Upline-Scoped Team Directory
@@ -514,7 +514,7 @@ service cloud.firestore {
             ]))
         );
 
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(memberUid);
     }
 
     // Non-PII Public Payout Feed (Populated strictly on verified Admin payout approvals)

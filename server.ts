@@ -28,7 +28,14 @@ import {
   rotateTillWebhookSecret,
   setTillSmsRecordStatus,
 } from './api/_tillSms.js';
-import { checkWelcomeSmsRateLimit, dispatchWelcomeSignupSms } from './api/_nuntioSms.js';
+import {
+  checkWelcomeSmsRateLimit,
+  dispatchAdminTestNuntioSms,
+  dispatchWelcomeSignupSms,
+  getLastNuntioStatusAsync,
+  getNuntioSenderId,
+  isNuntioConfigured,
+} from './api/_nuntioSms.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -844,7 +851,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.get('/api/admin/overview', (req: Request, res: Response) => {
+  app.get('/api/admin/overview', async (req: Request, res: Response) => {
     const adminSession = requireAdminAuth(req);
     if (!adminSession) {
       res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
@@ -855,16 +862,33 @@ async function startServer() {
     const orders = Array.from(selcomOrders.entries())
       .map(([orderId, data]) => ({ orderId, ...data }))
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    const lastNuntioStatus = await getLastNuntioStatusAsync();
 
     res.json({
       username: adminSession.username,
       selcomConfigured: Boolean(creds),
       selcomVendor: creds?.vendor || null,
       relayConfigured: isSelcomRelayEnabled(),
+      nuntioConfigured: isNuntioConfigured(),
+      nuntioSenderId: getNuntioSenderId(),
+      lastNuntioStatus,
       envLocked: Boolean(getEnvAdminConfig()),
       orders,
       serverTime: new Date().toISOString(),
     });
+  });
+
+  app.post('/api/admin/nuntio-test', async (req: Request, res: Response) => {
+    const adminSession = requireAdminAuth(req);
+    if (!adminSession) {
+      res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+      return;
+    }
+    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+    const message = typeof req.body?.message === 'string' ? req.body.message : '';
+    const senderId = typeof req.body?.senderId === 'string' ? req.body.senderId.trim() : '';
+    const result = await dispatchAdminTestNuntioSms({ phone, message, senderId });
+    res.status(result.statusCode).json(result.body);
   });
 
   app.post('/api/admin/selcom-check', async (req: Request, res: Response) => {

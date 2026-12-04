@@ -23,7 +23,13 @@ function generateReferralCode(phone: string): string {
 }
 
 export function normalizeTzPhone(input: string): string | null {
-  const digits = input.replace(/\D/g, '');
+  let digits = input.replace(/\D/g, '');
+  if (digits.startsWith('00255')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('2550') && digits.length === 13) {
+    digits = `255${digits.slice(4)}`;
+  }
   if (digits.startsWith('255') && digits.length === 12 && (digits[3] === '6' || digits[3] === '7')) {
     return digits;
   }

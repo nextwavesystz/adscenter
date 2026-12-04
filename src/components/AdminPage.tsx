@@ -12,6 +12,7 @@ import {
   setDoc,
   where,
   writeBatch,
+  type DocumentReference,
   type FieldValue,
   type Timestamp,
 } from 'firebase/firestore';
@@ -37,8 +38,10 @@ import {
   Phone,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   TrendingUp,
   UserCheck,
   Users,
@@ -91,6 +94,21 @@ interface SelcomDiagnosticResult {
   ipWhitelisted: boolean;
   gatewayResponse?: string;
   message: string;
+}
+
+interface NuntioStatusEntry {
+  ok: boolean;
+  at?: string;
+  phoneMasked?: string;
+  senderId?: string;
+  status?: string;
+  messageId?: string | number | null;
+  httpStatus?: number;
+  error?: string;
+  errorCode?: string | null;
+  senderFallbackUsed?: boolean;
+  senderWarning?: string | null;
+  approvedSenders?: string[];
 }
 
 interface AdminPageProps {
@@ -195,10 +213,16 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const [pwChangeMsg, setPwChangeMsg] = useState<string | null>(null);
   const [pwChangeErr, setPwChangeErr] = useState<string | null>(null);
 
-  // Server overview & Selcom diagnostic state
+  // Server overview & Selcom / Nuntio diagnostic state
   const [selcomConfigured, setSelcomConfigured] = useState(false);
   const [selcomVendor, setSelcomVendor] = useState<string | null>(null);
   const [relayConfigured, setRelayConfigured] = useState(false);
+  const [nuntioConfigured, setNuntioConfigured] = useState(false);
+  const [nuntioSenderId, setNuntioSenderId] = useState('NEXTWAVETZ');
+  const [lastNuntioStatus, setLastNuntioStatus] = useState<NuntioStatusEntry | null>(null);
+  const [nuntioTestPhone, setNuntioTestPhone] = useState('');
+  const [nuntioTestLoading, setNuntioTestLoading] = useState(false);
+  const [nuntioTestResult, setNuntioTestResult] = useState<NuntioStatusEntry | null>(null);
   const [serverOrders, setServerOrders] = useState<AdminOrderRow[]>([]);
   const [diagLoading, setDiagLoading] = useState(false);
   const [diagResult, setDiagResult] = useState<SelcomDiagnosticResult | null>(null);
@@ -223,6 +247,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const [reassignMemberUid, setReassignMemberUid] = useState<string | null>(null);
   const [reassignTargetCode, setReassignTargetCode] = useState<string>('');
   const [reassignSponsorQuery, setReassignSponsorQuery] = useState<string>('');
+  const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [initialSharedSms, setInitialSharedSms] = useState<string>('');
   const syncedPublicPayoutIdsRef = useRef<Set<string>>(new Set());
 
@@ -301,6 +326,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         selcomConfigured?: boolean;
         selcomVendor?: string | null;
         relayConfigured?: boolean;
+        nuntioConfigured?: boolean;
+        nuntioSenderId?: string;
+        lastNuntioStatus?: NuntioStatusEntry | null;
         envLocked?: boolean;
         orders?: AdminOrderRow[];
       };
@@ -308,6 +336,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       setSelcomConfigured(Boolean(data.selcomConfigured));
       setSelcomVendor(data.selcomVendor ?? null);
       setRelayConfigured(Boolean(data.relayConfigured));
+      setNuntioConfigured(Boolean(data.nuntioConfigured));
+      if (data.nuntioSenderId) setNuntioSenderId(data.nuntioSenderId);
+      setLastNuntioStatus(data.lastNuntioStatus ?? null);
       setEnvLocked(Boolean(data.envLocked));
       if (Array.isArray(data.orders)) setServerOrders(data.orders);
     } catch {
@@ -750,6 +781,47 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     }
   };
 
+  const handleRunNuntioTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    if (!nuntioTestPhone.trim()) {
+      pushToast('err', 'Weka namba yako ya simu ya kupokea SMS ya jaribio.');
+      return;
+    }
+    setNuntioTestLoading(true);
+    setNuntioTestResult(null);
+    try {
+      const res = await fetch('/api/admin/nuntio-test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          phone: nuntioTestPhone.trim(),
+          senderId: nuntioSenderId || 'NEXTWAVETZ',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as NuntioStatusEntry & { configured?: boolean };
+      setNuntioTestResult(data);
+      if (typeof data.configured === 'boolean') {
+        setNuntioConfigured(data.configured);
+      }
+      if (data.ok) {
+        pushToast(
+          'ok',
+          `SMS ya jaribio imetumwa (${data.status || 'sent'} · Sender: ${data.senderId || nuntioSenderId})!`,
+        );
+      } else {
+        pushToast('err', data.error || 'Nuntio imekataa kutuma SMS.');
+      }
+    } catch {
+      pushToast('err', 'Hitilafu ya mtandao wakati wa kujaribu Nuntio SMS.');
+    } finally {
+      setNuntioTestLoading(false);
+    }
+  };
+
   const handleGoogleOwnerVerify = async () => {
     setGoogleAuthError(null);
     setGoogleAuthLoading(true);
@@ -1031,6 +1103,69 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       pushToast(
         'err',
         'Imeshindwa kuhamisha mwanachama. Hakikisha Google ya mmiliki imethibitishwa na Firestore Rules ziko tayari.',
+      );
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  const handleDeleteMember = async (member: MemberProfile) => {
+    const busyKey = `delete-${member.uid}`;
+    setActionBusyKey(busyKey);
+    try {
+      const refsToDelete: DocumentReference[] = [];
+
+      const [wdSnap, commBuyerSnap, commRecipSnap, teamSnap, refSnap] = await Promise.all([
+        getDocs(collection(db, 'users', member.uid, 'withdrawals')),
+        getDocs(query(collection(db, 'commissions'), where('buyerUid', '==', member.uid))),
+        getDocs(query(collection(db, 'commissions'), where('recipientUid', '==', member.uid))),
+        getDoc(doc(db, 'team_members', member.uid)),
+        member.username ? getDoc(doc(db, 'referrals', member.username)) : Promise.resolve(null),
+      ]);
+
+      const seenPaths = new Set<string>();
+      const pushUniqueRef = (ref: DocumentReference) => {
+        if (!seenPaths.has(ref.path)) {
+          seenPaths.add(ref.path);
+          refsToDelete.push(ref);
+        }
+      };
+
+      for (const dSnap of wdSnap.docs) pushUniqueRef(dSnap.ref);
+      for (const dSnap of commBuyerSnap.docs) pushUniqueRef(dSnap.ref);
+      for (const dSnap of commRecipSnap.docs) pushUniqueRef(dSnap.ref);
+      if (teamSnap.exists()) pushUniqueRef(teamSnap.ref);
+      if (refSnap && refSnap.exists() && refSnap.data()?.ownerUid === member.uid) {
+        pushUniqueRef(refSnap.ref);
+      }
+      pushUniqueRef(doc(db, 'users', member.uid));
+
+      // Commit in Firestore batches under the 500-write limit
+      for (let i = 0; i < refsToDelete.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const ref of refsToDelete.slice(i, i + 400)) {
+          batch.delete(ref);
+        }
+        await batch.commit();
+      }
+
+      if (reassignMemberUid === member.uid) {
+        setReassignMemberUid(null);
+        setReassignSponsorQuery('');
+      }
+      setConfirmDeleteUid(null);
+      if (usePerUserWithdrawalsFallback) {
+        setWithdrawals((prev) => prev.filter((w) => w.userId !== member.uid));
+      }
+      pushToast(
+        'ok',
+        `Mtumiaji @${member.username} amefutwa! Sasa unaweza kusajili tena kwa namba hiyohiyo (tumia username mpya kama @${member.username}2).`,
+      );
+    } catch (error) {
+      console.error('Admin delete member error:', error);
+      pushToast(
+        'err',
+        'Imeshindwa kufuta mtumiaji. Hakikisha Google ya mmiliki imethibitishwa na jaribu tena.',
       );
     } finally {
       setActionBusyKey(null);
@@ -1568,6 +1703,98 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
           </div>
         </section>
 
+        {/* Nuntio Africa Bulk SMS Diagnostics & Test Panel (Sender: NEXTWAVETZ) */}
+        <section className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs">
+          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-base font-extrabold text-[#0A192F]">
+                  SMS za Karibu (Nuntio Africa)
+                </h2>
+                <span
+                  className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                    nuntioConfigured
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  {nuntioConfigured ? 'API Key Iko Tayari' : 'API Key Haijawekwa'}
+                </span>
+                <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 font-mono text-[11px] font-bold text-[#155EEF]">
+                  Sender: {nuntioSenderId}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">
+                Hutuma SMS mara moja mwanachama akimaliza kujisajili. Jaribu hapa chini kutuma kwa
+                namba yako kuona kama Nuntio inaruhusu au kama salio/sender inahitaji marekebisho.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleRunNuntioTest(e)}
+              className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto"
+            >
+              <input
+                type="tel"
+                inputMode="tel"
+                value={nuntioTestPhone}
+                onChange={(e) => setNuntioTestPhone(e.target.value)}
+                placeholder="Weka namba (mfano 0712345678)"
+                className="min-h-10 w-full rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3.5 font-mono text-xs font-semibold text-[#0A192F] outline-none focus:border-[#155EEF] sm:w-60"
+              />
+              <motion.button
+                whileTap={OS_TAP}
+                transition={OS_SPRING_CONTROL}
+                type="submit"
+                disabled={nuntioTestLoading}
+                className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0A1931] px-4 text-xs font-bold text-white transition hover:bg-[#155EEF] disabled:opacity-60"
+              >
+                {nuntioTestLoading ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="size-3.5" aria-hidden="true" />
+                )}
+                <span>Tuma SMS ya Jaribio</span>
+              </motion.button>
+            </form>
+          </div>
+
+          {(nuntioTestResult || lastNuntioStatus) && (() => {
+            const shown = nuntioTestResult || lastNuntioStatus;
+            if (!shown) return null;
+            return (
+              <div
+                className={`mt-3 rounded-2xl border px-4 py-3 text-xs ${
+                  shown.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                    : 'border-rose-200 bg-rose-50 text-rose-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                  <span>
+                    {shown.ok
+                      ? `Imefanikiwa (${shown.status || 'sent'}) · Sender: ${shown.senderId || nuntioSenderId}${shown.messageId ? ` · ID #${shown.messageId}` : ''}`
+                      : `Imeshindwa kutuma (${shown.error || 'Hitilafu'})`}
+                  </span>
+                  {shown.phoneMasked && (
+                    <span className="font-mono text-[11px] opacity-80">{shown.phoneMasked}</span>
+                  )}
+                </div>
+                {shown.senderWarning && (
+                  <p className="mt-1 text-[11px] font-semibold text-amber-800">
+                    {shown.senderWarning}
+                  </p>
+                )}
+                {shown.approvedSenders && shown.approvedSenders.length > 0 && (
+                  <p className="mt-1 font-mono text-[11px] opacity-80">
+                    Senders zilizokubaliwa: {shown.approvedSenders.join(', ')}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+        </section>
+
         {/* Phone SMS Auto-Sync Bridge (Lipa Namba 61251618) */}
         <AdminTillSmsPanel
           adminToken={adminToken}
@@ -1983,8 +2210,71 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                       );
                                     })
                                   )}
+
+                                  <motion.button
+                                    whileTap={OS_TAP_SUBTLE}
+                                    type="button"
+                                    disabled={actionBusyKey === `delete-${m.uid}`}
+                                    onClick={() =>
+                                      setConfirmDeleteUid((curr) => (curr === m.uid ? null : m.uid))
+                                    }
+                                    aria-label={`Futa @${m.username}`}
+                                    className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
+                                      confirmDeleteUid === m.uid
+                                        ? 'border-rose-600 bg-rose-600 text-white'
+                                        : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white'
+                                    }`}
+                                  >
+                                    <Trash2 className="size-3.5" aria-hidden="true" />
+                                    <span>Futa</span>
+                                  </motion.button>
                                 </div>
                               </div>
+
+                              <AnimatePresence>
+                                {confirmDeleteUid === m.uid && (
+                                  <motion.div
+                                    initial={{ opacity: 0, height: 0 }}
+                                    animate={{ opacity: 1, height: 'auto' }}
+                                    exit={{ opacity: 0, height: 0 }}
+                                    transition={OS_SPRING_SOFT}
+                                    className="overflow-hidden"
+                                  >
+                                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-950">
+                                      <p className="font-semibold">
+                                        Unataka kumfuta{' '}
+                                        <span className="font-mono font-bold">@{m.username}</span> (
+                                        {formatPhone(m.phone)}) kutoka kwenye mfumo?
+                                      </p>
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteUid(null)}
+                                          className="min-h-9 rounded-lg border border-rose-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                                        >
+                                          Ghairi
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={actionBusyKey === `delete-${m.uid}`}
+                                          onClick={() => void handleDeleteMember(m)}
+                                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
+                                        >
+                                          {actionBusyKey === `delete-${m.uid}` ? (
+                                            <Loader2
+                                              className="size-3.5 animate-spin"
+                                              aria-hidden="true"
+                                            />
+                                          ) : (
+                                            <Trash2 className="size-3.5" aria-hidden="true" />
+                                          )}
+                                          <span>Ndio, Futa Mtumiaji</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
 
                               <AnimatePresence>
                                 {isReassignOpen && (

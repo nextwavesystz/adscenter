@@ -413,10 +413,19 @@ export function RegisterAccountModal({
         });
       }
     } catch (error) {
-      const msg =
-        error instanceof Error && !error.message.startsWith('Firebase:')
-          ? error.message
-          : mapAuthErrorToSwahili(error);
+      let msg = mapAuthErrorToSwahili(error);
+      if (error instanceof Error && error.message && !error.message.startsWith('Firebase:')) {
+        if (error.message.trim().startsWith('{')) {
+          if (/permission|insufficient/i.test(error.message)) {
+            msg =
+              'Username hii au taarifa za akaunti zimezuiwa kwa muda (huenda username tayari inatumika). Jaribu username nyingine mpya.';
+          } else {
+            msg = 'Imeshindwa kuhifadhi akaunti. Hakikisha taarifa na namba ya simu ziko sahihi.';
+          }
+        } else {
+          msg = error.message;
+        }
+      }
       setFormError(msg);
     } finally {
       setAuthLoading(false);
