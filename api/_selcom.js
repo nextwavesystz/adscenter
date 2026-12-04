@@ -1,28 +1,15 @@
 import crypto from 'crypto';
-import type { IncomingMessage, ServerResponse } from 'http';
 import net from 'net';
 
 export const DEFAULT_SELCOM_BASE_URL = 'https://apigw.selcommobile.com/v1';
 
-export const PACKAGE_PRICES: Record<string, number> = {
+export const PACKAGE_PRICES = {
   starter: 20000,
   pro: 30000,
   vip: 50000,
 };
 
-export type VercelRequest = IncomingMessage & {
-  method?: string;
-  query?: Record<string, string | string[] | undefined>;
-  body?: unknown;
-};
-
-export type VercelResponse = ServerResponse & {
-  status: (code: number) => VercelResponse;
-  json: (payload: unknown) => void;
-  send: (body: Buffer | string) => void;
-};
-
-function isBlockedPrivateHost(hostname: string): boolean {
+function isBlockedPrivateHost(hostname) {
   const lower = hostname.toLowerCase();
   if (lower === 'localhost' || lower.endsWith('.local') || lower === '::1') {
     return true;
@@ -38,7 +25,7 @@ function isBlockedPrivateHost(hostname: string): boolean {
   return false;
 }
 
-export function isSelcomRelayEnabled(): boolean {
+export function isSelcomRelayEnabled() {
   const custom = process.env.SELCOM_GATEWAY_URL?.trim();
   if (!custom) return false;
   const normalized = custom.replace(/\/+$/, '').toLowerCase();
@@ -54,9 +41,9 @@ export function isSelcomRelayEnabled(): boolean {
   return true;
 }
 
-export function getSelcomBaseUrl(): string {
+export function getSelcomBaseUrl() {
   if (!isSelcomRelayEnabled()) return DEFAULT_SELCOM_BASE_URL;
-  const custom = process.env.SELCOM_GATEWAY_URL!.trim();
+  const custom = process.env.SELCOM_GATEWAY_URL.trim();
   try {
     const parsed = new URL(custom);
     if (parsed.protocol !== 'https:' || isBlockedPrivateHost(parsed.hostname)) {
@@ -68,7 +55,7 @@ export function getSelcomBaseUrl(): string {
   }
 }
 
-export function buildSelcomEndpoint(endpointPath: string, query?: string): string {
+export function buildSelcomEndpoint(endpointPath, query) {
   const baseUrl = getSelcomBaseUrl();
   if (/\.php$/i.test(baseUrl)) {
     const params = new URLSearchParams({ path: endpointPath });
@@ -90,8 +77,8 @@ export function getSelcomCredentials() {
   return { vendor, apiKey, apiSecret };
 }
 
-export function normalizeTzMsisdn(raw: string): string | null {
-  const digits = raw.replace(/\D/g, '');
+export function normalizeTzMsisdn(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
   if (digits.startsWith('255') && digits.length === 12 && (digits[3] === '6' || digits[3] === '7')) {
     return digits;
   }
@@ -104,14 +91,11 @@ export function normalizeTzMsisdn(raw: string): string | null {
   return null;
 }
 
-export function formatSelcomTimestamp(): string {
+export function formatSelcomTimestamp() {
   return new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00');
 }
 
-export function buildSelcomHeaders(
-  creds: { apiKey: string; apiSecret: string },
-  payload: Record<string, string | number>,
-) {
+export function buildSelcomHeaders(creds, payload) {
   const timestamp = formatSelcomTimestamp();
   const signedFields = Object.keys(payload);
   const signingData = [
@@ -121,7 +105,7 @@ export function buildSelcomHeaders(
   const digest = crypto.createHmac('sha256', creds.apiSecret).update(signingData).digest('base64');
   const authToken = Buffer.from(creds.apiKey).toString('base64');
 
-  const headers: Record<string, string> = {
+  const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     Authorization: `SELCOM ${authToken}`,
@@ -139,9 +123,9 @@ export function buildSelcomHeaders(
   return headers;
 }
 
-export function getSelcomUrlIssue(): string | null {
+export function getSelcomUrlIssue() {
   if (!isSelcomRelayEnabled()) return null;
-  const custom = process.env.SELCOM_GATEWAY_URL!.trim();
+  const custom = process.env.SELCOM_GATEWAY_URL.trim();
   try {
     const parsed = new URL(custom);
     if (parsed.protocol !== 'https:') {
@@ -156,9 +140,9 @@ export function getSelcomUrlIssue(): string | null {
   }
 }
 
-export function extractGatewayErrorText(payload: unknown): string | undefined {
+export function extractGatewayErrorText(payload) {
   if (!payload || typeof payload !== 'object') return undefined;
-  const obj = payload as Record<string, unknown>;
+  const obj = payload;
   if (typeof obj.message === 'string' && obj.message.trim()) {
     return obj.message.trim();
   }
@@ -168,7 +152,7 @@ export function extractGatewayErrorText(payload: unknown): string | undefined {
       : obj.error.trim();
   }
   if (obj.error && typeof obj.error === 'object') {
-    const nested = obj.error as Record<string, unknown>;
+    const nested = obj.error;
     const code = typeof nested.code === 'string' || typeof nested.code === 'number' ? String(nested.code) : '';
     const msg = typeof nested.message === 'string' ? nested.message : '';
     if (code || msg) {
@@ -178,17 +162,7 @@ export function extractGatewayErrorText(payload: unknown): string | undefined {
   return undefined;
 }
 
-export async function fetchSelcomOrderStatus(
-  creds: { vendor: string; apiKey: string; apiSecret: string },
-  orderId: string,
-): Promise<{
-  ok: boolean;
-  paymentStatus: string | null;
-  message?: string;
-  resultcode?: string;
-  httpStatus?: number;
-  hasSelcomPayload?: boolean;
-}> {
+export async function fetchSelcomOrderStatus(creds, orderId) {
   const queryPayload = { order_id: orderId };
   const statusRes = await fetch(
     buildSelcomEndpoint('/checkout/order-status', `order_id=${encodeURIComponent(orderId)}`),
@@ -198,16 +172,9 @@ export async function fetchSelcomOrderStatus(
     },
   );
   const rawText = await statusRes.text().catch(() => '');
-  let statusJson: {
-    result?: string;
-    resultcode?: string;
-    message?: string;
-    error?: unknown;
-    detail?: string;
-    data?: Array<{ payment_status?: string }>;
-  } = {};
+  let statusJson = {};
   try {
-    statusJson = rawText ? (JSON.parse(rawText) as typeof statusJson) : {};
+    statusJson = rawText ? JSON.parse(rawText) : {};
   } catch {
     statusJson = {};
   }
@@ -233,17 +200,13 @@ export async function fetchSelcomOrderStatus(
   };
 }
 
-export async function parseSelcomResponse<T extends Record<string, unknown>>(res: Response): Promise<{
-  rawText: string;
-  json: T;
-  errorText?: string;
-}> {
+export async function parseSelcomResponse(res) {
   const rawText = await res.text().catch(() => '');
-  let json = {} as T;
+  let json = {};
   try {
-    json = rawText ? (JSON.parse(rawText) as T) : ({} as T);
+    json = rawText ? JSON.parse(rawText) : {};
   } catch {
-    json = {} as T;
+    json = {};
   }
   const textSnippet = rawText
     .replace(/<[^>]*>/g, ' ')
@@ -256,18 +219,18 @@ export async function parseSelcomResponse<T extends Record<string, unknown>>(res
   return { rawText, json, errorText };
 }
 
-export async function readJsonBody<T = Record<string, unknown>>(req: VercelRequest): Promise<T> {
+export async function readJsonBody(req) {
   if (typeof req.body === 'string') {
     const trimmed = req.body.trim();
-    return trimmed ? (JSON.parse(trimmed) as T) : ({} as T);
+    return trimmed ? JSON.parse(trimmed) : {};
   }
   if (req.body && typeof req.body === 'object') {
-    return req.body as T;
+    return req.body;
   }
-  const chunks: Buffer[] = [];
+  const chunks = [];
   for await (const chunk of req) {
     chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8');
-  return raw ? (JSON.parse(raw) as T) : ({} as T);
+  return raw ? JSON.parse(raw) : {};
 }

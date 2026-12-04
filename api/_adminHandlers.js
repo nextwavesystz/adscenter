@@ -8,16 +8,15 @@ import {
   signAdminToken,
   verifyAdminPasswordAsync,
   writeStoredAdminAuthAsync,
-} from './_adminAuth';
+} from './_adminAuth.js';
+import { isServerlessRuntime, isSharedKvConfigured } from './_kv.js';
 import {
   fetchSelcomOrderStatus,
   getSelcomCredentials,
   getSelcomUrlIssue,
   isSelcomRelayEnabled,
   readJsonBody,
-  type VercelRequest,
-  type VercelResponse,
-} from './_selcom';
+} from './_selcom.js';
 import {
   getTillWebhookSecretAsync,
   ingestMultipleTillSmsAsync,
@@ -26,23 +25,29 @@ import {
   markTillSmsRecordClaimedAsync,
   rotateTillWebhookSecretAsync,
   setTillSmsRecordStatusAsync,
-} from './_tillSms';
+} from './_tillSms.js';
 
-export async function handleAdminStatus(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminStatus(req, res) {
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
   }
 
-  const envCfg = getEnvAdminConfig();
-  const configured = await isAdminConfiguredAsync();
-  res.status(200).json({
-    configured,
-    envLocked: Boolean(envCfg),
-  });
+  try {
+    const envCfg = getEnvAdminConfig();
+    const configured = await isAdminConfiguredAsync();
+    res.status(200).json({
+      configured,
+      envLocked: Boolean(envCfg),
+      serverlessEphemeral: isServerlessRuntime() && !isSharedKvConfigured() && !envCfg,
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Hitilafu ya seva';
+    res.status(500).json({ error: `Imeshindwa kukagua hali ya Admin (${detail}).` });
+  }
 }
 
-export async function handleAdminSetup(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminSetup(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -53,13 +58,13 @@ export async function handleAdminSetup(req: VercelRequest, res: VercelResponse) 
     return;
   }
 
-  if (await isAdminConfiguredAsync()) {
-    res.status(409).json({ error: 'Akaunti ya Admin tayari imeshasajiliwa. Tumia fomu ya kuingia.' });
-    return;
-  }
-
   try {
-    const body = await readJsonBody<{ username?: unknown; password?: unknown }>(req);
+    if (await isAdminConfiguredAsync()) {
+      res.status(409).json({ error: 'Akaunti ya Admin tayari imeshasajiliwa. Tumia fomu ya kuingia.' });
+      return;
+    }
+
+    const body = await readJsonBody(req);
     const username = typeof body?.username === 'string' ? body.username.trim() : '';
     const password = typeof body?.password === 'string' ? body.password : '';
 
@@ -86,7 +91,7 @@ export async function handleAdminSetup(req: VercelRequest, res: VercelResponse) 
   }
 }
 
-export async function handleAdminLogin(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminLogin(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -97,16 +102,19 @@ export async function handleAdminLogin(req: VercelRequest, res: VercelResponse) 
     return;
   }
 
-  if (!(await isAdminConfiguredAsync())) {
-    res.status(409).json({
-      needsSetup: true,
-      error: 'Akaunti ya Admin haijawekwa neno la siri bado. Weka neno la siri mara ya kwanza.',
-    });
-    return;
-  }
-
   try {
-    const body = await readJsonBody<{ username?: unknown; password?: unknown }>(req);
+    if (!(await isAdminConfiguredAsync())) {
+      res.status(409).json({
+        needsSetup: true,
+        error:
+          isServerlessRuntime() && !isSharedKvConfigured()
+            ? 'ADMIN_USERNAME na ADMIN_PASSWORD hazijawekwa kwenye Vercel Environment Variables (au weka neno la siri hapa kwa matumizi ya muda).'
+            : 'Akaunti ya Admin haijawekwa neno la siri bado. Weka neno la siri mara ya kwanza.',
+      });
+      return;
+    }
+
+    const body = await readJsonBody(req);
     const username = typeof body?.username === 'string' ? body.username.trim() : '';
     const password = typeof body?.password === 'string' ? body.password : '';
     if (!username || !password) {
@@ -133,7 +141,7 @@ export async function handleAdminLogin(req: VercelRequest, res: VercelResponse) 
   }
 }
 
-export async function handleAdminLogout(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminLogout(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -146,7 +154,7 @@ export async function handleAdminLogout(req: VercelRequest, res: VercelResponse)
   res.status(200).json({ ok: true });
 }
 
-export async function handleAdminChangePassword(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminChangePassword(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -165,7 +173,7 @@ export async function handleAdminChangePassword(req: VercelRequest, res: VercelR
   }
 
   try {
-    const body = await readJsonBody<{ currentPassword?: unknown; newPassword?: unknown }>(req);
+    const body = await readJsonBody(req);
     const currentPassword =
       typeof body?.currentPassword === 'string' ? body.currentPassword : '';
     const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
@@ -188,7 +196,7 @@ export async function handleAdminChangePassword(req: VercelRequest, res: VercelR
   }
 }
 
-export async function handleAdminOverview(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminOverview(req, res) {
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -212,7 +220,7 @@ export async function handleAdminOverview(req: VercelRequest, res: VercelRespons
   });
 }
 
-export async function handleAdminSelcomCheck(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminSelcomCheck(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -227,7 +235,7 @@ export async function handleAdminSelcomCheck(req: VercelRequest, res: VercelResp
   let egressIp = 'Haijulikani';
   try {
     const ipRes = await fetch('https://api.ipify.org?format=json');
-    const ipJson = (await ipRes.json().catch(() => ({}))) as { ip?: string };
+    const ipJson = await ipRes.json().catch(() => ({}));
     if (ipJson.ip) egressIp = ipJson.ip;
   } catch {
     // Ignore IP lookup failure
@@ -239,7 +247,7 @@ export async function handleAdminSelcomCheck(req: VercelRequest, res: VercelResp
       configured: false,
       egressIp,
       ipWhitelisted: false,
-      message: 'Vitambulisho vya Selcom bado havijawekwa kwenye Environment Variables.',
+      message: 'Vitambulisho vya Selcom bado havijawekwa kwenye Vercel Environment Variables.',
     });
     return;
   }
@@ -287,7 +295,7 @@ export async function handleAdminSelcomCheck(req: VercelRequest, res: VercelResp
   }
 }
 
-export async function handleAdminTillSmsList(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminTillSmsList(req, res) {
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -312,7 +320,7 @@ export async function handleAdminTillSmsList(req: VercelRequest, res: VercelResp
   });
 }
 
-export async function handleAdminTillSmsRotateSecret(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminTillSmsRotateSecret(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -331,7 +339,7 @@ export async function handleAdminTillSmsRotateSecret(req: VercelRequest, res: Ve
   });
 }
 
-export async function handleAdminTillSmsTest(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminTillSmsTest(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -344,7 +352,7 @@ export async function handleAdminTillSmsTest(req: VercelRequest, res: VercelResp
   }
 
   try {
-    const body = await readJsonBody<{ message?: unknown; sender?: unknown }>(req);
+    const body = await readJsonBody(req);
     const rawMessage = typeof body?.message === 'string' ? body.message.trim() : '';
     const sender = typeof body?.sender === 'string' ? body.sender.trim() : 'Simu Jaribio';
     if (rawMessage.length < 5 || rawMessage.length > 1200) {
@@ -364,7 +372,7 @@ export async function handleAdminTillSmsTest(req: VercelRequest, res: VercelResp
   }
 }
 
-export async function handleAdminTillSmsIngest(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminTillSmsIngest(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -377,7 +385,7 @@ export async function handleAdminTillSmsIngest(req: VercelRequest, res: VercelRe
   }
 
   try {
-    const body = await readJsonBody<{ text?: unknown; sender?: unknown }>(req);
+    const body = await readJsonBody(req);
     const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
     const sender = typeof body?.sender === 'string' ? body.sender.trim() : 'Admin Simu';
     if (rawText.length < 5 || rawText.length > 24000) {
@@ -402,7 +410,7 @@ export async function handleAdminTillSmsIngest(req: VercelRequest, res: VercelRe
   }
 }
 
-export async function handleAdminTillSmsClaim(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminTillSmsClaim(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -415,7 +423,7 @@ export async function handleAdminTillSmsClaim(req: VercelRequest, res: VercelRes
   }
 
   try {
-    const body = await readJsonBody<{ id?: unknown; username?: unknown; orderId?: unknown }>(req);
+    const body = await readJsonBody(req);
     const id = typeof body?.id === 'string' ? body.id.trim() : '';
     const username =
       typeof body?.username === 'string' ? body.username.trim().toLowerCase() : '';
@@ -437,7 +445,7 @@ export async function handleAdminTillSmsClaim(req: VercelRequest, res: VercelRes
   }
 }
 
-export async function handleAdminTillSmsStatusUpdate(req: VercelRequest, res: VercelResponse) {
+export async function handleAdminTillSmsStatusUpdate(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -450,7 +458,7 @@ export async function handleAdminTillSmsStatusUpdate(req: VercelRequest, res: Ve
   }
 
   try {
-    const body = await readJsonBody<{ id?: unknown; status?: unknown }>(req);
+    const body = await readJsonBody(req);
     const id = typeof body?.id === 'string' ? body.id.trim() : '';
     const status = body?.status;
     if (!id || (status !== 'unmatched' && status !== 'ignored')) {

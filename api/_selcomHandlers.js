@@ -12,11 +12,9 @@ import {
   PACKAGE_PRICES,
   parseSelcomResponse,
   readJsonBody,
-  type VercelRequest,
-  type VercelResponse,
-} from './_selcom';
+} from './_selcom.js';
 
-export async function handleSelcomStatus(req: VercelRequest, res: VercelResponse) {
+export async function handleSelcomStatus(req, res) {
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -28,7 +26,7 @@ export async function handleSelcomStatus(req: VercelRequest, res: VercelResponse
   });
 }
 
-export async function handleSelcomRelayDownload(req: VercelRequest, res: VercelResponse) {
+export async function handleSelcomRelayDownload(req, res) {
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -46,7 +44,7 @@ export async function handleSelcomRelayDownload(req: VercelRequest, res: VercelR
   res.status(200).send(content);
 }
 
-export async function handleSelcomCheckout(req: VercelRequest, res: VercelResponse) {
+export async function handleSelcomCheckout(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -58,17 +56,12 @@ export async function handleSelcomCheckout(req: VercelRequest, res: VercelRespon
       res.status(503).json({
         configured: false,
         error:
-          'Mfumo wa malipo bado haujawashwa. Weka SELCOM_VENDOR, SELCOM_API_KEY, na SELCOM_API_SECRET kwenye mipangilio ya seva.',
+          'Mfumo wa malipo bado haujawashwa. Weka SELCOM_VENDOR, SELCOM_API_KEY, na SELCOM_API_SECRET kwenye Vercel Environment Variables kisha Redeploy.',
       });
       return;
     }
 
-    const body = await readJsonBody<{
-      fullName?: unknown;
-      phone?: unknown;
-      packageId?: unknown;
-    }>(req);
-
+    const body = await readJsonBody(req);
     const fullName = typeof body?.fullName === 'string' ? body.fullName.trim() : '';
     const rawPhone = typeof body?.phone === 'string' ? body.phone.trim() : '';
     const packageId = typeof body?.packageId === 'string' ? body.packageId.trim() : '';
@@ -101,7 +94,7 @@ export async function handleSelcomCheckout(req: VercelRequest, res: VercelRespon
     const transId = `TX-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     const buyerEmail = `user.${msisdn}@adscentertz.site`;
 
-    const createOrderPayload: Record<string, string | number> = {
+    const createOrderPayload = {
       vendor: creds.vendor,
       order_id: orderId,
       buyer_email: buyerEmail,
@@ -126,14 +119,7 @@ export async function handleSelcomCheckout(req: VercelRequest, res: VercelRespon
       headers: buildSelcomHeaders(creds, createOrderPayload),
       body: JSON.stringify(createOrderPayload),
     });
-    const parsedOrder = await parseSelcomResponse<{
-      result?: string;
-      resultcode?: string;
-      message?: string;
-      error?: unknown;
-      detail?: string;
-      data?: Array<{ payment_gateway_url?: string }>;
-    }>(createOrderRes);
+    const parsedOrder = await parseSelcomResponse(createOrderRes);
     const createOrderJson = parsedOrder.json;
 
     if (!createOrderRes.ok || createOrderJson.result === 'FAIL') {
@@ -152,7 +138,7 @@ export async function handleSelcomCheckout(req: VercelRequest, res: VercelRespon
       return;
     }
 
-    const walletPushPayload: Record<string, string | number> = {
+    const walletPushPayload = {
       transid: transId,
       order_id: orderId,
       msisdn,
@@ -163,13 +149,7 @@ export async function handleSelcomCheckout(req: VercelRequest, res: VercelRespon
       headers: buildSelcomHeaders(creds, walletPushPayload),
       body: JSON.stringify(walletPushPayload),
     });
-    const parsedPush = await parseSelcomResponse<{
-      result?: string;
-      resultcode?: string;
-      message?: string;
-      error?: unknown;
-      detail?: string;
-    }>(walletPushRes);
+    const parsedPush = await parseSelcomResponse(walletPushRes);
     const walletPushJson = parsedPush.json;
 
     const gatewayUrl = createOrderJson.data?.[0]?.payment_gateway_url
@@ -211,7 +191,7 @@ export async function handleSelcomCheckout(req: VercelRequest, res: VercelRespon
   }
 }
 
-export async function handleSelcomOrderStatus(req: VercelRequest, res: VercelResponse) {
+export async function handleSelcomOrderStatus(req, res) {
   if (req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -253,14 +233,14 @@ export async function handleSelcomOrderStatus(req: VercelRequest, res: VercelRes
   }
 }
 
-export async function handleSelcomWebhook(req: VercelRequest, res: VercelResponse) {
+export async function handleSelcomWebhook(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
   }
 
   try {
-    const body = await readJsonBody<{ order_id?: unknown }>(req);
+    const body = await readJsonBody(req);
     const orderId = typeof body?.order_id === 'string' ? body.order_id.trim() : '';
     const creds = getSelcomCredentials();
     if (orderId && /^[A-Za-z0-9_-]{6,64}$/.test(orderId) && creds) {

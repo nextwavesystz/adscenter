@@ -361,18 +361,6 @@ export default function App() {
     };
   }, []);
 
-  const openAdminPage = () => {
-    setTourActive(false);
-    setRegisterOpen(false);
-    setIsAdminRoute(true);
-    if (typeof window !== 'undefined') {
-      if (window.location.pathname !== '/admin') {
-        window.history.pushState(null, '', '/admin');
-      }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
   const exitAdminPage = () => {
     setIsAdminRoute(false);
     if (typeof window !== 'undefined') {
@@ -409,7 +397,6 @@ export default function App() {
               setTourActive(true);
             }}
             onOpenRegister={handleOpenRegister}
-            onOpenAdmin={openAdminPage}
           />
         ) : (
           <motion.div
@@ -1266,13 +1253,6 @@ export default function App() {
                     className={`font-semibold hover:underline ${theme.accentTextClass}`}
                   >
                     {profile ? `@${profile.username}` : 'Fungua / Ingia'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openAdminPage}
-                    className="text-slate-400 transition hover:text-[#0A1931]"
-                  >
-                    Admin
                   </button>
                 </div>
               </div>

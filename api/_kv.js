@@ -1,12 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-export function isServerlessRuntime(): boolean {
+export function isServerlessRuntime() {
   return Boolean(
     process.env.VERCEL ||
       process.env.VERCEL_ENV ||
@@ -15,14 +11,14 @@ export function isServerlessRuntime(): boolean {
   );
 }
 
-export function getWritableDataDir(): string {
+export function getWritableDataDir() {
   if (isServerlessRuntime()) {
     return path.join(os.tmpdir(), 'adscenter-data');
   }
-  return path.resolve(__dirname, '..', '.data');
+  return path.resolve(process.cwd(), '.data');
 }
 
-function getKvConfig(): { url: string; token: string } | null {
+function getKvConfig() {
   const url =
     process.env.KV_REST_API_URL?.trim() ||
     process.env.UPSTASH_REDIS_REST_URL?.trim() ||
@@ -35,11 +31,11 @@ function getKvConfig(): { url: string; token: string } | null {
   return { url: url.replace(/\/+$/, ''), token };
 }
 
-export function isSharedKvConfigured(): boolean {
+export function isSharedKvConfigured() {
   return Boolean(getKvConfig());
 }
 
-export async function kvGetJson<T>(key: string): Promise<T | null> {
+export async function kvGetJson(key) {
   const cfg = getKvConfig();
   if (!cfg) return null;
   try {
@@ -48,18 +44,18 @@ export async function kvGetJson<T>(key: string): Promise<T | null> {
       headers: { Authorization: `Bearer ${cfg.token}` },
     });
     if (!res.ok) return null;
-    const json = (await res.json().catch(() => null)) as { result?: unknown } | null;
+    const json = await res.json().catch(() => null);
     if (!json || json.result === null || json.result === undefined) return null;
     if (typeof json.result === 'string') {
-      return JSON.parse(json.result) as T;
+      return JSON.parse(json.result);
     }
-    return json.result as T;
+    return json.result;
   } catch {
     return null;
   }
 }
 
-export async function kvSetJson<T>(key: string, value: T): Promise<boolean> {
+export async function kvSetJson(key, value) {
   const cfg = getKvConfig();
   if (!cfg) return false;
   try {
@@ -78,17 +74,17 @@ export async function kvSetJson<T>(key: string, value: T): Promise<boolean> {
   }
 }
 
-export function safeReadJsonFile<T>(filePath: string): T | null {
+export function safeReadJsonFile(filePath) {
   try {
     if (!fs.existsSync(filePath)) return null;
     const raw = fs.readFileSync(filePath, 'utf8');
-    return JSON.parse(raw) as T;
+    return JSON.parse(raw);
   } catch {
     return null;
   }
 }
 
-export function safeWriteJsonFile(filePath: string, value: unknown): boolean {
+export function safeWriteJsonFile(filePath, value) {
   try {
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) {

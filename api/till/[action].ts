@@ -1,5 +1,17 @@
-import type { VercelRequest, VercelResponse } from '../_selcom';
-import { handleTillSmsWebhook, handleTillVerifyClaim } from '../_tillHandlers';
+import type { IncomingMessage, ServerResponse } from 'http';
+import { handleTillSmsWebhook, handleTillVerifyClaim } from '../_tillHandlers.js';
+
+type VercelRequest = IncomingMessage & {
+  method?: string;
+  query?: Record<string, string | string[] | undefined>;
+  body?: unknown;
+};
+
+type VercelResponse = ServerResponse & {
+  status: (code: number) => VercelResponse;
+  json: (payload: unknown) => void;
+  send: (body: Buffer | string) => void;
+};
 
 function getTillAction(req: VercelRequest): string {
   const q = req.query?.action;
@@ -15,13 +27,20 @@ function getTillAction(req: VercelRequest): string {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  const action = getTillAction(req);
-  switch (action) {
-    case 'sms-webhook':
-      return handleTillSmsWebhook(req, res);
-    case 'verify-claim':
-      return handleTillVerifyClaim(req, res);
-    default:
-      res.status(404).json({ error: 'Till endpoint haijapatikana.' });
+  try {
+    const action = getTillAction(req);
+    switch (action) {
+      case 'sms-webhook':
+        return await handleTillSmsWebhook(req, res);
+      case 'verify-claim':
+        return await handleTillVerifyClaim(req, res);
+      default:
+        res.status(404).json({ error: 'Till endpoint haijapatikana.' });
+    }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : '';
+    res.status(500).json({
+      error: detail ? `Hitilafu ya seva ya Till (${detail}).` : 'Hitilafu ya seva ya Till.',
+    });
   }
 }

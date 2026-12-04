@@ -17,7 +17,7 @@ import {
   normalizeTzMsisdn,
   PACKAGE_PRICES,
   parseSelcomResponse,
-} from './api/_selcom';
+} from './api/_selcom.js';
 import {
   getTillWebhookSecret,
   ingestMultipleTillSms,
@@ -27,7 +27,7 @@ import {
   matchAndClaimTillPayment,
   rotateTillWebhookSecret,
   setTillSmsRecordStatus,
-} from './api/_tillSms';
+} from './api/_tillSms.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -120,9 +120,10 @@ function isAdminConfigured(): boolean {
 }
 
 function verifyAdminPassword(username: string, password: string): { ok: boolean; canonicalUsername?: string } {
+  const normalizedInput = username.trim().toLowerCase();
   const envCfg = getEnvAdminConfig();
   if (envCfg) {
-    const userMatch = safeEqualText(username, envCfg.username);
+    const userMatch = safeEqualText(normalizedInput, envCfg.username.trim().toLowerCase());
     const passMatch = safeEqualText(password, envCfg.password);
     return userMatch && passMatch ? { ok: true, canonicalUsername: envCfg.username } : { ok: false };
   }
@@ -130,7 +131,7 @@ function verifyAdminPassword(username: string, password: string): { ok: boolean;
   const stored = readStoredAdminAuth();
   if (!stored) return { ok: false };
 
-  const userMatch = safeEqualText(username, stored.username);
+  const userMatch = safeEqualText(normalizedInput, stored.username.trim().toLowerCase());
   const derived = crypto.scryptSync(password, stored.salt, 64);
   const storedBuf = Buffer.from(stored.hash, 'hex');
   const passMatch = derived.length === storedBuf.length && crypto.timingSafeEqual(derived, storedBuf);
@@ -197,7 +198,7 @@ function checkAdminRateLimit(req: Request): boolean {
     adminLoginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
     return true;
   }
-  if (entry.count >= 8) {
+  if (entry.count >= 10) {
     return false;
   }
   entry.count += 1;
@@ -361,7 +362,7 @@ async function startServer() {
       const packageId = typeof req.body?.packageId === 'string' ? req.body.packageId.trim() : '';
 
       const msisdn = normalizeTzMsisdn(rawPhone);
-      const amount = PACKAGE_PRICES[packageId];
+      const amount = (PACKAGE_PRICES as Record<string, number>)[packageId];
 
       if (fullName.length < 2 || fullName.length > 80) {
         res.status(400).json({ error: 'Tafadhali jaza jina lako kamili.' });
@@ -411,15 +412,15 @@ async function startServer() {
         headers: buildSelcomHeaders(creds, createOrderPayload),
         body: JSON.stringify(createOrderPayload),
       });
-      const parsedOrder = await parseSelcomResponse<{
+      const parsedOrder = await parseSelcomResponse(createOrderRes);
+      const createOrderJson = parsedOrder.json as {
         result?: string;
         resultcode?: string;
         message?: string;
         error?: unknown;
         detail?: string;
         data?: Array<{ payment_gateway_url?: string }>;
-      }>(createOrderRes);
-      const createOrderJson = parsedOrder.json;
+      };
 
       if (!createOrderRes.ok || createOrderJson.result === 'FAIL') {
         const rawMsg = parsedOrder.errorText || '';
@@ -448,14 +449,14 @@ async function startServer() {
         headers: buildSelcomHeaders(creds, walletPushPayload),
         body: JSON.stringify(walletPushPayload),
       });
-      const parsedPush = await parseSelcomResponse<{
+      const parsedPush = await parseSelcomResponse(walletPushRes);
+      const walletPushJson = parsedPush.json as {
         result?: string;
         resultcode?: string;
         message?: string;
         error?: unknown;
         detail?: string;
-      }>(walletPushRes);
-      const walletPushJson = parsedPush.json;
+      };
 
       selcomOrders.set(orderId, {
         status: 'PENDING',

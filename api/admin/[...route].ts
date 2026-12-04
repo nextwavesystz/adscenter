@@ -1,4 +1,4 @@
-import type { VercelRequest, VercelResponse } from '../_selcom';
+import type { IncomingMessage, ServerResponse } from 'http';
 import {
   handleAdminChangePassword,
   handleAdminLogin,
@@ -13,7 +13,19 @@ import {
   handleAdminTillSmsRotateSecret,
   handleAdminTillSmsStatusUpdate,
   handleAdminTillSmsTest,
-} from '../_adminHandlers';
+} from '../_adminHandlers.js';
+
+type VercelRequest = IncomingMessage & {
+  method?: string;
+  query?: Record<string, string | string[] | undefined>;
+  body?: unknown;
+};
+
+type VercelResponse = ServerResponse & {
+  status: (code: number) => VercelResponse;
+  json: (payload: unknown) => void;
+  send: (body: Buffer | string) => void;
+};
 
 function getAdminRoute(req: VercelRequest): string {
   const q = req.query?.route;
@@ -29,35 +41,42 @@ function getAdminRoute(req: VercelRequest): string {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  const route = getAdminRoute(req);
-  switch (route) {
-    case 'status':
-      return handleAdminStatus(req, res);
-    case 'setup':
-      return handleAdminSetup(req, res);
-    case 'login':
-      return handleAdminLogin(req, res);
-    case 'logout':
-      return handleAdminLogout(req, res);
-    case 'change-password':
-      return handleAdminChangePassword(req, res);
-    case 'overview':
-      return handleAdminOverview(req, res);
-    case 'selcom-check':
-      return handleAdminSelcomCheck(req, res);
-    case 'till-sms':
-      return handleAdminTillSmsList(req, res);
-    case 'till-sms/rotate-secret':
-      return handleAdminTillSmsRotateSecret(req, res);
-    case 'till-sms/test':
-      return handleAdminTillSmsTest(req, res);
-    case 'till-sms/ingest':
-      return handleAdminTillSmsIngest(req, res);
-    case 'till-sms/claim':
-      return handleAdminTillSmsClaim(req, res);
-    case 'till-sms/status':
-      return handleAdminTillSmsStatusUpdate(req, res);
-    default:
-      res.status(404).json({ error: 'Admin endpoint haijapatikana.' });
+  try {
+    const route = getAdminRoute(req);
+    switch (route) {
+      case 'status':
+        return await handleAdminStatus(req, res);
+      case 'setup':
+        return await handleAdminSetup(req, res);
+      case 'login':
+        return await handleAdminLogin(req, res);
+      case 'logout':
+        return await handleAdminLogout(req, res);
+      case 'change-password':
+        return await handleAdminChangePassword(req, res);
+      case 'overview':
+        return await handleAdminOverview(req, res);
+      case 'selcom-check':
+        return await handleAdminSelcomCheck(req, res);
+      case 'till-sms':
+        return await handleAdminTillSmsList(req, res);
+      case 'till-sms/rotate-secret':
+        return await handleAdminTillSmsRotateSecret(req, res);
+      case 'till-sms/test':
+        return await handleAdminTillSmsTest(req, res);
+      case 'till-sms/ingest':
+        return await handleAdminTillSmsIngest(req, res);
+      case 'till-sms/claim':
+        return await handleAdminTillSmsClaim(req, res);
+      case 'till-sms/status':
+        return await handleAdminTillSmsStatusUpdate(req, res);
+      default:
+        res.status(404).json({ error: 'Admin endpoint haijapatikana.' });
+    }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : '';
+    res.status(500).json({
+      error: detail ? `Hitilafu ya seva ya Admin (${detail}).` : 'Hitilafu ya seva ya Admin.',
+    });
   }
 }

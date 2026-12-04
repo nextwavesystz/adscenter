@@ -8,7 +8,6 @@ interface WelcomeScreenProps {
   onEnter: () => void;
   onReplayGuide?: () => void;
   onOpenRegister: (origin?: ModalOriginPoint | null) => void;
-  onOpenAdmin?: () => void;
 }
 
 export function WelcomeScreen({
@@ -16,7 +15,6 @@ export function WelcomeScreen({
   onEnter,
   onReplayGuide,
   onOpenRegister,
-  onOpenAdmin,
 }: WelcomeScreenProps) {
   const handleStart = () => {
     unlockAudio();
@@ -199,15 +197,6 @@ export function WelcomeScreen({
       {/* Quiet Bottom Signature */}
       <footer className="relative z-10 mx-auto flex w-full max-w-[1200px] flex-wrap items-center justify-center gap-3 px-5 pb-6 text-center text-xs text-blue-200/55 sm:px-8">
         <span>AdsCenter · Jukwaa Salama · Watch. Earn. Repeat.</span>
-        {onOpenAdmin && (
-          <button
-            type="button"
-            onClick={onOpenAdmin}
-            className="text-blue-200/40 underline-offset-2 transition hover:text-sky-300 hover:underline"
-          >
-            Admin
-          </button>
-        )}
       </footer>
     </motion.section>
   );

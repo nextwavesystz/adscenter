@@ -177,6 +177,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
 
   const [statusLoading, setStatusLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [serverlessEphemeral, setServerlessEphemeral] = useState(false);
 
   // Auth form state
   const [usernameInput, setUsernameInput] = useState('Admin350');
@@ -237,17 +238,26 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     }, 5000);
   }, []);
 
-  // Load initial Admin status from Express backend
+  // Load initial Admin status from backend
   const loadAdminStatus = useCallback(async () => {
     setStatusLoading(true);
+    setAuthError(null);
     try {
       const res = await fetch('/api/admin/status');
       const data = (await res.json().catch(() => ({}))) as {
         configured?: boolean;
         envLocked?: boolean;
+        serverlessEphemeral?: boolean;
+        error?: string;
       };
+      if (!res.ok) {
+        setAuthError(data.error || `Seva ya Admin haijajibu vizuri (HTTP ${res.status}).`);
+        setNeedsSetup(false);
+        return;
+      }
       setNeedsSetup(!data.configured);
       setEnvLocked(Boolean(data.envLocked));
+      setServerlessEphemeral(Boolean(data.serverlessEphemeral));
     } catch {
       setAuthError('Imeshindwa kuwasiliana na seva ya Admin.');
     } finally {
@@ -1154,10 +1164,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
             ) : (
               <form onSubmit={(e) => void handleAdminAuthSubmit(e)} className="mt-6 space-y-4">
                 {needsSetup && (
-                  <div className="rounded-2xl border border-sky-400/25 bg-sky-400/10 p-3.5 text-xs leading-relaxed text-sky-100">
-                    Hatua ya mara ya kwanza: weka neno la siri la akaunti yako ya{' '}
-                    <strong className="font-mono text-white">Admin350</strong> ili uanze kutumia
-                    dashibodi ya usimamizi.
+                  <div className="space-y-2.5">
+                    <div className="rounded-2xl border border-sky-400/25 bg-sky-400/10 p-3.5 text-xs leading-relaxed text-sky-100">
+                      Hatua ya mara ya kwanza: weka neno la siri la akaunti yako ya{' '}
+                      <strong className="font-mono text-white">Admin350</strong> ili uanze kutumia
+                      dashibodi ya usimamizi.
+                    </div>
+                    {serverlessEphemeral && (
+                      <div className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs leading-relaxed text-amber-100">
+                        Kwenye Vercel, ongeza{' '}
+                        <strong className="font-mono text-white">ADMIN_USERNAME</strong>,{' '}
+                        <strong className="font-mono text-white">ADMIN_PASSWORD</strong>, na{' '}
+                        <strong className="font-mono text-white">ADMIN_SESSION_SECRET</strong> kwenye
+                        Vercel Environment Variables kisha u-Redeploy ili kuingia kudumu muda wote.
+                      </div>
+                    )}
                   </div>
                 )}
 

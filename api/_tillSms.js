@@ -6,8 +6,8 @@ import {
   isSharedKvConfigured,
   kvGetJson,
   kvSetJson,
-} from './_kv';
-import { normalizeTzMsisdn, PACKAGE_PRICES } from './_selcom';
+} from './_kv.js';
+import { normalizeTzMsisdn, PACKAGE_PRICES } from './_selcom.js';
 
 const STORE_DIR = getWritableDataDir();
 const STORE_FILE = path.join(STORE_DIR, 'till-sms-store.json');
@@ -15,56 +15,17 @@ const TILL_KV_KEY = 'adscenter:till_sms_store_v1';
 const MAX_RECORDS = 300;
 const SELCOM_TILL_NUMBER = '61251618';
 
-export type TillSmsNetwork = 'Vodacom' | 'Yas' | 'Airtel' | 'Halotel' | 'Selcom';
-export type TillSmsStatus = 'unmatched' | 'claimed' | 'ignored';
-
-export interface MaskedPhonePattern {
-  prefixLocal: string;
-  suffix: string;
-  raw: string;
-}
-
-export interface ParsedTillSms {
-  amount: number | null;
-  receiptCode: string | null;
-  transId: string | null;
-  payerName: string | null;
-  payerPhone: string | null;
-  maskedPhone: MaskedPhonePattern | null;
-  network: TillSmsNetwork;
-  packageId: 'starter' | 'pro' | 'vip' | null;
-  isIncomingPayment: boolean;
-}
-
-export interface TillSmsRecord {
-  id: string;
-  receivedAt: string;
-  sender: string;
-  rawMessage: string;
-  isSimulation?: boolean;
-  parsed: ParsedTillSms;
-  status: TillSmsStatus;
-  claimedByUsername?: string;
-  claimedOrderId?: string;
-  claimedAt?: string;
-}
-
-interface TillSmsStoreFile {
-  webhookSecret: string;
-  records: TillSmsRecord[];
-}
-
-function readStoreFile(): TillSmsStoreFile {
+function readStoreFile() {
   const envSecret = process.env.SMS_WEBHOOK_SECRET?.trim() || '';
   try {
     if (fs.existsSync(STORE_FILE)) {
       const raw = fs.readFileSync(STORE_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<TillSmsStoreFile>;
+      const parsed = JSON.parse(raw);
       const storedSecret =
         typeof parsed.webhookSecret === 'string' && parsed.webhookSecret.length >= 16
           ? parsed.webhookSecret
           : crypto.randomBytes(24).toString('hex');
-      const records = Array.isArray(parsed.records) ? (parsed.records as TillSmsRecord[]) : [];
+      const records = Array.isArray(parsed.records) ? parsed.records : [];
       return {
         webhookSecret: envSecret || storedSecret,
         records: records.slice(0, MAX_RECORDS),
@@ -74,7 +35,7 @@ function readStoreFile(): TillSmsStoreFile {
     // Recreate clean store below
   }
 
-  const initial: TillSmsStoreFile = {
+  const initial = {
     webhookSecret: envSecret || crypto.randomBytes(24).toString('hex'),
     records: [],
   };
@@ -82,12 +43,12 @@ function readStoreFile(): TillSmsStoreFile {
   return initial;
 }
 
-function writeStoreFile(data: TillSmsStoreFile): void {
+function writeStoreFile(data) {
   try {
     if (!fs.existsSync(STORE_DIR)) {
       fs.mkdirSync(STORE_DIR, { recursive: true });
     }
-    const trimmed: TillSmsStoreFile = {
+    const trimmed = {
       webhookSecret: data.webhookSecret,
       records: data.records.slice(0, MAX_RECORDS),
     };
@@ -97,16 +58,16 @@ function writeStoreFile(data: TillSmsStoreFile): void {
   }
 }
 
-async function readStoreAsync(): Promise<TillSmsStoreFile> {
+async function readStoreAsync() {
   const envSecret = process.env.SMS_WEBHOOK_SECRET?.trim() || '';
   if (isSharedKvConfigured()) {
-    const kv = await kvGetJson<Partial<TillSmsStoreFile>>(TILL_KV_KEY);
+    const kv = await kvGetJson(TILL_KV_KEY);
     if (kv) {
       const storedSecret =
         typeof kv.webhookSecret === 'string' && kv.webhookSecret.length >= 16
           ? kv.webhookSecret
           : crypto.randomBytes(24).toString('hex');
-      const records = Array.isArray(kv.records) ? (kv.records as TillSmsRecord[]) : [];
+      const records = Array.isArray(kv.records) ? kv.records : [];
       return {
         webhookSecret: envSecret || storedSecret,
         records: records.slice(0, MAX_RECORDS),
@@ -116,8 +77,8 @@ async function readStoreAsync(): Promise<TillSmsStoreFile> {
   return readStoreFile();
 }
 
-async function writeStoreAsync(data: TillSmsStoreFile): Promise<void> {
-  const trimmed: TillSmsStoreFile = {
+async function writeStoreAsync(data) {
+  const trimmed = {
     webhookSecret: data.webhookSecret,
     records: data.records.slice(0, MAX_RECORDS),
   };
@@ -127,7 +88,7 @@ async function writeStoreAsync(data: TillSmsStoreFile): Promise<void> {
   }
 }
 
-export function getTillWebhookSecret(): { secret: string; envLocked: boolean } {
+export function getTillWebhookSecret() {
   const envSecret = process.env.SMS_WEBHOOK_SECRET?.trim() || '';
   if (envSecret) {
     return { secret: envSecret, envLocked: true };
@@ -136,7 +97,7 @@ export function getTillWebhookSecret(): { secret: string; envLocked: boolean } {
   return { secret: store.webhookSecret, envLocked: false };
 }
 
-export function rotateTillWebhookSecret(): { secret: string; envLocked: boolean } {
+export function rotateTillWebhookSecret() {
   const envSecret = process.env.SMS_WEBHOOK_SECRET?.trim() || '';
   if (envSecret) {
     return { secret: envSecret, envLocked: true };
@@ -147,16 +108,16 @@ export function rotateTillWebhookSecret(): { secret: string; envLocked: boolean 
   return { secret: nextSecret, envLocked: false };
 }
 
-export function listTillSmsRecords(): TillSmsRecord[] {
+export function listTillSmsRecords() {
   return readStoreFile().records;
 }
 
-function normalizeRefToken(value: string): string {
-  return value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+function normalizeRefToken(value) {
+  return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
-function normalizeNameWords(value: string): string[] {
-  return value
+function normalizeNameWords(value) {
+  return String(value || '')
     .toUpperCase()
     .replace(/[^A-Z\s]/g, ' ')
     .split(/\s+/)
@@ -164,7 +125,7 @@ function normalizeNameWords(value: string): string[] {
     .filter((w) => w.length >= 2);
 }
 
-function toLocalTzPhoneDigits(rawPhone: string): string | null {
+function toLocalTzPhoneDigits(rawPhone) {
   const msisdn = normalizeTzMsisdn(rawPhone);
   if (!msisdn) return null;
   return `0${msisdn.slice(3)}`;
@@ -197,16 +158,15 @@ const CODE_STOPWORDS = new Set([
   'TRANSID',
 ]);
 
-export function parseTillPaymentSms(rawMessage: string, sender = ''): ParsedTillSms {
-  const normalizedMsg = rawMessage.replace(/\s+/g, ' ').trim();
+export function parseTillPaymentSms(rawMessage, sender = '') {
+  const normalizedMsg = String(rawMessage || '').replace(/\s+/g, ' ').trim();
   const combinedSource = `${sender} ${normalizedMsg}`;
 
-  // Split before balance phrase so "Salio jipya ni TSh..." never overrides paid amount
   const headPart =
     normalizedMsg.split(/\b(?:salio(?:\s+jipya)?|new\s+balance|current\s+balance)\b/i)[0] ||
     normalizedMsg;
 
-  let amount: number | null = null;
+  let amount = null;
   const amountPatterns = [
     /(?:tzs|tsh|shs?)\.?\s*([0-9][0-9,]{2,10})(?:\.\d{1,2})?/i,
     /([0-9][0-9,]{2,10})(?:\.\d{1,2})?\s*(?:\/=|tzs|tsh)\b/i,
@@ -226,15 +186,14 @@ export function parseTillPaymentSms(rawMessage: string, sender = ''): ParsedTill
     if (amount !== null) break;
   }
 
-  let packageId: ParsedTillSms['packageId'] = null;
+  let packageId = null;
   if (amount !== null) {
     if (amount >= PACKAGE_PRICES.vip) packageId = 'vip';
     else if (amount >= PACKAGE_PRICES.pro) packageId = 'pro';
     else if (amount >= PACKAGE_PRICES.starter) packageId = 'starter';
   }
 
-  // Extract masked Selcom phone e.g. (0698***9985) or 255754***321
-  let maskedPhone: MaskedPhonePattern | null = null;
+  let maskedPhone = null;
   const maskedMatch = normalizedMsg.match(/\b((?:0|255)[67]\d{2})\*{2,5}(\d{3,4})\b/);
   if (maskedMatch?.[1] && maskedMatch?.[2]) {
     const rawPrefix = maskedMatch[1];
@@ -246,8 +205,7 @@ export function parseTillPaymentSms(rawMessage: string, sender = ''): ParsedTill
     };
   }
 
-  // Extract full unmasked customer phone number (ignoring Till 61251618)
-  let payerPhone: string | null = null;
+  let payerPhone = null;
   const phoneCandidates = normalizedMsg.match(/(?:\+?255|0)[67][\d\s-]{7,10}\d/g) || [];
   for (const cand of phoneCandidates) {
     const digitsOnly = cand.replace(/\D/g, '');
@@ -259,9 +217,8 @@ export function parseTillPaymentSms(rawMessage: string, sender = ''): ParsedTill
     }
   }
 
-  // Extract Payer Name e.g. "Payer NOAH MBARUKU (0698***9985)" or "kutoka 0754123456 - AMINA JUMA"
-  let payerName: string | null = null;
-  const payerLineMatch = rawMessage.match(
+  let payerName = null;
+  const payerLineMatch = String(rawMessage || '').match(
     /\bPayer\s*[:#-]?\s*([A-Za-z][A-Za-z\s.'-]{2,60}?)(?:\s*\(|\r?\n|$)/i,
   );
   if (payerLineMatch?.[1]) {
@@ -278,8 +235,7 @@ export function parseTillPaymentSms(rawMessage: string, sender = ''): ParsedTill
     }
   }
 
-  // Extract TransID e.g. "TransID 504-MP261202.1941.E47805"
-  let transId: string | null = null;
+  let transId = null;
   const transIdMatch = normalizedMsg.match(
     /\bTrans\s*ID\s*[:.#-]?\s*([A-Z0-9][A-Z0-9._-]{5,42})/i,
   );
@@ -287,8 +243,7 @@ export function parseTillPaymentSms(rawMessage: string, sender = ''): ParsedTill
     transId = transIdMatch[1].toUpperCase();
   }
 
-  // Extract Ref / Receipt code e.g. "Ref 2001384642" or "Kumbukumbu: YAS8849201"
-  let receiptCode: string | null = null;
+  let receiptCode = null;
   const labeledReceipt = normalizedMsg.match(
     /\b(?:kumbukumbu|ref(?:erence)?(?:\s*(?:no|id))?|receipt(?:\s*no)?|muamala(?:\s*no)?|tid)\s*[:.#-]?\s*([A-Z0-9][A-Z0-9._-]{4,28})/i,
   );
@@ -316,7 +271,7 @@ export function parseTillPaymentSms(rawMessage: string, sender = ''): ParsedTill
     receiptCode = normalizeRefToken(transId).slice(0, 28);
   }
 
-  let network: TillSmsNetwork = 'Selcom';
+  let network = 'Selcom';
   if (/m-?pesa|vodacom/i.test(combinedSource)) network = 'Vodacom';
   else if (/tigo|mixx|yas/i.test(combinedSource)) network = 'Yas';
   else if (/airtel/i.test(combinedSource)) network = 'Airtel';
@@ -347,11 +302,7 @@ export function parseTillPaymentSms(rawMessage: string, sender = ''): ParsedTill
   };
 }
 
-export function ingestTillSms(params: {
-  rawMessage: string;
-  sender?: string;
-  isSimulation?: boolean;
-}): { record: TillSmsRecord; duplicate: boolean } {
+export function ingestTillSms(params) {
   const store = readStoreFile();
   const cleanMsg = params.rawMessage.trim().slice(0, 1200);
   const cleanSender = (params.sender || 'SMS').trim().slice(0, 64);
@@ -376,7 +327,7 @@ export function ingestTillSms(params: {
     return { record: existing, duplicate: true };
   }
 
-  const record: TillSmsRecord = {
+  const record = {
     id: `SMS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
     receivedAt: new Date().toISOString(),
     sender: cleanSender,
@@ -391,11 +342,10 @@ export function ingestTillSms(params: {
   return { record, duplicate: false };
 }
 
-export function splitBulkSmsMessages(rawText: string): string[] {
-  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+export function splitBulkSmsMessages(rawText) {
+  const normalized = String(rawText || '').replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
 
-  // Split when multiple "Selcom Pay" / "From :" receipts are pasted together
   const headerSplit = normalized
     .split(/(?=(?:^|\n)(?:From\s*:|Selcom\s+Pay\b))/i)
     .map((chunk) => chunk.trim())
@@ -405,7 +355,6 @@ export function splitBulkSmsMessages(rawText: string): string[] {
     return headerSplit.slice(0, 40);
   }
 
-  // Otherwise split on triple newlines or divider lines if multiple SMS blocks were pasted
   const blockSplit = normalized
     .split(/\n{3,}|^[-=]{3,}$/m)
     .map((chunk) => chunk.trim())
@@ -414,17 +363,9 @@ export function splitBulkSmsMessages(rawText: string): string[] {
   return (blockSplit.length > 1 ? blockSplit : [normalized]).slice(0, 40);
 }
 
-export function ingestMultipleTillSms(params: {
-  rawText: string;
-  sender?: string;
-  isSimulation?: boolean;
-}): {
-  ingested: TillSmsRecord[];
-  duplicateCount: number;
-  records: TillSmsRecord[];
-} {
+export function ingestMultipleTillSms(params) {
   const chunks = splitBulkSmsMessages(params.rawText);
-  const ingested: TillSmsRecord[] = [];
+  const ingested = [];
   let duplicateCount = 0;
 
   for (const chunk of chunks) {
@@ -454,38 +395,23 @@ export function ingestMultipleTillSms(params: {
   };
 }
 
-function phoneMatchesMasked(localPhone: string | null, masked: MaskedPhonePattern | null): boolean {
+function phoneMatchesMasked(localPhone, masked) {
   if (!localPhone || !masked) return false;
   return localPhone.startsWith(masked.prefixLocal) && localPhone.endsWith(masked.suffix);
 }
 
-function payerNameMatches(inputName: string | undefined, recordName: string | null): boolean {
+function payerNameMatches(inputName, recordName) {
   if (!inputName || !recordName) return false;
   const queryWords = normalizeNameWords(inputName);
   const recordWords = normalizeNameWords(recordName);
   if (queryWords.length < 2 || recordWords.length < 2) return false;
 
-  // All typed words (at least 2 distinct words) must appear in the Selcom Payer name
   return queryWords.every((qw) =>
     recordWords.some((rw) => rw === qw || (qw.length >= 4 && rw.startsWith(qw))),
   );
 }
 
-export function matchAndClaimTillPayment(params: {
-  reference: string;
-  payerPhone?: string;
-  fullName?: string;
-  packageId: 'starter' | 'pro' | 'vip';
-  username: string;
-}):
-  | {
-      verified: true;
-      orderId: string;
-      receiptCode: string;
-      amount: number;
-      network: TillSmsNetwork;
-    }
-  | { verified: false } {
+export function matchAndClaimTillPayment(params) {
   const expectedAmount = PACKAGE_PRICES[params.packageId];
   if (!expectedAmount) return { verified: false };
 
@@ -493,7 +419,6 @@ export function matchAndClaimTillPayment(params: {
   const rawInput = params.reference.trim();
   const cleanRef = normalizeRefToken(rawInput);
 
-  // If user pasted an entire confirmation SMS, also parse out any embedded TransID / Ref / Phone
   const pastedParsed = rawInput.length > 25 ? parseTillPaymentSms(rawInput) : null;
 
   const refMsisdn = normalizeTzMsisdn(rawInput);
@@ -573,7 +498,7 @@ export function matchAndClaimTillPayment(params: {
   };
 }
 
-export function setTillSmsRecordStatus(id: string, status: TillSmsStatus): boolean {
+export function setTillSmsRecordStatus(id, status) {
   const store = readStoreFile();
   const idx = store.records.findIndex((r) => r.id === id);
   if (idx === -1) return false;
@@ -585,15 +510,11 @@ export function setTillSmsRecordStatus(id: string, status: TillSmsStatus): boole
   return true;
 }
 
-export function markTillSmsRecordClaimed(params: {
-  id: string;
-  username: string;
-  orderId: string;
-}): TillSmsRecord | null {
+export function markTillSmsRecordClaimed(params) {
   const store = readStoreFile();
   const idx = store.records.findIndex((r) => r.id === params.id);
   if (idx === -1) return null;
-  const updated: TillSmsRecord = {
+  const updated = {
     ...store.records[idx],
     status: 'claimed',
     claimedByUsername: params.username,
@@ -605,7 +526,7 @@ export function markTillSmsRecordClaimed(params: {
   return updated;
 }
 
-export async function getTillWebhookSecretAsync(): Promise<{ secret: string; envLocked: boolean }> {
+export async function getTillWebhookSecretAsync() {
   const envSecret = process.env.SMS_WEBHOOK_SECRET?.trim() || '';
   if (envSecret) {
     return { secret: envSecret, envLocked: true };
@@ -617,7 +538,7 @@ export async function getTillWebhookSecretAsync(): Promise<{ secret: string; env
   return { secret: store.webhookSecret, envLocked: false };
 }
 
-export async function rotateTillWebhookSecretAsync(): Promise<{ secret: string; envLocked: boolean }> {
+export async function rotateTillWebhookSecretAsync() {
   const envSecret = process.env.SMS_WEBHOOK_SECRET?.trim() || '';
   if (envSecret) {
     return { secret: envSecret, envLocked: true };
@@ -628,15 +549,11 @@ export async function rotateTillWebhookSecretAsync(): Promise<{ secret: string; 
   return { secret: nextSecret, envLocked: false };
 }
 
-export async function listTillSmsRecordsAsync(): Promise<TillSmsRecord[]> {
+export async function listTillSmsRecordsAsync() {
   return (await readStoreAsync()).records;
 }
 
-export async function ingestTillSmsAsync(params: {
-  rawMessage: string;
-  sender?: string;
-  isSimulation?: boolean;
-}): Promise<{ record: TillSmsRecord; duplicate: boolean }> {
+export async function ingestTillSmsAsync(params) {
   const store = await readStoreAsync();
   const cleanMsg = params.rawMessage.trim().slice(0, 1200);
   const cleanSender = (params.sender || 'SMS').trim().slice(0, 64);
@@ -661,7 +578,7 @@ export async function ingestTillSmsAsync(params: {
     return { record: existing, duplicate: true };
   }
 
-  const record: TillSmsRecord = {
+  const record = {
     id: `SMS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
     receivedAt: new Date().toISOString(),
     sender: cleanSender,
@@ -676,17 +593,9 @@ export async function ingestTillSmsAsync(params: {
   return { record, duplicate: false };
 }
 
-export async function ingestMultipleTillSmsAsync(params: {
-  rawText: string;
-  sender?: string;
-  isSimulation?: boolean;
-}): Promise<{
-  ingested: TillSmsRecord[];
-  duplicateCount: number;
-  records: TillSmsRecord[];
-}> {
+export async function ingestMultipleTillSmsAsync(params) {
   const chunks = splitBulkSmsMessages(params.rawText);
-  const ingested: TillSmsRecord[] = [];
+  const ingested = [];
   let duplicateCount = 0;
 
   for (const chunk of chunks) {
@@ -716,22 +625,7 @@ export async function ingestMultipleTillSmsAsync(params: {
   };
 }
 
-export async function matchAndClaimTillPaymentAsync(params: {
-  reference: string;
-  payerPhone?: string;
-  fullName?: string;
-  packageId: 'starter' | 'pro' | 'vip';
-  username: string;
-}): Promise<
-  | {
-      verified: true;
-      orderId: string;
-      receiptCode: string;
-      amount: number;
-      network: TillSmsNetwork;
-    }
-  | { verified: false }
-> {
+export async function matchAndClaimTillPaymentAsync(params) {
   const expectedAmount = PACKAGE_PRICES[params.packageId];
   if (!expectedAmount) return { verified: false };
 
@@ -817,7 +711,7 @@ export async function matchAndClaimTillPaymentAsync(params: {
   };
 }
 
-export async function setTillSmsRecordStatusAsync(id: string, status: TillSmsStatus): Promise<boolean> {
+export async function setTillSmsRecordStatusAsync(id, status) {
   const store = await readStoreAsync();
   const idx = store.records.findIndex((r) => r.id === id);
   if (idx === -1) return false;
@@ -829,15 +723,11 @@ export async function setTillSmsRecordStatusAsync(id: string, status: TillSmsSta
   return true;
 }
 
-export async function markTillSmsRecordClaimedAsync(params: {
-  id: string;
-  username: string;
-  orderId: string;
-}): Promise<TillSmsRecord | null> {
+export async function markTillSmsRecordClaimedAsync(params) {
   const store = await readStoreAsync();
   const idx = store.records.findIndex((r) => r.id === params.id);
   if (idx === -1) return null;
-  const updated: TillSmsRecord = {
+  const updated = {
     ...store.records[idx],
     status: 'claimed',
     claimedByUsername: params.username,
@@ -848,4 +738,3 @@ export async function markTillSmsRecordClaimedAsync(params: {
   await writeStoreAsync(store);
   return updated;
 }
-

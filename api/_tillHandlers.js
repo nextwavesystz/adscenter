@@ -1,18 +1,13 @@
-import { getRequestIp, safeEqualText } from './_adminAuth';
-import {
-  normalizeTzMsisdn,
-  readJsonBody,
-  type VercelRequest,
-  type VercelResponse,
-} from './_selcom';
+import { getRequestIp, safeEqualText } from './_adminAuth.js';
+import { normalizeTzMsisdn, readJsonBody } from './_selcom.js';
 import {
   getTillWebhookSecretAsync,
   ingestTillSmsAsync,
   matchAndClaimTillPaymentAsync,
-} from './_tillSms';
+} from './_tillSms.js';
 
-function parseQuery(req: VercelRequest): Record<string, string> {
-  const result: Record<string, string> = {};
+function parseQuery(req) {
+  const result = {};
   if (req.query) {
     for (const [k, v] of Object.entries(req.query)) {
       if (typeof v === 'string') result[k] = v;
@@ -30,20 +25,20 @@ function parseQuery(req: VercelRequest): Record<string, string> {
   return result;
 }
 
-async function readFlexiblePayload(req: VercelRequest): Promise<Record<string, unknown>> {
+async function readFlexiblePayload(req) {
   if (req.body && typeof req.body === 'object') {
-    return req.body as Record<string, unknown>;
+    return req.body;
   }
   if (typeof req.body === 'string') {
     try {
-      const parsed = JSON.parse(req.body) as unknown;
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { message: req.body };
+      const parsed = JSON.parse(req.body);
+      return parsed && typeof parsed === 'object' ? parsed : { message: req.body };
     } catch {
       return { message: req.body };
     }
   }
 
-  const chunks: Buffer[] = [];
+  const chunks = [];
   for await (const chunk of req) {
     chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
   }
@@ -53,7 +48,7 @@ async function readFlexiblePayload(req: VercelRequest): Promise<Record<string, u
   const contentType = String(req.headers['content-type'] || '').toLowerCase();
   if (contentType.includes('application/x-www-form-urlencoded')) {
     const params = new URLSearchParams(raw);
-    const out: Record<string, unknown> = {};
+    const out = {};
     params.forEach((v, k) => {
       out[k] = v;
     });
@@ -61,14 +56,14 @@ async function readFlexiblePayload(req: VercelRequest): Promise<Record<string, u
   }
 
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { message: raw };
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : { message: raw };
   } catch {
     return { message: raw };
   }
 }
 
-export async function handleTillSmsWebhook(req: VercelRequest, res: VercelResponse) {
+export async function handleTillSmsWebhook(req, res) {
   try {
     const rawBodyObj = await readFlexiblePayload(req);
     const q = parseQuery(req);
@@ -144,9 +139,9 @@ export async function handleTillSmsWebhook(req: VercelRequest, res: VercelRespon
   }
 }
 
-const tillVerifyAttempts = new Map<string, { count: number; resetAt: number }>();
+const tillVerifyAttempts = new Map();
 
-function checkTillVerifyRateLimit(req: VercelRequest): boolean {
+function checkTillVerifyRateLimit(req) {
   const ip = getRequestIp(req);
   const now = Date.now();
   const entry = tillVerifyAttempts.get(ip);
@@ -161,7 +156,7 @@ function checkTillVerifyRateLimit(req: VercelRequest): boolean {
   return true;
 }
 
-export async function handleTillVerifyClaim(req: VercelRequest, res: VercelResponse) {
+export async function handleTillVerifyClaim(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -176,13 +171,7 @@ export async function handleTillVerifyClaim(req: VercelRequest, res: VercelRespo
   }
 
   try {
-    const body = await readJsonBody<{
-      reference?: unknown;
-      payerPhone?: unknown;
-      fullName?: unknown;
-      packageId?: unknown;
-      username?: unknown;
-    }>(req);
+    const body = await readJsonBody(req);
 
     const reference =
       typeof body?.reference === 'string' ? body.reference.trim().slice(0, 300) : '';
