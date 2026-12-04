@@ -259,7 +259,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       setEnvLocked(Boolean(data.envLocked));
       setServerlessEphemeral(Boolean(data.serverlessEphemeral));
     } catch {
-      setAuthError('Imeshindwa kuwasiliana na seva ya Admin.');
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      setAuthError(
+        host && !host.includes('vercel.app') && !host.includes('localhost') && !host.includes('run.app')
+          ? `Seva ya Admin haipatikani kwenye ${host} (hakikisha domain imeunganishwa na Vercel au tumia link yako ya .vercel.app/admin).`
+          : 'Imeshindwa kuwasiliana na seva ya Admin.',
+      );
     } finally {
       setStatusLoading(false);
     }
@@ -662,8 +667,14 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         setPasswordInput('');
         setConfirmPasswordInput('');
       }
-    } catch {
-      setAuthError('Hitilafu ya mtandao wakati wa kuingia.');
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      setAuthError(
+        host && !host.includes('vercel.app') && !host.includes('localhost') && !host.includes('run.app')
+          ? `Hitilafu ya mtandao kwenye ${host}${detail}. Fungua Admin kupitia link yako ya .vercel.app/admin au unganisha DNS ya domain na Vercel.`
+          : `Hitilafu ya mtandao wakati wa kuingia${detail}.`,
+      );
     } finally {
       setAuthSubmitting(false);
     }
