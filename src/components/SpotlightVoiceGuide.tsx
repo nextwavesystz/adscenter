@@ -1,6 +1,7 @@
 import { ArrowRight, Check, Loader2, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DASHBOARD_THEMES, type DashboardTierTheme } from '../constants/themes';
 import { OS_SPRING_CONTROL, OS_SPRING_SHEET, OS_TAP } from '../utils/motion';
 import { unlockAudio } from '../utils/sound';
 
@@ -194,6 +195,7 @@ interface SpotlightVoiceGuideProps {
   currentScreen: 'welcome' | 'dashboard';
   hasAccount?: boolean;
   isActivatedMember?: boolean;
+  theme?: DashboardTierTheme;
   onStepChange: (nextIndex: number) => void;
   onRequestDashboard: () => void;
   onClose: () => void;
@@ -284,6 +286,7 @@ export function SpotlightVoiceGuide({
   currentScreen,
   hasAccount = false,
   isActivatedMember = false,
+  theme = DASHBOARD_THEMES.pro,
   onStepChange,
   onRequestDashboard,
   onClose,
@@ -718,7 +721,7 @@ export function SpotlightVoiceGuide({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="pointer-events-auto fixed inset-0 bg-[#030916]/80 backdrop-blur-[2px]"
+              className={`pointer-events-auto fixed inset-0 backdrop-blur-[2px] ${theme.spotlightBackdropClass}`}
             />
           )}
 
@@ -734,7 +737,7 @@ export function SpotlightVoiceGuide({
                   height: rect.height,
                 }}
                 transition={OS_SPRING_SHEET}
-                className="pointer-events-none fixed rounded-[20px] border-2 border-sky-400 shadow-[0_0_0_9999px_rgba(3,9,22,0.82),0_0_28px_rgba(56,189,248,0.5)]"
+                className={`pointer-events-none fixed rounded-[20px] border-2 ${theme.spotlightRingClass}`}
               />
 
               {/* Allow clicking the highlighted CTA directly on Step 1 */}
@@ -749,26 +752,26 @@ export function SpotlightVoiceGuide({
                     width: rect.width,
                     height: rect.height,
                   }}
-                  className="pointer-events-auto fixed cursor-pointer rounded-[20px] bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                  className="pointer-events-auto fixed cursor-pointer rounded-[20px] bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                 />
               )}
             </>
           )}
 
-          {/* Modern Native-OS Mwongozo Card */}
+          {/* Modern Native-OS Mwongozo Card matching Active Package Theme */}
           <motion.div
             key={step.id}
             initial={{ opacity: 0, y: placeCardAtTop ? -14 : 16, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: placeCardAtTop ? -10 : 14, scale: 0.98 }}
             transition={OS_SPRING_SHEET}
-            className={`pointer-events-auto fixed inset-x-0 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-[26px] border border-sky-400/25 bg-[#07142C]/96 p-5 text-white shadow-2xl shadow-blue-950/70 backdrop-blur-2xl ${
+            className={`pointer-events-auto fixed inset-x-0 mx-auto w-[calc(100%-1.5rem)] max-w-md rounded-[26px] border p-5 text-white shadow-2xl backdrop-blur-2xl transition-colors duration-300 ${theme.spotlightCardClass} ${
               placeCardAtTop ? 'top-4 sm:top-6' : 'bottom-4 sm:bottom-6'
             }`}
           >
             {/* Header Row: Collision-free responsive layout */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg border border-sky-400/30 bg-[#0D2B4E] px-2.5 py-1 text-[11px] font-extrabold tracking-wider text-sky-300 uppercase">
+              <span className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-extrabold tracking-wider uppercase ${theme.spotlightBadgeClass}`}>
                 MWONGOZO {safeStepIndex + 1}/{activeSteps.length}
               </span>
 
@@ -779,14 +782,14 @@ export function SpotlightVoiceGuide({
                     transition={OS_SPRING_CONTROL}
                     type="button"
                     onClick={handleManualPlay}
-                    className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/35 bg-sky-400/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition-colors hover:bg-sky-400/25"
+                    className={`inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${theme.spotlightControlBtnClass}`}
                   >
-                    <Volume2 className="size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                    <Volume2 className={`size-3.5 shrink-0 ${theme.kickerTextClass}`} aria-hidden="true" />
                     <span>{audioStatus === 'needs-tap' ? 'Washa Sauti' : 'Rudia Sauti'}</span>
                   </motion.button>
                 ) : audioStatus === 'loading' ? (
-                  <span className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/5 px-2.5 py-1 text-[11px] font-medium text-blue-200/80">
-                    <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-300" aria-hidden="true" />
+                  <span className={`inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/5 px-2.5 py-1 text-[11px] font-medium ${theme.spotlightBodyTextClass}`}>
+                    <Loader2 className={`size-3.5 shrink-0 animate-spin ${theme.kickerTextClass}`} aria-hidden="true" />
                     <span>Inaandaa...</span>
                   </span>
                 ) : audioStatus === 'playing' ? (
@@ -796,9 +799,9 @@ export function SpotlightVoiceGuide({
                     type="button"
                     onClick={handleToggleMute}
                     aria-label="Zima sauti"
-                    className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-400/30 bg-sky-400/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 transition-colors hover:bg-sky-400/25"
+                    className={`inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${theme.spotlightControlBtnClass}`}
                   >
-                    <Volume2 className="size-3.5 shrink-0 animate-pulse text-sky-300" aria-hidden="true" />
+                    <Volume2 className={`size-3.5 shrink-0 animate-pulse ${theme.kickerTextClass}`} aria-hidden="true" />
                     <span>Inaongea</span>
                   </motion.button>
                 ) : (
@@ -808,7 +811,7 @@ export function SpotlightVoiceGuide({
                     type="button"
                     onClick={handleToggleMute}
                     aria-label={muted ? 'Washa sauti' : 'Zima sauti'}
-                    className="grid size-8 shrink-0 place-items-center rounded-lg bg-white/5 text-blue-200/80 transition-colors hover:bg-white/10"
+                    className={`grid size-8 shrink-0 place-items-center rounded-lg bg-white/5 transition-colors hover:bg-white/10 ${theme.spotlightBodyTextClass}`}
                   >
                     {muted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
                   </motion.button>
@@ -817,7 +820,7 @@ export function SpotlightVoiceGuide({
                 <button
                   type="button"
                   onClick={handleSkip}
-                  className="min-h-8 shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-semibold text-blue-200/75 transition-colors hover:bg-white/10 hover:text-white"
+                  className="min-h-8 shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-semibold text-white/75 transition-colors hover:bg-white/10 hover:text-white"
                 >
                   Ruka
                 </button>
@@ -826,8 +829,8 @@ export function SpotlightVoiceGuide({
 
             {activeCue?.hintLabel && (
               <div className="mt-2.5">
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/25 bg-sky-400/15 px-2.5 py-1 text-[11px] font-bold text-sky-200">
-                  <span className="size-1.5 rounded-full bg-sky-300 animate-pulse" />
+                <span className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${theme.spotlightControlBtnClass}`}>
+                  <span className={`size-1.5 rounded-full animate-pulse ${theme.spotlightDotActiveClass}`} />
                   <span>{activeCue.hintLabel}</span>
                 </span>
               </div>
@@ -837,15 +840,15 @@ export function SpotlightVoiceGuide({
             <h2 className="mt-3 font-display text-xl font-extrabold tracking-tight text-white">
               {step.title}
             </h2>
-            <p className="mt-1.5 text-sm leading-relaxed text-blue-100/85">{step.description}</p>
+            <p className={`mt-1.5 text-sm leading-relaxed ${theme.spotlightBodyTextClass}`}>{step.description}</p>
 
             {audioStatus === 'needs-tap' && (
               <button
                 type="button"
                 onClick={handleManualPlay}
-                className="mt-3 flex w-full items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-left text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-400/20"
+                className={`mt-3 flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-colors ${theme.spotlightControlBtnClass}`}
               >
-                <Volume2 className="size-4 shrink-0 text-sky-300" aria-hidden="true" />
+                <Volume2 className={`size-4 shrink-0 ${theme.kickerTextClass}`} aria-hidden="true" />
                 <span>Gusa hapa au popote kusikiliza sauti ya mwongozo</span>
               </button>
             )}
@@ -856,7 +859,7 @@ export function SpotlightVoiceGuide({
                 <button
                   type="button"
                   onClick={handleManualPlay}
-                  className="inline-flex shrink-0 items-center gap-1 font-bold text-sky-300 hover:underline"
+                  className={`inline-flex shrink-0 items-center gap-1 font-bold hover:underline ${theme.kickerTextClass}`}
                 >
                   <RotateCcw className="size-3" />
                   <span>Jaribu tena</span>
@@ -885,7 +888,7 @@ export function SpotlightVoiceGuide({
                         onStepChange(idx);
                       }}
                       className={`h-1.5 rounded-full transition-all duration-300 ${
-                        isCurrent ? 'w-6 bg-sky-400' : 'w-1.5 bg-white/25 hover:bg-white/45'
+                        isCurrent ? `w-6 ${theme.spotlightDotActiveClass}` : 'w-1.5 bg-white/25 hover:bg-white/45'
                       }`}
                     />
                   );
@@ -897,7 +900,7 @@ export function SpotlightVoiceGuide({
                 transition={OS_SPRING_CONTROL}
                 type="button"
                 onClick={handleNext}
-                className="inline-flex min-h-11 items-center gap-2 rounded-2xl bg-sky-400 px-5 py-2.5 font-display text-sm font-extrabold text-[#050E1F] shadow-lg shadow-sky-500/20 transition-colors hover:bg-sky-300"
+                className={`inline-flex min-h-11 items-center gap-2 rounded-2xl px-5 py-2.5 font-display text-sm font-extrabold shadow-lg transition-colors ${theme.spotlightNextBtnClass}`}
               >
                 <span>{isLastStep ? 'Maliza' : 'Endelea'}</span>
                 {isLastStep ? (

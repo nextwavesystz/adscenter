@@ -1,7 +1,7 @@
 import { AlertCircle, ArrowUpRight, CheckCircle2, Clock3, Loader2, Receipt, Volume2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
-import { formatTsh } from '../constants/config';
+import { formatTsh, MIN_WITHDRAW_TSH } from '../constants/config';
 import { getPackageById } from '../constants/packages';
 import type { MemberProfile } from '../hooks/useMemberSession';
 import { useOriginSheet } from '../hooks/useOriginSheet';
@@ -100,7 +100,9 @@ export function WithdrawModal({
   }, [open, step, isAccountActive, playVoice]);
 
   const numericAmount = Number(amountInput);
-  const canSubmit = Number.isFinite(numericAmount) && numericAmount > 0;
+  const isBelowMinimum =
+    Number.isFinite(numericAmount) && numericAmount > 0 && numericAmount < MIN_WITHDRAW_TSH;
+  const canSubmit = Number.isFinite(numericAmount) && numericAmount >= MIN_WITHDRAW_TSH;
   const isCommissionBacked =
     isAccountActive && submittedAmount > 0 && withdrawableCommission >= submittedAmount;
 
@@ -228,18 +230,27 @@ export function WithdrawModal({
                           id="withdraw-amount-input"
                           type="number"
                           inputMode="numeric"
-                          min={1}
+                          min={MIN_WITHDRAW_TSH}
                           value={amountInput}
                           onChange={(e) => setAmountInput(e.target.value)}
-                          placeholder="0"
+                          placeholder={String(MIN_WITHDRAW_TSH)}
                           className="w-full min-w-0 bg-transparent text-right font-mono text-3xl font-bold tracking-tight text-[#0A192F] outline-none tabular-nums placeholder:text-slate-300"
                           autoFocus
                         />
                       </div>
+                      <p
+                        className={`mt-1.5 text-[11px] font-semibold ${
+                          isBelowMinimum ? 'text-amber-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {isBelowMinimum
+                          ? `Kiwango cha chini cha kutoa pesa ni TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=. Endelea kutazama video au alika marafiki kukamilisha.`
+                          : `Kiwango cha chini cha kutoa pesa: TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=`}
+                      </p>
                     </div>
 
                     <div className="grid grid-cols-4 gap-2">
-                      {[10000, 25000, 50000].map((preset) => (
+                      {[MIN_WITHDRAW_TSH, 50000, 100000].map((preset) => (
                         <motion.button
                           whileTap={OS_TAP_SUBTLE}
                           transition={OS_SPRING_CONTROL}

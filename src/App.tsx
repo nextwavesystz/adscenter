@@ -32,7 +32,7 @@ import { formatSeconds, formatTsh, HERO_IMAGE } from './constants/config';
 import { getPackageById, type PackageId } from './constants/packages';
 import { DASHBOARD_THEMES, getDashboardTheme } from './constants/themes';
 import { VIDEO_CATEGORIES, VIDEO_TASKS, type VideoCategory, type VideoTask } from './data/videos';
-import { useMemberSession } from './hooks/useMemberSession';
+import { normalizeUsername, useMemberSession } from './hooks/useMemberSession';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import {
   captureOriginPoint,
@@ -47,6 +47,19 @@ import {
 import { unlockAudio } from './utils/sound';
 
 const INITIAL_VISIBLE_COUNT = 18;
+
+function hasReferralInCurrentUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const qRef = normalizeUsername(params.get('ref') || '');
+    const pathMatch = window.location.pathname.match(/\/ref\/([^/?#]+)/i);
+    const pRef = pathMatch ? normalizeUsername(pathMatch[1]) : '';
+    return qRef.length >= 3 || pRef.length >= 3;
+  } catch {
+    return false;
+  }
+}
 
 function formatDisplayPhone(msisdn: string): string {
   if (msisdn.startsWith('255') && msisdn.length === 12) {
@@ -118,6 +131,8 @@ function VideoCoverImage({ task }: { task: VideoTask }) {
 export default function App() {
   const {
     firebaseUser,
+    authReady,
+    profileLoading,
     needsProfileSetup,
     profile,
     capturedRef,
@@ -144,9 +159,11 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     return window.location.pathname === '/admin' || window.location.hash === '#admin';
   });
-  const [showWelcome, setShowWelcome] = useState(() => !isAdminRoute);
+  const [arrivedViaReferral] = useState<boolean>(hasReferralInCurrentUrl);
+  const referralSheetOpenedRef = useRef(false);
+  const [showWelcome, setShowWelcome] = useState(() => !isAdminRoute && !hasReferralInCurrentUrl());
   const [activeView, setActiveView] = useState<'videos' | 'team'>('videos');
-  const [tourActive, setTourActive] = useState(() => !isAdminRoute);
+  const [tourActive, setTourActive] = useState(() => !isAdminRoute && !hasReferralInCurrentUrl());
   const [tourStep, setTourStep] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<'Zote' | VideoCategory>('Zote');
   const [searchQuery, setSearchQuery] = useState('');
@@ -169,6 +186,25 @@ export default function App() {
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isOnline = useOnlineStatus();
+
+  useEffect(() => {
+    if (
+      isAdminRoute ||
+      !arrivedViaReferral ||
+      !authReady ||
+      profileLoading ||
+      referralSheetOpenedRef.current
+    ) {
+      return;
+    }
+    referralSheetOpenedRef.current = true;
+    if (!profile) {
+      setTourActive(false);
+      setShowWelcome(false);
+      setRegisterOrigin(null);
+      setRegisterOpen(true);
+    }
+  }, [isAdminRoute, arrivedViaReferral, authReady, profileLoading, profile]);
 
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE_COUNT);
@@ -1392,6 +1428,7 @@ export default function App() {
         currentScreen={showWelcome ? 'welcome' : 'dashboard'}
         hasAccount={Boolean(profile)}
         isActivatedMember={hasActivatedAccount}
+        theme={showWelcome ? DASHBOARD_THEMES.pro : theme}
         onStepChange={setTourStep}
         onRequestDashboard={() => setShowWelcome(false)}
         onClose={() => setTourActive(false)}

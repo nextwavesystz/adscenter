@@ -1,5 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { handleTillSmsWebhook, handleTillVerifyClaim } from '../_tillHandlers.js';
+import {
+  handleTillSmsWebhook,
+  handleTillVerifyClaim,
+  handleTillWelcomeSms,
+} from '../_tillHandlers.js';
 
 type VercelRequest = IncomingMessage & {
   method?: string;
@@ -34,6 +38,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await handleTillSmsWebhook(req, res);
       case 'verify-claim':
         return await handleTillVerifyClaim(req, res);
+      case 'welcome-sms':
+        return await handleTillWelcomeSms(req, res);
       default:
         res.status(404).json({ error: 'Till endpoint haijapatikana.' });
     }

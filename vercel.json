@@ -3,6 +3,9 @@
   "functions": {
     "api/selcom/[action].ts": {
       "includeFiles": "relay/selcom-relay.php"
+    },
+    "api/till/[action].ts": {
+      "includeFiles": "firebase-applet-config.json"
     }
   },
   "rewrites": [

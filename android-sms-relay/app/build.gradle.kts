@@ -11,13 +11,33 @@ android {
         applicationId = "com.adscenter.smsrelay"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("ADS_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+            }
+            storePassword = System.getenv("ADS_KEYSTORE_PASS") ?: "adscenter2026"
+            keyAlias = System.getenv("ADS_KEY_ALIAS") ?: "adscenter"
+            keyPassword = System.getenv("ADS_KEY_PASS") ?: "adscenter2026"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            isDebuggable = false
+            val ksPath = System.getenv("ADS_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

@@ -5,6 +5,7 @@ export const SUPPORT_PHONE_DISPLAY = '+255 626 684 874';
 export const WHATSAPP_CHANNEL_URL = 'https://whatsapp.com/channel/0029VbDstVF3QxS8zWjUJE1w';
 
 export const HERO_IMAGE = '/src/assets/images/hero_tvideo_commerce_1795021482668.jpg';
+export const MIN_WITHDRAW_TSH = 20_000;
 
 export function buildSmsHref(message: string): string {
   return `sms:${SUPPORT_PHONE}?body=${encodeURIComponent(message)}`;

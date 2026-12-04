@@ -30,13 +30,42 @@ jobs:
           gradle-version: '8.7'
           validate-wrappers: false
 
-      - name: Build Debug APK
-        working-directory: android-sms-relay
-        run: gradle assembleDebug --no-daemon
+      - name: Cache release signing keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.adscenter-keystore
+          key: adscenter-release-jks-v1
 
-      - name: Rename APK for easy download
+      - name: Prepare Release Keystore
+        run: |
+          mkdir -p ~/.adscenter-keystore
+          if [ ! -f ~/.adscenter-keystore/adscenter-release.jks ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.adscenter-keystore/adscenter-release.jks \
+              -alias adscenter \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass adscenter2026 -keypass adscenter2026 \
+              -dname "CN=AdsCenter, OU=NextWave Store, O=AdsCenter TZ, L=Dar es Salaam, C=TZ"
+          fi
+
+      - name: Build Signed Release APK
         working-directory: android-sms-relay
-        run: cp app/build/outputs/apk/debug/app-debug.apk AdsCenter-SMS-Relay.apk
+        env:
+          ADS_KEYSTORE_PASS: adscenter2026
+          ADS_KEY_ALIAS: adscenter
+          ADS_KEY_PASS: adscenter2026
+        run: |
+          export ADS_KEYSTORE_PATH="$HOME/.adscenter-keystore/adscenter-release.jks"
+          gradle assembleRelease --no-daemon
+
+      - name: Verify APK signature and copy release APK
+        working-directory: android-sms-relay
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk AdsCenter-SMS-Relay.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose AdsCenter-SMS-Relay.apk
+          fi
 
       - name: Upload AdsCenter SMS Relay APK
         uses: actions/upload-artifact@v4

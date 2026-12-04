@@ -1,4 +1,5 @@
 import { getRequestIp, safeEqualText } from './_adminAuth.js';
+import { checkWelcomeSmsRateLimit, dispatchWelcomeSignupSms } from './_nuntioSms.js';
 import { normalizeTzMsisdn, readJsonBody } from './_selcom.js';
 import {
   getTillWebhookSecretAsync,
@@ -217,3 +218,31 @@ export async function handleTillVerifyClaim(req, res) {
     res.status(500).json({ verified: false, error: 'Imeshindwa kuhakiki malipo ya Till.' });
   }
 }
+
+export async function handleTillWelcomeSms(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ ok: false, error: 'Method not allowed' });
+    return;
+  }
+
+  if (!checkWelcomeSmsRateLimit(req)) {
+    res.status(429).json({ ok: false, error: 'Maombi mengi sana. Subiri kidogo.' });
+    return;
+  }
+
+  try {
+    const authHeader = req.headers.authorization;
+    const idToken =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+    const body = await readJsonBody(req);
+    const phone = typeof body?.phone === 'string' ? body.phone.trim().slice(0, 24) : '';
+
+    const result = await dispatchWelcomeSignupSms({ idToken, phone });
+    res.status(result.statusCode).json(result.body);
+  } catch {
+    res.status(200).json({ ok: false, error: 'Imeshindwa kutuma SMS ya karibu.' });
+  }
+}
+

@@ -19,6 +19,7 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { MIN_WITHDRAW_TSH } from '../constants/config';
 import {
   canUpgradePackage,
   PACKAGE_COMMISSIONS,
@@ -604,6 +605,30 @@ export function useMemberSession() {
         batch.set(doc(db, 'team_members', uid), teamDoc);
 
         await batch.commit();
+
+        // Trigger Nuntio welcome/payment-reminder SMS right as signup finishes (non-blocking if unconfigured)
+        try {
+          const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+          if (idToken) {
+            const controller = new AbortController();
+            const timeoutId = window.setTimeout(() => controller.abort(), 3800);
+            await fetch('/api/till/welcome-sms', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                phone: normalizedPhone,
+                username: cleanUsername,
+              }),
+              signal: controller.signal,
+            }).catch(() => null);
+            window.clearTimeout(timeoutId);
+          }
+        } catch {
+          // Non-fatal: account creation proceeds cleanly to checkout even if SMS gateway is busy
+        }
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, userPath);
       }
@@ -898,7 +923,7 @@ export function useMemberSession() {
   const recordWithdrawAttempt = useCallback(
     async (amount: number) => {
       const safeAmount = Math.round(amount);
-      if (!safeAmount || safeAmount <= 0) return;
+      if (!safeAmount || safeAmount < MIN_WITHDRAW_TSH) return;
       const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
       const txId = `AC${Date.now().toString().slice(-7)}${rand}`;
 

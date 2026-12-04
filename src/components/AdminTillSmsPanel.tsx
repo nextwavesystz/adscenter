@@ -5,6 +5,7 @@ import {
   ChevronUp,
   ClipboardPaste,
   Copy,
+  Download,
   Eye,
   EyeOff,
   Loader2,
@@ -588,23 +589,29 @@ export function AdminTillSmsPanel({
                   <div className="space-y-2.5">
                     <div className="rounded-xl bg-emerald-50/90 p-2.5 text-[11px] leading-relaxed text-emerald-950 ring-1 ring-emerald-200/80">
                       <p className="font-extrabold text-emerald-900">
-                        Njia 2 za Otomatiki 24/7 (Hata Ukiwa Bafuni):
+                        App ya Android ya Otomatiki 24/7 (Bure Kabisa):
                       </p>
-                      <ul className="mt-1 list-disc space-y-1 pl-4 text-emerald-900/95">
-                        <li>
-                          <strong>APK Yako Binafsi (GitHub Releases / Actions):</strong> Ukishasukuma
-                          mabadiliko kwenda GitHub, fungua GitHub repo yako &rarr; sehemu ya{' '}
-                          <em>Releases (AdsCenter SMS Relay APK)</em> au{' '}
-                          <em>Actions &rarr; Build AdsCenter SMS Relay APK</em> upakue faili la{' '}
-                          <span className="font-mono font-semibold">AdsCenter-SMS-Relay.apk</span>{' '}
-                          bure, kisha uweke <em>URL Kamili</em> hapo chini!
-                        </li>
-                        <li>
-                          <strong>Play Store Haraka Leo Usiku (Automate - LlamaLab):</strong> Pakua{' '}
-                          <strong>Automate</strong> (bure hadi block 30). Weka block 4 tu:{' '}
-                          <em>Flow beginning &rarr; SMS received / Notification posted &rarr; HTTP request (POST JSON kwa URL Kamili) &rarr; rudi kwenye block ya 2</em>.
-                        </li>
-                      </ul>
+                      <p className="mt-1 text-emerald-900/95">
+                        Pakua App yako binafsi ya kusoma SMS za malipo na kuzituma kwenye mfumo huu
+                        moja kwa moja, kisha weka <em>URL Kamili</em> hapo chini:
+                      </p>
+                      <div className="mt-2">
+                        <a
+                          href="https://github.com/nextwavesystz/adscenter/releases/download/sms-relay-latest/AdsCenter-SMS-Relay.apk"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs transition hover:bg-emerald-800"
+                        >
+                          <Download className="size-3.5" aria-hidden="true" />
+                          <span>Pakua AdsCenter-SMS-Relay.apk (Bure)</span>
+                        </a>
+                      </div>
+                      <p className="mt-2 text-[10px] leading-relaxed text-emerald-900/90">
+                        <strong>Kama Play Protect ikizuia kuinstall:</strong> Fungua{' '}
+                        <em>Play Store &rarr; Profile &rarr; Play Protect &rarr; Settings &rarr; Zima &ldquo;Scan apps with Play Protect&rdquo;</em>{' '}
+                        kwa muda &rarr; Install APK &rarr; kisha uiwashe tena. Au tumia app ya Play Store kama{' '}
+                        <strong>MacroDroid / Automate</strong> kutuma SMS kwenda <em>URL Kamili</em> chini.
+                      </p>
                     </div>
 
                     <div className="rounded-xl bg-white p-2.5 ring-1 ring-slate-200/80">

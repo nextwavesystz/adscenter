@@ -44,6 +44,14 @@ export interface DashboardTierTheme {
   toastAmountClass: string;
   toastMetaClass: string;
   toastCloseClass: string;
+  spotlightBackdropClass: string;
+  spotlightRingClass: string;
+  spotlightCardClass: string;
+  spotlightBadgeClass: string;
+  spotlightControlBtnClass: string;
+  spotlightBodyTextClass: string;
+  spotlightDotActiveClass: string;
+  spotlightNextBtnClass: string;
 }
 
 export const DASHBOARD_THEMES: Record<DashboardThemeId, DashboardTierTheme> = {
@@ -95,6 +103,17 @@ export const DASHBOARD_THEMES: Record<DashboardThemeId, DashboardTierTheme> = {
     toastAmountClass: 'text-emerald-300',
     toastMetaClass: 'text-emerald-100/85',
     toastCloseClass: 'text-emerald-200/75 hover:bg-emerald-900/60 hover:text-white',
+    spotlightBackdropClass: 'bg-[#021216]/80',
+    spotlightRingClass:
+      'border-emerald-400 shadow-[0_0_0_9999px_rgba(2,18,22,0.82),0_0_28px_rgba(52,211,153,0.5)]',
+    spotlightCardClass: 'border-emerald-400/30 bg-[#052129]/96 shadow-emerald-950/70',
+    spotlightBadgeClass: 'border-emerald-400/30 bg-[#0B353F] text-emerald-300',
+    spotlightControlBtnClass:
+      'border-emerald-400/35 bg-emerald-400/15 text-emerald-200 hover:bg-emerald-400/25',
+    spotlightBodyTextClass: 'text-emerald-100/85',
+    spotlightDotActiveClass: 'bg-emerald-400',
+    spotlightNextBtnClass:
+      'bg-emerald-400 text-[#031715] shadow-emerald-500/25 hover:bg-emerald-300',
   },
   pro: {
     id: 'pro',
@@ -143,6 +162,16 @@ export const DASHBOARD_THEMES: Record<DashboardThemeId, DashboardTierTheme> = {
     toastAmountClass: 'text-sky-300',
     toastMetaClass: 'text-blue-100/85',
     toastCloseClass: 'text-blue-200/75 hover:bg-[#13294E] hover:text-white',
+    spotlightBackdropClass: 'bg-[#030916]/80',
+    spotlightRingClass:
+      'border-sky-400 shadow-[0_0_0_9999px_rgba(3,9,22,0.82),0_0_28px_rgba(56,189,248,0.5)]',
+    spotlightCardClass: 'border-sky-400/25 bg-[#07142C]/96 shadow-blue-950/70',
+    spotlightBadgeClass: 'border-sky-400/30 bg-[#0D2B4E] text-sky-300',
+    spotlightControlBtnClass:
+      'border-sky-400/35 bg-sky-400/15 text-sky-200 hover:bg-sky-400/25',
+    spotlightBodyTextClass: 'text-blue-100/85',
+    spotlightDotActiveClass: 'bg-sky-400',
+    spotlightNextBtnClass: 'bg-sky-400 text-[#050E1F] shadow-sky-500/20 hover:bg-sky-300',
   },
   vip: {
     id: 'vip',
@@ -193,6 +222,17 @@ export const DASHBOARD_THEMES: Record<DashboardThemeId, DashboardTierTheme> = {
     toastAmountClass: 'text-amber-300',
     toastMetaClass: 'text-amber-100/85',
     toastCloseClass: 'text-amber-200/75 hover:bg-amber-900/50 hover:text-white',
+    spotlightBackdropClass: 'bg-[#080603]/82',
+    spotlightRingClass:
+      'border-amber-400 shadow-[0_0_0_9999px_rgba(8,6,3,0.84),0_0_28px_rgba(251,191,36,0.5)]',
+    spotlightCardClass: 'border-amber-400/30 bg-[#15110B]/96 shadow-amber-950/70',
+    spotlightBadgeClass: 'border-amber-400/35 bg-[#2A2010] text-amber-300',
+    spotlightControlBtnClass:
+      'border-amber-400/35 bg-amber-400/15 text-amber-200 hover:bg-amber-400/25',
+    spotlightBodyTextClass: 'text-amber-100/85',
+    spotlightDotActiveClass: 'bg-amber-400',
+    spotlightNextBtnClass:
+      'bg-gradient-to-r from-amber-300 to-amber-400 text-[#0A0805] shadow-amber-500/25 hover:from-amber-200 hover:to-amber-300',
   },
 };
 

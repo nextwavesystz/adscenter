@@ -9,174 +9,73 @@ import {
 import { X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
+import { MIN_WITHDRAW_TSH } from '../constants/config';
 import { DASHBOARD_THEMES, type DashboardTierTheme } from '../constants/themes';
 import { db } from '../lib/firebase';
 import { OS_SPRING_TOAST } from '../utils/motion';
 import { playNotificationChime, unlockAudio } from '../utils/sound';
 
 const FIRST_NAMES = [
-  'Rehema',
-  'Juma',
-  'Abdallah',
-  'Sara',
-  'Salome',
-  'Amina',
-  'John',
-  'David',
-  'Sadiki',
-  'Rosemary',
-  'Mariam',
-  'Hassan',
-  'Jumanne',
-  'Kuria',
-  'Julie',
-  'Neema',
-  'Baraka',
-  'Asha',
-  'Grace',
-  'Rajabu',
-  'Halima',
-  'Emmanuel',
-  'Kelvin',
-  'Hamisi',
-  'Salma',
-  'Ibrahimu',
-  'Joyce',
-  'Mohamed',
-  'Upendo',
-  'Daniel',
-  'Zuhura',
-  'Godfrey',
-  'Farida',
-  'Paschal',
-  'Mwajuma',
-  'Elias',
-  'Nasra',
-  'Jackson',
-  'Beatrice',
-  'Yusuph',
-  'Erick',
-  'Pendo',
-  'Ramadhani',
-  'Fatuma',
-  'Josephat',
-  'Rukia',
-  'Dickson',
-  'Subira',
-  'Omary',
-  'Janeth',
-  'Benedict',
-  'Agnes',
-  'Irene',
-  'Steven',
-  'Sophia',
-  'Esther',
-  'Joseph',
-  'Zainabu',
-  'Bakari',
-  'Victor',
+  'Rehema', 'Juma', 'Abdallah', 'Sara', 'Salome', 'Amina', 'John', 'David', 'Sadiki', 'Rosemary',
+  'Mariam', 'Hassan', 'Jumanne', 'Kuria', 'Julie', 'Neema', 'Baraka', 'Asha', 'Grace', 'Rajabu',
+  'Halima', 'Emmanuel', 'Kelvin', 'Hamisi', 'Salma', 'Ibrahimu', 'Joyce', 'Mohamed', 'Upendo', 'Daniel',
+  'Zuhura', 'Godfrey', 'Farida', 'Paschal', 'Mwajuma', 'Elias', 'Nasra', 'Jackson', 'Beatrice', 'Yusuph',
+  'Erick', 'Pendo', 'Ramadhani', 'Fatuma', 'Josephat', 'Rukia', 'Dickson', 'Subira', 'Omary', 'Janeth',
+  'Benedict', 'Agnes', 'Irene', 'Steven', 'Sophia', 'Esther', 'Joseph', 'Zainabu', 'Bakari', 'Victor',
+  'Khadija', 'Hussein', 'Mwanahamisi', 'Frank', 'Ally', 'Hadija', 'Said', 'Mariamu', 'Ismail', 'Veronica',
+  'Shaban', 'Gloria', 'Rashid', 'Mwanaidi', 'Peter', 'Lilian', 'Issa', 'Nuru', 'Clement', 'Bahati',
+  'Zuberi', 'Wema', 'Selemani', 'Happy', 'Mustafa', 'Fadhila', 'Paul', 'Jackline', 'Haruna', 'Marietha',
 ];
 
 const SURNAMES = [
-  'Mushi',
-  'Massawe',
-  'Kimaro',
-  'Mwakalindile',
-  'Msigwa',
-  'Mwenda',
-  'Mkumbwa',
-  'Mapunda',
-  'Shayo',
-  'Chacha',
-  'Mbwambo',
-  'Ally',
-  'Nassoro',
-  'Shirima',
-  'Ndomba',
-  'Omari',
-  'Lyimo',
-  'Selemani',
-  'Nyoni',
-  'Shabani',
-  'Mwakalinga',
-  'Mhando',
-  'Tarimo',
-  'Mwinuka',
-  'Mfugale',
-  'Mwasote',
-  'Kessy',
-  'Salum',
-  'Komba',
-  'Issa',
-  'Magesa',
-  'Rashid',
-  'Mkude',
-  'Mgaya',
-  'Maulid',
-  'Mosha',
-  'Nkwabi',
-  'Mfinanga',
-  'Ngowi',
-  'Lema',
-  'Kondo',
-  'Mwandambo',
-  'Temba',
-  'Msuya',
-  'Mgonja',
-  'Kiwelu',
-  'Makame',
-  'Nanyaro',
-  'Ndunguru',
-  'Pallangyo',
-  'Mwambene',
-  'Kileo',
-  'Mariki',
-  'Swai',
-  'Kaaya',
-  'Mrema',
-  'Mbise',
-  'Kitomari',
-  'Mnzava',
-  'Mchomvu',
+  'Mushi', 'Massawe', 'Kimaro', 'Mwakalindile', 'Msigwa', 'Mwenda', 'Mkumbwa', 'Mapunda', 'Shayo', 'Chacha',
+  'Mbwambo', 'Ally', 'Nassoro', 'Shirima', 'Ndomba', 'Omari', 'Lyimo', 'Selemani', 'Nyoni', 'Shabani',
+  'Mwakalinga', 'Mhando', 'Tarimo', 'Mwinuka', 'Mfugale', 'Mwasote', 'Kessy', 'Salum', 'Komba', 'Issa',
+  'Magesa', 'Rashid', 'Mkude', 'Mgaya', 'Maulid', 'Mosha', 'Nkwabi', 'Mfinanga', 'Ngowi', 'Lema',
+  'Kondo', 'Mwandambo', 'Temba', 'Msuya', 'Mgonja', 'Kiwelu', 'Makame', 'Nanyaro', 'Ndunguru', 'Pallangyo',
+  'Mwambene', 'Kileo', 'Mariki', 'Swai', 'Kaaya', 'Mrema', 'Mbise', 'Kitomari', 'Mnzava', 'Mchomvu',
+  'Mtui', 'Khamis', 'Mdoe', 'Kagoma', 'Mwansasu', 'Ngalawa', 'Sanga', 'Kapinga', 'Lugome', 'Mbilinyi',
+  'Kiula', 'Nchimbi', 'Mrope', 'Kipingu', 'Mwakyusa', 'Ngalla', 'Kibona', 'Semfuko', 'Mwambe', 'Kombo',
+  'Mlay', 'Ndosi', 'Suleiman', 'Mkandawile', 'Minja', 'Mtei', 'Ngonyani', 'Kijazi',
 ];
 
 const PLACES = [
-  'Dar es Salaam',
-  'Mwanza',
-  'Arusha',
-  'Dodoma',
-  'Mbeya',
-  'Morogoro',
-  'Tanga',
-  'Zanzibar',
-  'Iringa',
-  'Moshi',
-  'Tabora',
-  'Kigoma',
-  'Shinyanga',
-  'Bukoba',
-  'Mtwara',
-  'Songea',
-  'Singida',
-  'Musoma',
-  'Kahama',
-  'Babati',
+  'Dar es Salaam', 'Mwanza', 'Arusha', 'Dodoma', 'Mbeya', 'Morogoro', 'Tanga', 'Zanzibar',
+  'Iringa', 'Moshi', 'Tabora', 'Kigoma', 'Shinyanga', 'Bukoba', 'Mtwara', 'Songea',
+  'Singida', 'Musoma', 'Kahama', 'Babati', 'Geita', 'Lindi', 'Njombe', 'Sumbawanga',
+  'Kibaha', 'Bagamoyo', 'Ifakara', 'Mpanda',
 ];
 
-type AmountBracket = 'micro' | 'mid' | 'upper' | 'mill_2_3' | 'mill_4_5' | 'mill_6_7';
-const BRACKET_SCHEDULE: readonly AmountBracket[] = [
+// Full range from 20,000 TZS minimum up to 7,999,000 TZS, weighted toward natural everyday & odd-digit amounts
+type AmountBracket =
+  | 'small'
+  | 'medium'
+  | 'upper_mid'
+  | 'mill_1_2'
+  | 'mill_2_3'
+  | 'mill_4_5'
+  | 'mill_6_7';
+
+const BALANCED_BRACKET_DECK: readonly AmountBracket[] = [
+  'small',
+  'medium',
+  'small',
+  'upper_mid',
+  'small',
+  'mill_1_2',
+  'medium',
+  'small',
+  'upper_mid',
   'mill_2_3',
-  'micro',
-  'mill_6_7',
-  'mid',
+  'small',
+  'medium',
+  'upper_mid',
   'mill_4_5',
-  'upper',
-  'micro',
+  'small',
+  'medium',
   'mill_6_7',
-  'mill_2_3',
-  'mid',
-  'mill_4_5',
-  'upper',
+  'small',
+  'upper_mid',
 ];
 
 const TIME_LABEL_DECK: readonly string[] = [
@@ -193,8 +92,11 @@ const TIME_LABEL_DECK: readonly string[] = [
   'Dakika 5 zilizopita',
 ];
 
-const PREFIXES = ['786', '712', '755', '763', '678', '745', '718', '765', '754', '655', '784'];
-const SEEN_PAIRS_KEY = 'adscenter_toast_seen_pairs_v3';
+const PREFIXES = [
+  '786', '712', '755', '763', '678', '745', '718', '765', '754', '655', '784',
+  '688', '742', '625', '714', '693', '758',
+];
+const SEEN_PAIRS_KEY = 'adscenter_toast_seen_pairs_v5';
 
 interface RealPublicPayout {
   id: string;
@@ -252,7 +154,7 @@ function loadSeenPairs(): Set<string> {
 function saveSeenPairs(seen: Set<string>): void {
   if (typeof window === 'undefined') return;
   try {
-    window.sessionStorage.setItem(SEEN_PAIRS_KEY, JSON.stringify([...seen].slice(-250)));
+    window.sessionStorage.setItem(SEEN_PAIRS_KEY, JSON.stringify([...seen].slice(-300)));
   } catch {
     // Ignore storage errors
   }
@@ -269,56 +171,65 @@ function formatRealTimeLabel(createdAtMs: number): string {
   return 'Hivi karibuni';
 }
 
+function randomInt(min: number, max: number): number {
+  return min + Math.floor(Math.random() * (max - min + 1));
+}
+
 function generateDynamicAmount(bracket: AmountBracket, recentAmounts: number[]): number {
-  const randomStep = (min: number, max: number, step: number) => {
-    const count = Math.floor((max - min) / step) + 1;
-    return min + Math.floor(Math.random() * count) * step;
-  };
-
-  const microClean = [20000, 25000, 30000, 35000, 45000, 60000, 75000, 85000];
-  const mill23Clean = [2000000, 2350000, 2500000, 2850000, 3000000, 3450000, 3900000];
-  const mill45Clean = [4000000, 4350000, 4600000, 5000000, 5250000, 5700000, 5950000];
-  const mill67Clean = [6100000, 6500000, 6900000, 7000000, 7350000, 7650000, 7900000, 7999000];
-
+  const oddHundreds = [0, 200, 300, 400, 500, 600, 700, 800, 900];
+  const smallClean = [20000, 25000, 30000, 45000, 50000, 75000];
   const lastAmount = recentAmounts[0] ?? 0;
   const lastMillionFloor = lastAmount >= 1000000 ? Math.floor(lastAmount / 1000000) : -1;
 
-  for (let attempt = 0; attempt < 18; attempt += 1) {
-    let candidate = 30000;
-    if (bracket === 'micro') {
+  for (let attempt = 0; attempt < 22; attempt += 1) {
+    let candidate = 24500;
+    const hundredTail =
+      Math.random() < 0.7 ? oddHundreds[Math.floor(Math.random() * oddHundreds.length)] : 0;
+
+    if (bracket === 'small') {
+      // e.g. 20,000, 24,500, 37,200, 58,900, 83,400
       candidate =
-        Math.random() < 0.35
-          ? microClean[Math.floor(Math.random() * microClean.length)]
-          : randomStep(20000, 98500, 500);
-    } else if (bracket === 'mid') {
-      candidate = randomStep(105000, 495000, Math.random() < 0.25 ? 1000 : 500);
-    } else if (bracket === 'upper') {
-      candidate = randomStep(520000, 1890000, Math.random() < 0.3 ? 5000 : 1000);
+        Math.random() < 0.25
+          ? smallClean[Math.floor(Math.random() * smallClean.length)]
+          : randomInt(MIN_WITHDRAW_TSH / 1000, 98) * 1000 + hundredTail;
+    } else if (bracket === 'medium') {
+      // e.g. 105,000, 115,000, 119,200, 184,700, 247,500, 368,400
+      const k = randomInt(102, 395);
+      candidate = k * 1000 + hundredTail;
+    } else if (bracket === 'upper_mid') {
+      // e.g. 412,500, 538,000, 674,200, 793,800, 916,400, 994,700
+      const k = randomInt(403, 998);
+      candidate = k * 1000 + hundredTail;
+    } else if (bracket === 'mill_1_2') {
+      // 1,035,000 up to 1,987,500 (includes ~1M, 1.2M, 1.5M, 1.8M)
+      const k = randomInt(1015, 1988);
+      candidate = k * 1000 + (Math.random() < 0.5 ? hundredTail : 0);
     } else if (bracket === 'mill_2_3') {
-      candidate =
-        Math.random() < 0.42
-          ? mill23Clean[Math.floor(Math.random() * mill23Clean.length)]
-          : randomStep(2015000, 3985000, 5000);
+      // 2,045,000 up to 3,965,000
+      const k = randomInt(2030, 3975);
+      candidate = k * 1000 + (Math.random() < 0.45 ? hundredTail : 0);
     } else if (bracket === 'mill_4_5') {
-      candidate =
-        Math.random() < 0.42
-          ? mill45Clean[Math.floor(Math.random() * mill45Clean.length)]
-          : randomStep(4015000, 5985000, 5000);
+      // 4,060,000 up to 5,970,000
+      const k = randomInt(4045, 5980);
+      candidate = k * 1000 + (Math.random() < 0.4 ? hundredTail : 0);
     } else {
-      // Strictly capped at 7,999,000 TZS
-      candidate =
-        Math.random() < 0.45
-          ? mill67Clean[Math.floor(Math.random() * mill67Clean.length)]
-          : randomStep(6010000, 7999000, 1000);
+      // 6,040,000 up to 7,985,000 (keeps varying ceiling cleanly above 6M–7M without fixed round cap)
+      const k = randomInt(6040, 7985);
+      candidate = k * 1000 + (Math.random() < 0.4 ? hundredTail : 0);
     }
 
     const candidateMillionFloor = candidate >= 1000000 ? Math.floor(candidate / 1000000) : -2;
-    if (!recentAmounts.includes(candidate) && candidateMillionFloor !== lastMillionFloor) {
+    if (
+      candidate >= MIN_WITHDRAW_TSH &&
+      candidate <= 7999000 &&
+      !recentAmounts.slice(0, 8).includes(candidate) &&
+      candidateMillionFloor !== lastMillionFloor
+    ) {
       return candidate;
     }
   }
 
-  return 2750000;
+  return 119200;
 }
 
 function formatTzs(amount: number): string {
@@ -359,6 +270,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
   const lastTimeRef = useRef<string | undefined>(undefined);
   const recentAmountsRef = useRef<number[]>([]);
   const seenPairsRef = useRef<Set<string> | null>(null);
+  const forceNormalAfterMillionRef = useRef<number>(0);
 
   // Real approved member payouts state (from non-PII Firestore public_payouts)
   const realPoolRef = useRef<RealPublicPayout[]>([]);
@@ -366,7 +278,6 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
   const announcedRealIdsRef = useRef<Set<string>>(new Set());
   const initialSnapshotDoneRef = useRef(false);
   const realRotationDeckRef = useRef<RealPublicPayout[]>([]);
-  const burstRemainingRef = useRef<number>(Math.random() < 0.5 ? 2 : 0);
 
   // Live subscription to approved member payouts
   useEffect(() => {
@@ -393,7 +304,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
               createdAtMs,
             };
           })
-          .filter((item) => item.memberName.length >= 2 && item.amount > 0)
+          .filter((item) => item.memberName.length >= 2 && item.amount >= MIN_WITHDRAW_TSH)
           .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
         realPoolRef.current = list;
@@ -401,7 +312,6 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
 
         if (!initialSnapshotDoneRef.current) {
           initialSnapshotDoneRef.current = true;
-          // Seed latest unseen real payouts (up to 3) so already-approved members also appear
           for (const item of list.slice(0, 3)) {
             if (!announcedRealIdsRef.current.has(item.id)) {
               announcedRealIdsRef.current.add(item.id);
@@ -411,7 +321,6 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
           return;
         }
 
-        // Any newly approved payout while user is live gets immediate priority
         for (const item of list) {
           if (!announcedRealIdsRef.current.has(item.id)) {
             announcedRealIdsRef.current.add(item.id);
@@ -455,10 +364,25 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
       place: null,
       amount: real.amount,
       timeLabel: liveArrival ? 'Sasa hivi' : formatRealTimeLabel(real.createdAtMs),
-      isLargeHighlight: real.amount >= 2000000,
+      isLargeHighlight: real.amount >= 1000000,
     });
 
-    const createMixedNotice = (preferMillionAfterQuietPause: boolean): PayoutNotice => {
+    const pickNextBracket = (): AmountBracket => {
+      if (forceNormalAfterMillionRef.current > 0) {
+        forceNormalAfterMillionRef.current -= 1;
+        const r = Math.random();
+        return r < 0.48 ? 'small' : r < 0.82 ? 'medium' : 'upper_mid';
+      }
+
+      const candidate = drawFromDeck(bracketDeckRef, BALANCED_BRACKET_DECK, lastBracketRef.current);
+      if (candidate.startsWith('mill_')) {
+        // After any 1M–7M drop, follow with 2–4 natural non-million payouts so millions never cluster
+        forceNormalAfterMillionRef.current = randomInt(2, 4);
+      }
+      return candidate;
+    };
+
+    const createMixedNotice = (): PayoutNotice => {
       // 1. Live or newly arrived real approved referral member payout always goes first
       const liveReal = priorityQueueRef.current.shift();
       if (liveReal) {
@@ -466,7 +390,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
       }
 
       // 2. Periodically feature existing real approved members alongside the live stream
-      if (realPoolRef.current.length > 0 && Math.random() < 0.34) {
+      if (realPoolRef.current.length > 0 && Math.random() < 0.28) {
         if (realRotationDeckRef.current.length === 0) {
           realRotationDeckRef.current = shuffleArray(realPoolRef.current);
         }
@@ -479,7 +403,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
       const seen = seenPairsRef.current ?? new Set<string>();
       let fullName = '';
 
-      for (let i = 0; i < 15; i += 1) {
+      for (let i = 0; i < 18; i += 1) {
         const first = drawFromDeck(firstDeckRef, FIRST_NAMES, lastFirstRef.current);
         let surname = drawFromDeck(surnameDeckRef, SURNAMES, lastSurnameRef.current);
         if (first.toLowerCase() === surname.toLowerCase()) {
@@ -501,13 +425,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
       const place = drawFromDeck(placeDeckRef, PLACES, lastPlaceRef.current);
       lastPlaceRef.current = place;
 
-      let bracket = drawFromDeck(bracketDeckRef, BRACKET_SCHEDULE, lastBracketRef.current);
-      if (preferMillionAfterQuietPause && Math.random() < 0.35) {
-        const millChoices: AmountBracket[] = ['mill_2_3', 'mill_4_5', 'mill_6_7'].filter(
-          (b): b is AmountBracket => b !== lastBracketRef.current,
-        );
-        bracket = millChoices[Math.floor(Math.random() * millChoices.length)] ?? bracket;
-      }
+      const bracket = pickNextBracket();
       lastBracketRef.current = bracket;
 
       const amount = generateDynamicAmount(bracket, recentAmountsRef.current);
@@ -525,42 +443,37 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
         place,
         amount,
         timeLabel,
-        isLargeHighlight: amount >= 2000000,
+        isLargeHighlight: amount >= 1000000,
       };
     };
 
-    const scheduleNext = (delayMs: number, afterQuietPause: boolean) => {
+    const scheduleNext = (delayMs: number) => {
       nextTimer = window.setTimeout(() => {
         if (cancelled) return;
-        const nextItem = createMixedNotice(afterQuietPause);
+        const nextItem = createMixedNotice();
         setNotice(nextItem);
         playNotificationChime();
 
-        const isBurstMode = burstRemainingRef.current > 0;
-        const visibleDuration = isBurstMode
-          ? Math.round(2400 + Math.random() * 700)
-          : nextItem.isLargeHighlight
-            ? Math.round(3100 + Math.random() * 800)
-            : Math.round(2700 + Math.random() * 700);
+        // Crisp readable duration (~3.0s - 3.9s)
+        const visibleDuration = nextItem.isLargeHighlight
+          ? Math.round(3400 + Math.random() * 500)
+          : Math.round(2900 + Math.random() * 700);
 
         hideTimer = window.setTimeout(() => {
           if (cancelled) return;
           setNotice(null);
 
-          if (burstRemainingRef.current > 0) {
-            burstRemainingRef.current -= 1;
-            const burstGap = Math.round(350 + Math.random() * 750);
-            scheduleNext(burstGap, false);
-          } else {
-            const shortPauseMs = Math.round(1600 + Math.random() * 1900);
-            burstRemainingRef.current = Math.random() < 0.65 ? Math.floor(Math.random() * 3) + 2 : 1;
-            scheduleNext(shortPauseMs, true);
-          }
+          // Brisk, natural interval (~2.2s - 4.2s typical, occasional 4.5s - 6.0s breather)
+          const isNormalGap = Math.random() < 0.8;
+          const nextDelay = isNormalGap
+            ? Math.round(2200 + Math.random() * 2000)
+            : Math.round(4400 + Math.random() * 1600);
+          scheduleNext(nextDelay);
         }, visibleDuration);
       }, delayMs);
     };
 
-    scheduleNext(Math.round(450 + Math.random() * 500), false);
+    scheduleNext(Math.round(700 + Math.random() * 500));
 
     return () => {
       cancelled = true;

@@ -28,6 +28,7 @@ import {
   rotateTillWebhookSecret,
   setTillSmsRecordStatus,
 } from './api/_tillSms.js';
+import { checkWelcomeSmsRateLimit, dispatchWelcomeSignupSms } from './api/_nuntioSms.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -704,6 +705,25 @@ async function startServer() {
     }
 
     res.json(match);
+  });
+
+  app.post('/api/till/welcome-sms', async (req: Request, res: Response) => {
+    if (!checkWelcomeSmsRateLimit(req)) {
+      res.status(429).json({ ok: false, error: 'Maombi mengi sana. Subiri kidogo.' });
+      return;
+    }
+    try {
+      const authHeader = req.headers.authorization;
+      const idToken =
+        typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+          ? authHeader.slice(7).trim()
+          : '';
+      const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 24) : '';
+      const result = await dispatchWelcomeSignupSms({ idToken, phone });
+      res.status(result.statusCode).json(result.body);
+    } catch {
+      res.status(200).json({ ok: false, error: 'Imeshindwa kutuma SMS ya karibu.' });
+    }
   });
 
   // --- Admin Control Center API Routes ---
