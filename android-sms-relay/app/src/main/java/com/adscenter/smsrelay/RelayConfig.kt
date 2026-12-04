@@ -21,7 +21,7 @@ object RelayConfig {
     private const val KEY_SENT_HASHES = "sent_hashes"
 
     const val DEFAULT_WEBHOOK_URL =
-        "https://ais-pre-li3rgbgwd2mpjqueacg5el-565222621200.europe-west2.run.app/api/till/sms-webhook"
+        "https://adscenter.vercel.app/api/till/sms-webhook"
 
     private val executor = Executors.newSingleThreadExecutor()
 

@@ -270,6 +270,9 @@ export function RegisterAccountModal({
   const [tillNetwork, setTillNetwork] = useState<TillNetworkId>('vodacom');
   const [tillReference, setTillReference] = useState('');
 
+  const cleanCapturedRef = normalizeUsername(capturedRef);
+  const hasLockedInvite = Boolean(cleanCapturedRef);
+
   const voice = useVoiceTutorial<AccountCueTarget>();
   const { sheetRef, hasOrigin, initialDelta, exitDelta, closingPulseOrigin } = useOriginSheet(
     open,
@@ -304,7 +307,7 @@ export function RegisterAccountModal({
       setUsername(seedHandle.length >= 3 ? seedHandle : `${seedHandle}255`);
       setEmailInput(defaultEmail?.trim() || '');
       setPhoneInput('');
-      setInviteCode(capturedRef);
+      setInviteCode(cleanCapturedRef);
       setSelectedPkg('pro');
       setEditingProfile(false);
     } else {
@@ -313,14 +316,17 @@ export function RegisterAccountModal({
       setEmailInput('');
       setPhoneInput('');
       setPassword('');
-      setInviteCode(capturedRef);
+      setInviteCode(cleanCapturedRef);
+      if (hasLockedInvite) {
+        setAuthTab('register');
+      }
       setLoginIdentifier('');
       setLoginPassword('');
       setSelectedPkg('pro');
       setUpgradeTargetPkg(null);
       setEditingProfile(false);
     }
-  }, [open, profile, needsProfileSetup, defaultDisplayName, defaultEmail, capturedRef]);
+  }, [open, profile, needsProfileSetup, defaultDisplayName, defaultEmail, cleanCapturedRef, hasLockedInvite]);
 
   const activePackage = useMemo(
     () => getPackageById(profile?.packageId ?? selectedPkg),
@@ -353,7 +359,7 @@ export function RegisterAccountModal({
     const trimmedName = fullName.trim();
     const cleanUser = normalizeUsername(username);
     const normalizedPhone = normalizeTzPhone(phoneInput);
-    const cleanInvite = normalizeUsername(inviteCode);
+    const cleanInvite = normalizeUsername(cleanCapturedRef || inviteCode);
 
     if (trimmedName.length < 2) {
       setFormError('Tafadhali weka jina lako kamili (angalau herufi 2).');
@@ -1917,34 +1923,58 @@ export function RegisterAccountModal({
                         </label>
                       )}
 
-                      {/* Optional Referral Invite Code */}
-                      {!editingProfile && (
-                        <label
-                          htmlFor="reg-invite"
-                          className={`flex min-h-[56px] items-center gap-3.5 px-4 py-2.5 focus-within:bg-[#F8FAFF] ${
-                            !needsProfileSetup ? 'border-b border-slate-100' : ''
-                          }`}
-                        >
-                          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#EEF3FC] text-[#155EEF]">
-                            <Users className="size-4" aria-hidden="true" />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <span className="block text-[11px] font-semibold text-slate-500">
-                              Username ya Aliyekualika (Hiari)
+                      {/* Locked Referral Inviter (when arrived via shared link) or Optional Manual Code */}
+                      {!editingProfile &&
+                        (hasLockedInvite ? (
+                          <div
+                            aria-label={`Umealikwa na @${cleanCapturedRef} (Imefungwa)`}
+                            className={`flex min-h-[56px] select-none items-center gap-3.5 bg-[#F7FAFF] px-4 py-2.5 ${
+                              !needsProfileSetup ? 'border-b border-slate-100' : ''
+                            }`}
+                          >
+                            <span className="grid size-9 shrink-0 place-items-center rounded-full bg-emerald-100 text-emerald-700">
+                              <Users className="size-4" aria-hidden="true" />
                             </span>
-                            <input
-                              id="reg-invite"
-                              type="text"
-                              autoCapitalize="none"
-                              autoCorrect="off"
-                              value={inviteCode}
-                              onChange={(e) => setInviteCode(normalizeUsername(e.target.value))}
-                              placeholder="Mfano: demo30 (kama umealikwa)"
-                              className="mt-0.5 w-full bg-transparent font-mono text-[15px] font-semibold text-[#0A192F] outline-none placeholder:font-sans placeholder:font-normal placeholder:text-slate-400"
-                            />
+                            <div className="min-w-0 flex-1">
+                              <span className="block text-[11px] font-semibold text-slate-500">
+                                Aliyekualika (Kupitia Link)
+                              </span>
+                              <p className="mt-0.5 truncate font-mono text-[15px] font-bold text-[#0A192F]">
+                                @{cleanCapturedRef}
+                              </p>
+                            </div>
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
+                              <Lock className="size-3" aria-hidden="true" />
+                              <span>Imefungwa</span>
+                            </span>
                           </div>
-                        </label>
-                      )}
+                        ) : (
+                          <label
+                            htmlFor="reg-invite"
+                            className={`flex min-h-[56px] items-center gap-3.5 px-4 py-2.5 focus-within:bg-[#F8FAFF] ${
+                              !needsProfileSetup ? 'border-b border-slate-100' : ''
+                            }`}
+                          >
+                            <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#EEF3FC] text-[#155EEF]">
+                              <Users className="size-4" aria-hidden="true" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <span className="block text-[11px] font-semibold text-slate-500">
+                                Username ya Aliyekualika (Hiari)
+                              </span>
+                              <input
+                                id="reg-invite"
+                                type="text"
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                value={inviteCode}
+                                onChange={(e) => setInviteCode(normalizeUsername(e.target.value))}
+                                placeholder="Mfano: demo30 (kama umealikwa)"
+                                className="mt-0.5 w-full bg-transparent font-mono text-[15px] font-semibold text-[#0A192F] outline-none placeholder:font-sans placeholder:font-normal placeholder:text-slate-400"
+                              />
+                            </div>
+                          </label>
+                        ))}
 
                       {/* Password */}
                       {!editingProfile && !needsProfileSetup && (

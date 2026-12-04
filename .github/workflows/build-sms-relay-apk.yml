@@ -11,6 +11,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -42,3 +44,15 @@ jobs:
           name: AdsCenter-SMS-Relay-APK
           path: android-sms-relay/AdsCenter-SMS-Relay.apk
           retention-days: 90
+
+      - name: Publish direct APK download on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view sms-relay-latest >/dev/null 2>&1; then
+            gh release upload sms-relay-latest android-sms-relay/AdsCenter-SMS-Relay.apk --clobber
+          else
+            gh release create sms-relay-latest android-sms-relay/AdsCenter-SMS-Relay.apk \
+              --title "AdsCenter SMS Relay APK" \
+              --notes "App ya Android ya ku-forward SMS za malipo ya Lipa Namba kwenda AdsCenter Admin moja kwa moja."
+          fi

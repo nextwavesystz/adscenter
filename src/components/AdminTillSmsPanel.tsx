@@ -592,9 +592,12 @@ export function AdminTillSmsPanel({
                       </p>
                       <ul className="mt-1 list-disc space-y-1 pl-4 text-emerald-900/95">
                         <li>
-                          <strong>APK Yako Binafsi (GitHub Actions):</strong> Ukishasukuma repo kwenda
-                          GitHub, fungua tab ya <em>Actions &rarr; Build AdsCenter SMS Relay APK</em>{' '}
-                          udownload APK yako bure, uweke <em>URL Kamili</em> hapo chini!
+                          <strong>APK Yako Binafsi (GitHub Releases / Actions):</strong> Ukishasukuma
+                          mabadiliko kwenda GitHub, fungua GitHub repo yako &rarr; sehemu ya{' '}
+                          <em>Releases (AdsCenter SMS Relay APK)</em> au{' '}
+                          <em>Actions &rarr; Build AdsCenter SMS Relay APK</em> upakue faili la{' '}
+                          <span className="font-mono font-semibold">AdsCenter-SMS-Relay.apk</span>{' '}
+                          bure, kisha uweke <em>URL Kamili</em> hapo chini!
                         </li>
                         <li>
                           <strong>Play Store Haraka Leo Usiku (Automate - LlamaLab):</strong> Pakua{' '}
@@ -688,6 +691,12 @@ export function AdminTillSmsPanel({
                         {showSecret ? fullWebhookUrl : `${webhookBaseUrl}?secret=••••••••`}
                       </p>
                     </div>
+                    {!envLocked && typeof window !== 'undefined' && !window.location.hostname.includes('localhost') && !window.location.hostname.includes('run.app') && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] leading-relaxed text-amber-900">
+                        <strong>Muhimu (Vercel):</strong> Nakili <em>Secret Key</em> hapo juu uiweke kama{' '}
+                        <span className="font-mono font-bold">SMS_WEBHOOK_SECRET</span> kwenye Vercel Environment Variables kisha Redeploy ili isibadilike seva ikiamka upya.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

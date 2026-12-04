@@ -80,7 +80,19 @@ export interface TeamMemberRecord {
 }
 
 export function formatMemberReferralLink(username: string): string {
-  return `https://adcentertz.com/ref/${normalizeUsername(username)}`;
+  const clean = normalizeUsername(username);
+  if (typeof window !== 'undefined') {
+    const { origin, hostname } = window.location;
+    if (
+      /^https?:\/\//i.test(origin) &&
+      !hostname.includes('localhost') &&
+      !hostname.includes('127.0.0.1') &&
+      !hostname.includes('run.app')
+    ) {
+      return `${origin.replace(/\/+$/, '')}/ref/${clean}`;
+    }
+  }
+  return `https://adscentertz.site/ref/${clean}`;
 }
 
 const LOCAL_WALLET_KEY = 'adscenter_wallet_v2';
@@ -129,7 +141,7 @@ function captureUrlRef(): string {
   try {
     const params = new URLSearchParams(window.location.search);
     const queryRef = params.get('ref');
-    const pathMatch = window.location.pathname.match(/\/ref\/([a-zA-Z0-9_]+)/i);
+    const pathMatch = window.location.pathname.match(/\/ref\/([^/?#]+)/i);
     const rawRef = queryRef || (pathMatch ? pathMatch[1] : '');
     if (rawRef) {
       const clean = normalizeUsername(rawRef);
@@ -368,7 +380,7 @@ export function useMemberSession() {
           username: String(d.username ?? ''),
           fullName: String(d.fullName ?? ''),
           phone: String(d.phone ?? ''),
-          email: String(d.email ?? `${String(d.username ?? 'member')}@adcentertz.com`),
+          email: String(d.email ?? `${String(d.username ?? 'member')}@adscentertz.site`),
           packageId: (d.packageId as PackageId) ?? 'starter',
           activationStatus:
             (d.activationStatus as TeamMemberRecord['activationStatus']) ?? 'unpaid',
@@ -485,14 +497,14 @@ export function useMemberSession() {
       const contactEmail =
         /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)
           ? trimmedEmail
-          : authEmailFallback || `${cleanUsername}@adcentertz.com`;
+          : authEmailFallback || `${cleanUsername}@adscentertz.site`;
 
       let validParentCode: string | undefined;
       let upline1Uid: string | undefined;
       let upline2Uid: string | undefined;
       let upline3Uid: string | undefined;
 
-      const rawInvite = normalizeUsername(payload.invitedByCode ?? capturedRef);
+      const rawInvite = normalizeUsername(capturedRef || payload.invitedByCode || '');
       if (rawInvite && rawInvite !== cleanUsername && rawInvite.length >= 3) {
         try {
           const ref1Snap = await getDoc(doc(db, 'referrals', rawInvite));
