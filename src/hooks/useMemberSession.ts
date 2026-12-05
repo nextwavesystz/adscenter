@@ -52,6 +52,7 @@ export interface MemberProfile {
   balance: number;
   watchedIds: number[];
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface CommissionRecord {
@@ -311,6 +312,7 @@ export function useMemberSession() {
             ? data.watchedIds.filter((id): id is number => typeof id === 'number')
             : [],
           createdAt: timestampToIso(data.createdAt),
+          updatedAt: timestampToIso(data.updatedAt ?? data.createdAt),
         });
       },
       (error) => {
@@ -444,6 +446,39 @@ export function useMemberSession() {
       unsubTeam3();
     };
   }, [authReady, firebaseUser]);
+
+  // Lightweight once-per-day activity touch (Tanzania EAT) so Today Active Users reflects logins/visits too
+  const activityPingedDayRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!auth.currentUser || !profile) return;
+    const eatFormatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Dar_es_Salaam',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const todayKey = eatFormatter.format(new Date());
+    const pingMarker = `${profile.uid}:${todayKey}`;
+    if (activityPingedDayRef.current === pingMarker) return;
+
+    const lastUpdatedDate = profile.updatedAt ? new Date(profile.updatedAt) : null;
+    const lastUpdatedKey =
+      lastUpdatedDate && !Number.isNaN(lastUpdatedDate.getTime())
+        ? eatFormatter.format(lastUpdatedDate)
+        : '';
+
+    if (lastUpdatedKey === todayKey) {
+      activityPingedDayRef.current = pingMarker;
+      return;
+    }
+
+    activityPingedDayRef.current = pingMarker;
+    void updateDoc(doc(db, 'users', auth.currentUser.uid), {
+      updatedAt: serverTimestamp(),
+    }).catch(() => {
+      // Non-blocking activity ping
+    });
+  }, [profile]);
 
   // Atomically claim any earned referral commissions into user's wallet
   useEffect(() => {

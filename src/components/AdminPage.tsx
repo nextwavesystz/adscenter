@@ -164,15 +164,33 @@ function maskPublicPhone(rawPhone: string): string {
   return `+255 ${normalized.slice(3, 6)}...${normalized.slice(-3)}`;
 }
 
-function formatDateTime(iso: string): string {
+const EAT_TIME_ZONE = 'Africa/Dar_es_Salaam';
+
+function toEatDateKey(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: EAT_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function formatDateTime(iso?: string): string {
+  if (!iso) return '-';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '-';
-  return date.toLocaleString('sw-TZ', {
+  return date.toLocaleString('en-GB', {
+    timeZone: EAT_TIME_ZONE,
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
   });
 }
 
@@ -261,10 +279,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
 
   // Workspace tabs & filters
   const [activeTab, setActiveTab] = useState<
-    'members' | 'withdrawals' | 'referral_balances' | 'commissions'
+    'members' | 'referral_balances' | 'system_earnings' | 'today_active' | 'withdrawals' | 'commissions'
   >('members');
   const [searchQuery, setSearchQuery] = useState('');
   const [memberFilter, setMemberFilter] = useState<'all' | 'active' | 'pending'>('all');
+  const [todayFilter, setTodayFilter] = useState<'all_active' | 'joined_today' | 'paid_today'>('all_active');
+  const [systemPkgFilter, setSystemPkgFilter] = useState<'all' | PackageId>('all');
   const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'approved'>('pending');
   const [referralFilter, setReferralFilter] = useState<'earners' | 'owed' | 'paid' | 'all'>('earners');
   const [referralModalOpen, setReferralModalOpen] = useState(false);
@@ -418,6 +438,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
               ? d.watchedIds.filter((id): id is number => typeof id === 'number')
               : [],
             createdAt: tsToIso(d.createdAt),
+            updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
           };
         });
         list.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
@@ -556,8 +577,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const stats = useMemo(() => {
     let activeCount = 0;
     let totalBalance = 0;
+    let totalPackageRevenue = 0;
     for (const m of members) {
-      if (m.activationStatus === 'active') activeCount += 1;
+      if (m.activationStatus === 'active') {
+        activeCount += 1;
+        totalPackageRevenue += getPackageById(m.packageId).priceTsh;
+      }
       totalBalance += m.balance;
     }
     let pendingWithdrawCount = 0;
@@ -580,6 +605,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       activeCount,
       pendingCount: members.length - activeCount,
       totalBalance,
+      totalPackageRevenue,
       pendingWithdrawCount,
       pendingWithdrawSum,
       totalCommissionSum,
@@ -671,8 +697,20 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     let earnersCount = 0;
     let owedCount = 0;
     let paidCount = 0;
+    let invitersCount = 0;
+    let invitedMembersTotal = 0;
+    let invitedActiveCount = 0;
+    let invitedRevenueSum = 0;
 
     for (const m of members) {
+      if ((m.invitedByCode ?? '').trim().length > 0) {
+        invitedMembersTotal += 1;
+        if (m.activationStatus === 'active') {
+          invitedActiveCount += 1;
+          invitedRevenueSum += getPackageById(m.packageId).priceTsh;
+        }
+      }
+
       const ledgerSum = commSumByUid.get(m.uid) ?? 0;
       const totalReferralEarned = Math.max(m.commissionEarned, ledgerSum);
       const rawApproved = approvedPaidByUid.get(m.uid) ?? 0;
@@ -692,6 +730,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         total: 0,
         active: 0,
       };
+      if (direct.total > 0) invitersCount += 1;
       const commissionTxCount = commCountByUid.get(m.uid) ?? 0;
 
       if (totalReferralEarned > 0) {
@@ -738,8 +777,180 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       earnersCount,
       owedCount,
       paidCount,
+      invitersCount,
+      invitedMembersTotal,
+      invitedActiveCount,
+      invitedRevenueSum,
     };
   }, [members, commissions, withdrawals, stats.totalCommissionSum]);
+
+  const todayActiveData = useMemo(() => {
+    const todayKey = toEatDateKey(new Date().toISOString());
+    const latestActivityByUid = new Map<string, string>();
+    const bumpActivity = (uid: string, iso?: string) => {
+      if (!uid || !iso || toEatDateKey(iso) !== todayKey) return;
+      const prev = latestActivityByUid.get(uid);
+      if (!prev || new Date(iso).getTime() > new Date(prev).getTime()) {
+        latestActivityByUid.set(uid, iso);
+      }
+    };
+
+    for (const w of withdrawals) {
+      bumpActivity(w.userId, w.createdAt);
+    }
+    for (const c of commissions) {
+      bumpActivity(c.buyerUid, c.createdAt);
+      bumpActivity(c.recipientUid, c.createdAt);
+    }
+
+    const referralByUid = new Map<string, ReferralBalanceRow>();
+    for (const r of referralBalanceData.rows) {
+      referralByUid.set(r.member.uid, r);
+    }
+
+    const activeRows: Array<{
+      member: MemberProfile;
+      joinedToday: boolean;
+      lastActiveIso: string;
+      totalReferralEarned: number;
+      owedBalance: number;
+      directInviteCount: number;
+    }> = [];
+
+    let joinedTodayCount = 0;
+    let activePaidTodayCount = 0;
+    let joinedTodayPaidCount = 0;
+    let todayPackageRevenue = 0;
+
+    for (const m of members) {
+      const joinedToday = toEatDateKey(m.createdAt) === todayKey;
+      bumpActivity(m.uid, m.createdAt);
+      bumpActivity(m.uid, m.updatedAt);
+
+      const lastActiveIso = latestActivityByUid.get(m.uid);
+      if (!joinedToday && !lastActiveIso) continue;
+
+      if (joinedToday) {
+        joinedTodayCount += 1;
+        if (m.activationStatus === 'active') {
+          joinedTodayPaidCount += 1;
+          todayPackageRevenue += getPackageById(m.packageId).priceTsh;
+        }
+      }
+      if (m.activationStatus === 'active') {
+        activePaidTodayCount += 1;
+      }
+
+      const refRow = referralByUid.get(m.uid);
+      activeRows.push({
+        member: m,
+        joinedToday,
+        lastActiveIso: lastActiveIso || m.updatedAt || m.createdAt || new Date().toISOString(),
+        totalReferralEarned: refRow?.totalReferralEarned ?? m.commissionEarned,
+        owedBalance: refRow?.owedBalance ?? (payableCommissionByUid.get(m.uid) ?? 0),
+        directInviteCount: refRow?.directInviteCount ?? 0,
+      });
+    }
+
+    activeRows.sort(
+      (a, b) => new Date(b.lastActiveIso).getTime() - new Date(a.lastActiveIso).getTime(),
+    );
+
+    return {
+      todayKey,
+      rows: activeRows,
+      activeTodayCount: activeRows.length,
+      joinedTodayCount,
+      activePaidTodayCount,
+      joinedTodayPaidCount,
+      todayPackageRevenue,
+    };
+  }, [members, withdrawals, commissions, referralBalanceData.rows, payableCommissionByUid]);
+
+  const systemEarningsData = useMemo(() => {
+    const todayKey = toEatDateKey(new Date().toISOString());
+    const tierBuckets = new Map<
+      PackageId,
+      {
+        pkgId: PackageId;
+        name: string;
+        priceTsh: number;
+        commissionPoolPerMember: number;
+        systemEarningPerMember: number;
+        activeCount: number;
+        totalRevenue: number;
+        totalCommissionPool: number;
+        totalSystemEarning: number;
+      }
+    >();
+
+    for (const pkg of PAYMENT_PACKAGES) {
+      const commissionPoolPerMember =
+        pkg.commissions.level1 + pkg.commissions.level2 + pkg.commissions.level3;
+      const systemEarningPerMember = Math.max(0, pkg.priceTsh - commissionPoolPerMember);
+      tierBuckets.set(pkg.id, {
+        pkgId: pkg.id,
+        name: pkg.name,
+        priceTsh: pkg.priceTsh,
+        commissionPoolPerMember,
+        systemEarningPerMember,
+        activeCount: 0,
+        totalRevenue: 0,
+        totalCommissionPool: 0,
+        totalSystemEarning: 0,
+      });
+    }
+
+    const activeMemberRows: Array<{
+      member: MemberProfile;
+      priceTsh: number;
+      commissionPool: number;
+      systemEarning: number;
+    }> = [];
+
+    let totalSystemEarnings = 0;
+    let totalCommissionPool = 0;
+    let todaySystemEarnings = 0;
+
+    for (const m of members) {
+      if (m.activationStatus !== 'active') continue;
+      const bucket = tierBuckets.get(m.packageId) ?? tierBuckets.get('starter')!;
+      bucket.activeCount += 1;
+      bucket.totalRevenue += bucket.priceTsh;
+      bucket.totalCommissionPool += bucket.commissionPoolPerMember;
+      bucket.totalSystemEarning += bucket.systemEarningPerMember;
+
+      totalSystemEarnings += bucket.systemEarningPerMember;
+      totalCommissionPool += bucket.commissionPoolPerMember;
+
+      if (toEatDateKey(m.createdAt) === todayKey) {
+        todaySystemEarnings += bucket.systemEarningPerMember;
+      }
+
+      activeMemberRows.push({
+        member: m,
+        priceTsh: bucket.priceTsh,
+        commissionPool: bucket.commissionPoolPerMember,
+        systemEarning: bucket.systemEarningPerMember,
+      });
+    }
+
+    const tiers = PAYMENT_PACKAGES.map((pkg) => tierBuckets.get(pkg.id)!);
+    const actualNetAfterCommissions = Math.max(
+      0,
+      stats.totalPackageRevenue - referralBalanceData.totalReferralCommissions,
+    );
+
+    return {
+      tiers,
+      activeMemberRows,
+      activeCount: activeMemberRows.length,
+      totalSystemEarnings,
+      totalCommissionPool,
+      todaySystemEarnings,
+      actualNetAfterCommissions,
+    };
+  }, [members, stats.totalPackageRevenue, referralBalanceData.totalReferralCommissions]);
 
   const filterReferralRows = useCallback(
     (queryStr: string) => {
@@ -2035,57 +2246,100 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 </button>
               </div>
             )}
-            {/* Live Database KPI Strip */}
-            <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-              <div className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                  <span>Wanachama Wote</span>
-                  <Users className="size-4 text-[#155EEF]" aria-hidden="true" />
+            {/* Live Database KPI Strip (Brief ya Mapato, System Earnings, Active Leo & Referral Balances) */}
+            <section className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-5">
+              <div className="col-span-2 flex flex-col justify-between rounded-[22px] border border-emerald-300/80 bg-gradient-to-br from-[#0A1931] to-[#112A54] p-4 text-white shadow-sm md:col-span-1">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-semibold text-sky-200">
+                    <span>System Earnings</span>
+                    <TrendingUp className="size-4 text-emerald-400" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-300 tabular-nums">
+                    {formatTsh(systemEarningsData.totalSystemEarnings)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-blue-100/85">
+                    Baada ya L1–L3 · Leo: {formatTsh(systemEarningsData.todaySystemEarnings)}
+                  </p>
+                  <p className="mt-0.5 font-mono text-[10px] text-sky-200/80">
+                    20k: 3k · 30k: 4k · 50k: 6k ({systemEarningsData.activeCount} Active)
+                  </p>
                 </div>
-                <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
-                  {stats.totalMembers}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  {stats.activeCount} Active · {stats.pendingCount} Wanasubiri
-                </p>
-              </div>
-
-              <div className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                  <span>Salio la Wanachama</span>
-                  <Wallet className="size-4 text-[#155EEF]" aria-hidden="true" />
-                </div>
-                <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
-                  {formatTsh(stats.totalBalance)}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-500">Jumla ya Balance zilizopo</p>
-              </div>
-
-              <div className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                  <span>Toa Pesa Pending</span>
-                  <Clock3 className="size-4 text-amber-600" aria-hidden="true" />
-                </div>
-                <p className="mt-2 font-mono text-2xl font-extrabold text-amber-700 tabular-nums">
-                  {stats.pendingWithdrawCount}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Jumla: {formatTsh(stats.pendingWithdrawSum)}
-                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('system_earnings')}
+                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center rounded-xl bg-emerald-500 px-2.5 py-1.5 text-[11px] font-extrabold text-[#041225] transition hover:bg-emerald-400"
+                >
+                  Hesabu za System →
+                </button>
               </div>
 
               <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
                 <div>
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                    <span>Kamisheni Zote</span>
+                    <span>Wanachama Wote</span>
+                    <Users className="size-4 text-[#155EEF]" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
+                    {stats.totalMembers}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {stats.activeCount} Active · {stats.pendingCount} Wanasubiri
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-[#155EEF]">
+                    Mauzo: {formatTsh(stats.totalPackageRevenue)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('members')}
+                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center rounded-xl bg-[#EEF3FC] px-2.5 py-1.5 text-[11px] font-bold text-[#155EEF] transition hover:bg-[#155EEF] hover:text-white"
+                >
+                  Ona Wanachama ({stats.totalMembers})
+                </button>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                    <span>Today Active Users</span>
+                    <Activity className="size-4 text-[#155EEF]" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
+                    {todayActiveData.activeTodayCount}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {todayActiveData.joinedTodayCount} Wamejoin Leo · {todayActiveData.activePaidTodayCount} Paid
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-emerald-700">
+                    Waliojiunga & Kulipa Leo: {todayActiveData.joinedTodayPaidCount}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('today_active')}
+                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center gap-1 rounded-xl bg-sky-50 px-2.5 py-1.5 text-[11px] font-bold text-sky-900 transition hover:bg-[#155EEF] hover:text-white"
+                >
+                  <Activity className="size-3.5" aria-hidden="true" />
+                  <span>Today Active ({todayActiveData.activeTodayCount})</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                    <span>User Balances (Referral)</span>
                     <TrendingUp className="size-4 text-emerald-600" aria-hidden="true" />
                   </div>
                   <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
                     {formatTsh(referralBalanceData.totalReferralCommissions)}
                   </p>
                   <p className="mt-1 text-[11px] text-slate-500">
-                    Paid: {formatTsh(referralBalanceData.totalPaid)} · Referral Balances:{' '}
+                    Paid: {formatTsh(referralBalanceData.totalPaid)} · Balances:{' '}
                     {formatTsh(referralBalanceData.totalOwed)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-slate-700">
+                    Waliounganisha Referral: {referralBalanceData.invitersCount} (Timu:{' '}
+                    {referralBalanceData.invitedMembersTotal})
                   </p>
                 </div>
                 <button
@@ -2097,7 +2351,32 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-600 hover:text-white"
                 >
                   <Wallet className="size-3.5" aria-hidden="true" />
-                  <span>Referral Users Balances ({referralBalanceData.earnersCount})</span>
+                  <span>User Balances ({referralBalanceData.earnersCount})</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                    <span>Toa Pesa Pending</span>
+                    <Clock3 className="size-4 text-amber-600" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-extrabold text-amber-700 tabular-nums">
+                    {stats.pendingWithdrawCount}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Jumla ya Referral: {formatTsh(stats.pendingWithdrawSum)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWithdrawalFilter('pending');
+                    setActiveTab('withdrawals');
+                  }}
+                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center rounded-xl bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 transition hover:bg-amber-600 hover:text-white"
+                >
+                  Kagua Maombi ({stats.pendingWithdrawCount})
                 </button>
               </div>
             </section>
@@ -2114,12 +2393,20 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     [
                       { id: 'members', label: `Wanachama (${members.length})` },
                       {
-                        id: 'withdrawals',
-                        label: `Toa Pesa (${stats.pendingWithdrawCount})`,
+                        id: 'system_earnings',
+                        label: `System Earnings (${formatTsh(systemEarningsData.totalSystemEarnings)})`,
                       },
                       {
                         id: 'referral_balances',
-                        label: `Referral Users Balances (${referralBalanceData.earnersCount})`,
+                        label: `User Balances (${referralBalanceData.earnersCount})`,
+                      },
+                      {
+                        id: 'today_active',
+                        label: `Today Active (${todayActiveData.activeTodayCount})`,
+                      },
+                      {
+                        id: 'withdrawals',
+                        label: `Toa Pesa (${stats.pendingWithdrawCount})`,
                       },
                       { id: 'commissions', label: `Kamisheni (${commissions.length})` },
                     ] as const
@@ -2244,9 +2531,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                       <Phone className="size-3.5 text-slate-400" aria-hidden="true" />
                                       {formatPhone(m.phone)}
                                     </span>
-                                    <span>Balance: {formatTsh(m.balance)}</span>
-                                    <span>Profit: {formatTsh(m.profit)}</span>
-                                    <span>Video: {m.watchedIds.length}</span>
+                                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-slate-700">
+                                      <Clock3 className="size-3.5 text-slate-400" aria-hidden="true" />
+                                      Amejoin: {formatDateTime(m.createdAt)}
+                                    </span>
+                                    <span>Referral: {formatTsh(m.commissionEarned)}</span>
                                     <span className="inline-flex items-center gap-1 font-semibold text-[#155EEF]">
                                       <GitBranch className="size-3.5" aria-hidden="true" />
                                       {m.invitedByCode
@@ -2743,7 +3032,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       transition={OS_SPRING_SOFT}
                       className="mt-4 space-y-4"
                     >
-                      <div className="grid gap-3 sm:grid-cols-3">
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
                           <p className="text-[11px] font-semibold text-slate-500">
                             Total Referral Commissions
@@ -2752,7 +3041,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             {formatTsh(referralBalanceData.totalReferralCommissions)}
                           </p>
                           <p className="mt-0.5 text-[11px] text-slate-500">
-                            Jumla ya kamisheni zote (Level 1–3)
+                            Kamisheni za Referral pekee (L1–L3)
                           </p>
                         </div>
 
@@ -2776,8 +3065,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             {formatTsh(referralBalanceData.totalOwed)}
                           </p>
                           <p className="mt-0.5 text-[11px] text-amber-900/80">
-                            Bado hazijatolewa · Pending review:{' '}
+                            Bado hazijatolewa · Pending:{' '}
                             {formatTsh(referralBalanceData.totalPendingRequested)}
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                          <p className="text-[11px] font-semibold text-sky-900">
+                            Waliounganisha Referral
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-sky-900 tabular-nums">
+                            {referralBalanceData.invitersCount} Waalikaji
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-sky-900/80">
+                            Timu: {referralBalanceData.invitedMembersTotal} ({referralBalanceData.invitedActiveCount}{' '}
+                            Active · {formatTsh(referralBalanceData.invitedRevenueSum)})
                           </p>
                         </div>
                       </div>
@@ -2843,6 +3145,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                 </div>
                                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
                                   <span className="font-mono">{formatPhone(row.member.phone)}</span>
+                                  <span className="font-mono text-[11px]">
+                                    Amejoin: {formatDateTime(row.member.createdAt)}
+                                  </span>
                                   <span>Miamala ya Kamisheni: {row.commissionTxCount}</span>
                                   {row.pendingPayableSum > 0 && (
                                     <button
@@ -2884,6 +3189,375 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                     {formatTsh(row.owedBalance)}
                                   </p>
                                 </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </motion.div>
+                  );
+                })()}
+
+                {activeTab === 'today_active' && (() => {
+                  const filteredTodayRows = todayActiveData.rows.filter((entry) => {
+                    if (todayFilter === 'joined_today' && !entry.joinedToday) return false;
+                    if (todayFilter === 'paid_today' && entry.member.activationStatus !== 'active') {
+                      return false;
+                    }
+                    return matchesMemberQuery(entry.member, searchQuery);
+                  });
+
+                  return (
+                    <motion.div
+                      key="tab-today-active"
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={OS_SPRING_SOFT}
+                      className="mt-4 space-y-4"
+                    >
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            Today Active Users ({todayActiveData.todayKey})
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
+                            {todayActiveData.activeTodayCount}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            Wote waliokuwa active leo (EAT)
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                          <p className="text-[11px] font-semibold text-sky-900">
+                            Wamejoin Leo
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-sky-900 tabular-nums">
+                            {todayActiveData.joinedTodayCount}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-sky-900/80">
+                            Paid Leo: {todayActiveData.joinedTodayPaidCount} ({formatTsh(todayActiveData.todayPackageRevenue)})
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                          <p className="text-[11px] font-semibold text-emerald-800">
+                            Active + Paid Leo
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
+                            {todayActiveData.activePaidTodayCount}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-emerald-800/80">
+                            Waliolipia na walio active leo
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                          <p className="text-[11px] font-semibold text-amber-900">
+                            Waliounganisha Referral
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-amber-800 tabular-nums">
+                            {referralBalanceData.invitersCount} Waalikaji
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-amber-900/80">
+                            Waliojiunga kwa Referral: {referralBalanceData.invitedMembersTotal} (
+                            {formatTsh(referralBalanceData.totalReferralCommissions)})
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(
+                          [
+                            {
+                              id: 'all_active',
+                              label: `Wote Active Leo (${todayActiveData.activeTodayCount})`,
+                            },
+                            {
+                              id: 'joined_today',
+                              label: `Wamejoin Leo (${todayActiveData.joinedTodayCount})`,
+                            },
+                            {
+                              id: 'paid_today',
+                              label: `Active + Paid (${todayActiveData.activePaidTodayCount})`,
+                            },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setTodayFilter(f.id)}
+                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                              todayFilter === f.id
+                                ? 'bg-[#155EEF] text-white'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {filteredTodayRows.length === 0 ? (
+                        <p className="py-10 text-center text-xs text-slate-500">
+                          Hakuna mtumiaji aliyepatikana kwa kundi hili leo.
+                        </p>
+                      ) : (
+                        <div className="max-h-[540px] space-y-2.5 overflow-y-auto pr-1">
+                          {filteredTodayRows.map((entry) => {
+                            const m = entry.member;
+                            const pkg = getPackageById(m.packageId);
+                            const isPaid = m.activationStatus === 'active';
+                            return (
+                              <div
+                                key={m.uid}
+                                className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
+                              >
+                                <div className="min-w-0 space-y-1.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono text-sm font-extrabold text-[#0A192F]">
+                                      @{m.username}
+                                    </span>
+                                    <span className="text-xs font-semibold text-slate-600">
+                                      ({m.fullName})
+                                    </span>
+                                    <span
+                                      className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                                        isPaid
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-amber-100 text-amber-900'
+                                      }`}
+                                    >
+                                      {isPaid ? `Active · ${pkg.name}` : `Inasubiri · ${pkg.name}`}
+                                    </span>
+                                    {entry.joinedToday && (
+                                      <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                                        Amejoin Leo
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                                    <span className="font-mono">{formatPhone(m.phone)}</span>
+                                    <span className="font-mono font-bold text-[#0A192F]">
+                                      Amejoin: {formatDateTime(m.createdAt)}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-sky-900">
+                                      Active ya Mwisho: {formatDateTime(entry.lastActiveIso)}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                                    <span className="inline-flex items-center gap-1 font-semibold text-[#155EEF]">
+                                      <GitBranch className="size-3.5" aria-hidden="true" />
+                                      {m.invitedByCode
+                                        ? `Chini ya: @${m.invitedByCode}`
+                                        : 'Mzizi (Hana Mwalikaji)'}
+                                    </span>
+                                    <span>Ameunga: {entry.directInviteCount}</span>
+                                  </div>
+                                </div>
+
+                                <div className="grid shrink-0 grid-cols-2 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right">
+                                  <div>
+                                    <p className="text-[10px] font-semibold text-slate-500">
+                                      Total Referral
+                                    </p>
+                                    <p className="font-mono text-xs font-bold text-[#0A192F] tabular-nums">
+                                      {formatTsh(entry.totalReferralEarned)}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="text-[10px] font-semibold text-amber-800">
+                                      Referral Balance
+                                    </p>
+                                    <p className="font-mono text-xs font-extrabold text-amber-700 tabular-nums">
+                                      {formatTsh(entry.owedBalance)}
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </motion.div>
+                  );
+                })()}
+
+                {activeTab === 'system_earnings' && (() => {
+                  const filteredActiveMembers = systemEarningsData.activeMemberRows.filter((item) => {
+                    if (systemPkgFilter !== 'all' && item.member.packageId !== systemPkgFilter) {
+                      return false;
+                    }
+                    return matchesMemberQuery(item.member, searchQuery);
+                  });
+
+                  return (
+                    <motion.div
+                      key="tab-system-earnings"
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={OS_SPRING_SOFT}
+                      className="mt-4 space-y-5"
+                    >
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <div className="rounded-2xl border border-emerald-300/70 bg-[#0A1931] p-4 text-white">
+                          <p className="text-[11px] font-semibold text-sky-200">
+                            Total System Earnings (Baada ya L1–L3)
+                          </p>
+                          <p className="mt-1 font-mono text-2xl font-extrabold text-emerald-300 tabular-nums">
+                            {formatTsh(systemEarningsData.totalSystemEarnings)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-blue-100/80">
+                            Kutoka wanachama {systemEarningsData.activeCount} Active
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-4">
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            Jumla ya Mauzo (Packages)
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
+                            {formatTsh(stats.totalPackageRevenue)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            Malipo ya L1–L3 (Max): {formatTsh(systemEarningsData.totalCommissionPool)}
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+                          <p className="text-[11px] font-semibold text-emerald-800">
+                            System Earnings Leo
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
+                            {formatTsh(systemEarningsData.todaySystemEarnings)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-emerald-800/80">
+                            Kwa waliolipia leo ({todayActiveData.joinedTodayPaidCount} Active leo)
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4">
+                          <p className="text-[11px] font-semibold text-sky-900">
+                            Salio Halisi Kwenye Mfumo
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-sky-900 tabular-nums">
+                            {formatTsh(systemEarningsData.actualNetAfterCommissions)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-sky-900/80">
+                            Mauzo minus kamisheni zilizotoka ({formatTsh(referralBalanceData.totalReferralCommissions)})
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 md:grid-cols-3">
+                        {systemEarningsData.tiers.map((tier) => (
+                          <div
+                            key={tier.pkgId}
+                            className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-4"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-display text-sm font-extrabold text-[#0A192F]">
+                                {tier.name} ({formatTsh(tier.priceTsh)})
+                              </span>
+                              <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 font-mono text-[11px] font-bold text-[#155EEF]">
+                                {tier.activeCount} Active
+                              </span>
+                            </div>
+
+                            <div className="mt-3 space-y-1.5 text-xs text-slate-600">
+                              <div className="flex items-center justify-between">
+                                <span>L1 + L2 + L3 (Kwa Mtu):</span>
+                                <span className="font-mono font-semibold text-slate-800">
+                                  {formatTsh(tier.commissionPoolPerMember)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between">
+                                <span>System Earning (Kwa Mtu):</span>
+                                <span className="font-mono font-bold text-emerald-700">
+                                  {formatTsh(tier.systemEarningPerMember)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between border-t border-slate-200 pt-1.5">
+                                <span className="font-bold text-[#0A192F]">Jumla ya Tier Hii:</span>
+                                <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
+                                  {formatTsh(tier.totalSystemEarning)}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(
+                          [
+                            { id: 'all', label: `Active Wote (${systemEarningsData.activeCount})` },
+                            ...systemEarningsData.tiers.map((t) => ({
+                              id: t.pkgId,
+                              label: `${t.priceTsh / 1000}k (${t.activeCount})`,
+                            })),
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setSystemPkgFilter(f.id)}
+                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                              systemPkgFilter === f.id
+                                ? 'bg-[#155EEF] text-white'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {filteredActiveMembers.length === 0 ? (
+                        <p className="py-10 text-center text-xs text-slate-500">
+                          Hakuna akaunti iliyothibitishwa (Active) kwenye kundi hili.
+                        </p>
+                      ) : (
+                        <div className="max-h-[480px] space-y-2.5 overflow-y-auto pr-1">
+                          {filteredActiveMembers.map((item) => (
+                            <div
+                              key={item.member.uid}
+                              className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-sm font-extrabold text-[#0A192F]">
+                                    @{item.member.username}
+                                  </span>
+                                  <span className="text-xs font-semibold text-slate-600">
+                                    ({item.member.fullName})
+                                  </span>
+                                  <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                                    {getPackageById(item.member.packageId).name} ({formatTsh(item.priceTsh)})
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                                  <span className="font-mono">{formatPhone(item.member.phone)}</span>
+                                  <span className="font-mono text-[11px]">
+                                    Amejoin: {formatDateTime(item.member.createdAt)}
+                                  </span>
+                                  <span>
+                                    L1–L3 Pool: {formatTsh(item.commissionPool)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="shrink-0 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-right">
+                                <p className="text-[10px] font-semibold text-emerald-800">
+                                  System Earning
+                                </p>
+                                <p className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
+                                  +{formatTsh(item.systemEarning)}
+                                </p>
                               </div>
                             </div>
                           ))}
@@ -2988,13 +3662,13 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
               <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
                 <div>
                   <p className="text-[11px] font-bold text-[#155EEF] uppercase">
-                    Hesabu za Kamisheni (Bila Video)
+                    Brief ya Mapato ya Referral (Bila Video)
                   </p>
                   <h2
                     id="referral-balances-modal-title"
                     className="font-display text-lg font-extrabold text-[#0A192F]"
                   >
-                    Referral Users Balances
+                    User Balances (Referral)
                   </h2>
                 </div>
                 <button
@@ -3008,7 +3682,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
               </header>
 
               <div className="flex-1 space-y-4 overflow-y-auto p-5">
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
                     <p className="text-[11px] font-semibold text-slate-500">
                       Total Referral Commissions
@@ -3042,6 +3716,19 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     </p>
                     <p className="mt-0.5 text-[11px] text-amber-900/80">
                       Bado hazijatolewa · Pending: {formatTsh(referralBalanceData.totalPendingRequested)}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                    <p className="text-[11px] font-semibold text-sky-900">
+                      Waliounganisha Referral
+                    </p>
+                    <p className="mt-1 font-mono text-xl font-extrabold text-sky-900 tabular-nums">
+                      {referralBalanceData.invitersCount} Waalikaji
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-sky-900/80">
+                      Timu: {referralBalanceData.invitedMembersTotal} ({referralBalanceData.invitedActiveCount}{' '}
+                      Active)
                     </p>
                   </div>
                 </div>
@@ -3128,6 +3815,10 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             </div>
                             <p className="text-xs text-slate-600">
                               <span className="font-mono">{formatPhone(row.member.phone)}</span>
+                              {' · '}
+                              <span className="font-mono text-[11px]">
+                                Amejoin: {formatDateTime(row.member.createdAt)}
+                              </span>
                               {' · '}
                               <span>Miamala: {row.commissionTxCount}</span>
                               {row.pendingPayableSum > 0 && (
