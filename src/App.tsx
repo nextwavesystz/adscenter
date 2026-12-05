@@ -32,7 +32,11 @@ import { formatSeconds, formatTsh, HERO_IMAGE } from './constants/config';
 import { getPackageById, type PackageId } from './constants/packages';
 import { DASHBOARD_THEMES, getDashboardTheme } from './constants/themes';
 import { VIDEO_CATEGORIES, VIDEO_TASKS, type VideoCategory, type VideoTask } from './data/videos';
-import { normalizeUsername, useMemberSession } from './hooks/useMemberSession';
+import {
+  normalizeUsername,
+  SESSION_HINT_KEY,
+  useMemberSession,
+} from './hooks/useMemberSession';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import {
   captureOriginPoint,
@@ -56,6 +60,15 @@ function hasReferralInCurrentUrl(): boolean {
     const pathMatch = window.location.pathname.match(/\/ref\/([^/?#]+)/i);
     const pRef = pathMatch ? normalizeUsername(pathMatch[1]) : '';
     return qRef.length >= 3 || pRef.length >= 3;
+  } catch {
+    return false;
+  }
+}
+
+function hasStoredSessionHint(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(SESSION_HINT_KEY) === '1';
   } catch {
     return false;
   }
@@ -161,9 +174,14 @@ export default function App() {
   });
   const [arrivedViaReferral] = useState<boolean>(hasReferralInCurrentUrl);
   const referralSheetOpenedRef = useRef(false);
-  const [showWelcome, setShowWelcome] = useState(() => !isAdminRoute && !hasReferralInCurrentUrl());
+  const autoSkippedWelcomeRef = useRef(false);
+  const [showWelcome, setShowWelcome] = useState(
+    () => !isAdminRoute && !hasReferralInCurrentUrl() && !hasStoredSessionHint(),
+  );
   const [activeView, setActiveView] = useState<'videos' | 'team'>('videos');
-  const [tourActive, setTourActive] = useState(() => !isAdminRoute && !hasReferralInCurrentUrl());
+  const [tourActive, setTourActive] = useState(
+    () => !isAdminRoute && !hasReferralInCurrentUrl() && !hasStoredSessionHint(),
+  );
   const [tourStep, setTourStep] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<'Zote' | VideoCategory>('Zote');
   const [searchQuery, setSearchQuery] = useState('');
@@ -186,6 +204,22 @@ export default function App() {
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isOnline = useOnlineStatus();
+
+  // Signed-in users returning or restoring session should land directly in Dashboard, never WelcomeScreen
+  useEffect(() => {
+    if (isAdminRoute || !authReady) return;
+    if (firebaseUser || profile) {
+      if (!autoSkippedWelcomeRef.current) {
+        autoSkippedWelcomeRef.current = true;
+        setShowWelcome(false);
+        setTourActive(false);
+      } else {
+        setShowWelcome(false);
+      }
+    } else {
+      autoSkippedWelcomeRef.current = false;
+    }
+  }, [isAdminRoute, authReady, firebaseUser, profile]);
 
   useEffect(() => {
     if (
@@ -1399,15 +1433,27 @@ export default function App() {
         capturedRef={capturedRef}
         profile={profile}
         onClose={() => setRegisterOpen(false)}
-        onSignUp={signUpWithUsername}
+        onSignUp={async (payload) => {
+          await signUpWithUsername(payload);
+          setShowWelcome(false);
+          setTourActive(false);
+        }}
         onSignIn={async (identifier, password) => {
           await signInWithUsername(identifier, password);
           setShowWelcome(false);
           setTourActive(false);
           setRegisterOpen(false);
         }}
-        onGoogleAuth={signInWithGoogle}
-        onCompleteGoogleProfile={completeGoogleProfile}
+        onGoogleAuth={async () => {
+          await signInWithGoogle();
+          setShowWelcome(false);
+          setTourActive(false);
+        }}
+        onCompleteGoogleProfile={async (payload) => {
+          await completeGoogleProfile(payload);
+          setShowWelcome(false);
+          setTourActive(false);
+        }}
         onUpdateProfile={updateMemberProfile}
         onUpdatePackage={updateSelectedPackage}
         onPaymentPending={markPaymentPending}

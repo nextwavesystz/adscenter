@@ -88,6 +88,28 @@ interface AdminWithdrawalRow {
   createdAt: string;
 }
 
+interface ReferralBalanceRow {
+  member: MemberProfile;
+  totalReferralEarned: number;
+  totalPaid: number;
+  owedBalance: number;
+  pendingPayableSum: number;
+  directInviteCount: number;
+  activeDirectCount: number;
+  commissionTxCount: number;
+}
+
+type AdminConfirmAction =
+  | {
+      kind: 'package';
+      member: MemberProfile;
+      targetPkg: PackageId;
+    }
+  | {
+      kind: 'withdrawal';
+      row: AdminWithdrawalRow;
+    };
+
 interface SelcomDiagnosticResult {
   configured: boolean;
   egressIp: string;
@@ -238,10 +260,16 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
 
   // Workspace tabs & filters
-  const [activeTab, setActiveTab] = useState<'members' | 'withdrawals' | 'commissions'>('members');
+  const [activeTab, setActiveTab] = useState<
+    'members' | 'withdrawals' | 'referral_balances' | 'commissions'
+  >('members');
   const [searchQuery, setSearchQuery] = useState('');
   const [memberFilter, setMemberFilter] = useState<'all' | 'active' | 'pending'>('all');
   const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'approved'>('pending');
+  const [referralFilter, setReferralFilter] = useState<'earners' | 'owed' | 'paid' | 'all'>('earners');
+  const [referralModalOpen, setReferralModalOpen] = useState(false);
+  const [referralSearchQuery, setReferralSearchQuery] = useState('');
+  const [pendingConfirm, setPendingConfirm] = useState<AdminConfirmAction | null>(null);
   const [actionBusyKey, setActionBusyKey] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [reassignMemberUid, setReassignMemberUid] = useState<string | null>(null);
@@ -604,6 +632,126 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       );
     });
   }, [commissions, searchQuery, membersByUid]);
+
+  const referralBalanceData = useMemo(() => {
+    const directStatsByCode = new Map<string, { total: number; active: number }>();
+    for (const m of members) {
+      const code = (m.invitedByCode ?? '').trim().toLowerCase();
+      if (!code) continue;
+      const entry = directStatsByCode.get(code) ?? { total: 0, active: 0 };
+      entry.total += 1;
+      if (m.activationStatus === 'active') entry.active += 1;
+      directStatsByCode.set(code, entry);
+    }
+
+    const commSumByUid = new Map<string, number>();
+    const commCountByUid = new Map<string, number>();
+    for (const c of commissions) {
+      commSumByUid.set(c.recipientUid, (commSumByUid.get(c.recipientUid) ?? 0) + c.amount);
+      commCountByUid.set(c.recipientUid, (commCountByUid.get(c.recipientUid) ?? 0) + 1);
+    }
+
+    const approvedPaidByUid = new Map<string, number>();
+    const pendingByUid = new Map<string, AdminWithdrawalRow[]>();
+    for (const w of withdrawals) {
+      if (w.status === 'approved') {
+        approvedPaidByUid.set(w.userId, (approvedPaidByUid.get(w.userId) ?? 0) + w.amount);
+      } else {
+        const list = pendingByUid.get(w.userId) ?? [];
+        list.push(w);
+        pendingByUid.set(w.userId, list);
+      }
+    }
+
+    const rows: ReferralBalanceRow[] = [];
+    let totalEarnedAcrossMembers = 0;
+    let totalPaid = 0;
+    let totalOwed = 0;
+    let totalPendingRequested = 0;
+    let earnersCount = 0;
+    let owedCount = 0;
+    let paidCount = 0;
+
+    for (const m of members) {
+      const ledgerSum = commSumByUid.get(m.uid) ?? 0;
+      const totalReferralEarned = Math.max(m.commissionEarned, ledgerSum);
+      const rawApproved = approvedPaidByUid.get(m.uid) ?? 0;
+      const paidForUser = totalReferralEarned > 0 ? Math.min(totalReferralEarned, rawApproved) : 0;
+      const owedBalance = Math.max(0, totalReferralEarned - rawApproved);
+
+      let remainingAllowance = owedBalance;
+      let pendingPayableSum = 0;
+      for (const w of pendingByUid.get(m.uid) ?? []) {
+        if (w.amount > 0 && w.amount <= remainingAllowance) {
+          pendingPayableSum += w.amount;
+          remainingAllowance -= w.amount;
+        }
+      }
+
+      const direct = directStatsByCode.get(m.username.trim().toLowerCase()) ?? {
+        total: 0,
+        active: 0,
+      };
+      const commissionTxCount = commCountByUid.get(m.uid) ?? 0;
+
+      if (totalReferralEarned > 0) {
+        earnersCount += 1;
+        totalEarnedAcrossMembers += totalReferralEarned;
+        totalPaid += paidForUser;
+        totalOwed += owedBalance;
+        totalPendingRequested += pendingPayableSum;
+      }
+      if (owedBalance > 0) owedCount += 1;
+      if (paidForUser > 0) paidCount += 1;
+
+      if (totalReferralEarned > 0 || direct.total > 0 || commissionTxCount > 0) {
+        rows.push({
+          member: m,
+          totalReferralEarned,
+          totalPaid: paidForUser,
+          owedBalance,
+          pendingPayableSum,
+          directInviteCount: direct.total,
+          activeDirectCount: direct.active,
+          commissionTxCount,
+        });
+      }
+    }
+
+    rows.sort((a, b) => {
+      if (b.owedBalance !== a.owedBalance) return b.owedBalance - a.owedBalance;
+      if (b.totalReferralEarned !== a.totalReferralEarned) {
+        return b.totalReferralEarned - a.totalReferralEarned;
+      }
+      return b.directInviteCount - a.directInviteCount;
+    });
+
+    const totalReferralCommissions = Math.max(stats.totalCommissionSum, totalEarnedAcrossMembers);
+    const totalOwedAdjusted = Math.max(totalOwed, totalReferralCommissions - totalPaid);
+
+    return {
+      rows,
+      totalReferralCommissions,
+      totalPaid,
+      totalOwed: totalOwedAdjusted,
+      totalPendingRequested,
+      earnersCount,
+      owedCount,
+      paidCount,
+    };
+  }, [members, commissions, withdrawals, stats.totalCommissionSum]);
+
+  const filterReferralRows = useCallback(
+    (queryStr: string) => {
+      return referralBalanceData.rows.filter((row) => {
+        if (referralFilter === 'earners' && row.totalReferralEarned <= 0) return false;
+        if (referralFilter === 'owed' && row.owedBalance <= 0) return false;
+        if (referralFilter === 'paid' && row.totalPaid <= 0) return false;
+        return matchesMemberQuery(row.member, queryStr);
+      });
+    },
+    [referralBalanceData.rows, referralFilter],
+  );
 
   // Backfill existing approved referral-commission withdrawals into non-PII public_payouts feed
   useEffect(() => {
@@ -1926,17 +2074,31 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 </p>
               </div>
 
-              <div className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                  <span>Kamisheni Zote</span>
-                  <TrendingUp className="size-4 text-emerald-600" aria-hidden="true" />
+              <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                    <span>Kamisheni Zote</span>
+                    <TrendingUp className="size-4 text-emerald-600" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
+                    {formatTsh(referralBalanceData.totalReferralCommissions)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Paid: {formatTsh(referralBalanceData.totalPaid)} · Referral Balances:{' '}
+                    {formatTsh(referralBalanceData.totalOwed)}
+                  </p>
                 </div>
-                <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
-                  {formatTsh(stats.totalCommissionSum)}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Miamala {commissions.length} ya Level 1–3
-                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReferralSearchQuery('');
+                    setReferralModalOpen(true);
+                  }}
+                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-600 hover:text-white"
+                >
+                  <Wallet className="size-3.5" aria-hidden="true" />
+                  <span>Referral Users Balances ({referralBalanceData.earnersCount})</span>
+                </button>
               </div>
             </section>
 
@@ -1954,6 +2116,10 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       {
                         id: 'withdrawals',
                         label: `Toa Pesa (${stats.pendingWithdrawCount})`,
+                      },
+                      {
+                        id: 'referral_balances',
+                        label: `Referral Users Balances (${referralBalanceData.earnersCount})`,
                       },
                       { id: 'commissions', label: `Kamisheni (${commissions.length})` },
                     ] as const
@@ -2147,7 +2313,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                         type="button"
                                         disabled={actionBusyKey === `member-${m.uid}-${m.packageId}`}
                                         onClick={() =>
-                                          void handleAdminActivateOrUpgrade(m, m.packageId)
+                                          setPendingConfirm({
+                                            kind: 'package',
+                                            member: m,
+                                            targetPkg: m.packageId,
+                                          })
                                         }
                                         className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
                                       >
@@ -2161,7 +2331,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                           type="button"
                                           disabled={actionBusyKey === `member-${m.uid}-${alt.id}`}
                                           onClick={() =>
-                                            void handleAdminActivateOrUpgrade(m, alt.id)
+                                            setPendingConfirm({
+                                              kind: 'package',
+                                              member: m,
+                                              targetPkg: alt.id,
+                                            })
                                           }
                                           className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 transition hover:bg-emerald-600 hover:text-white disabled:opacity-60"
                                         >
@@ -2183,7 +2357,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                             actionBusyKey === `member-${m.uid}-${target.id}`
                                           }
                                           onClick={() =>
-                                            void handleAdminActivateOrUpgrade(m, target.id)
+                                            setPendingConfirm({
+                                              kind: 'package',
+                                              member: m,
+                                              targetPkg: target.id,
+                                            })
                                           }
                                           className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
                                             isUpgrade
@@ -2534,7 +2712,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                     whileTap={OS_TAP}
                                     type="button"
                                     disabled={actionBusyKey === `wd-${w.id}`}
-                                    onClick={() => void handleApproveWithdrawal(w)}
+                                    onClick={() => setPendingConfirm({ kind: 'withdrawal', row: w })}
                                     className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
                                   >
                                     <CheckCircle2 className="size-4" aria-hidden="true" />
@@ -2553,6 +2731,167 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     )}
                   </motion.div>
                 )}
+
+                {activeTab === 'referral_balances' && (() => {
+                  const rows = filterReferralRows(searchQuery);
+                  return (
+                    <motion.div
+                      key="tab-referral-balances"
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={OS_SPRING_SOFT}
+                      className="mt-4 space-y-4"
+                    >
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            Total Referral Commissions
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
+                            {formatTsh(referralBalanceData.totalReferralCommissions)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            Jumla ya kamisheni zote (Level 1–3)
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                          <p className="text-[11px] font-semibold text-emerald-800">
+                            Total Paid (Zilizolipwa)
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
+                            {formatTsh(referralBalanceData.totalPaid)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-emerald-800/80">
+                            Wanachama {referralBalanceData.paidCount} waliokwisha lipwa
+                          </p>
+                        </div>
+
+                        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                          <p className="text-[11px] font-semibold text-amber-900">
+                            Referral Balances
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-amber-800 tabular-nums">
+                            {formatTsh(referralBalanceData.totalOwed)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-amber-900/80">
+                            Bado hazijatolewa · Pending review:{' '}
+                            {formatTsh(referralBalanceData.totalPendingRequested)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(
+                          [
+                            {
+                              id: 'earners',
+                              label: `Wenye Kamisheni (${referralBalanceData.earnersCount})`,
+                            },
+                            {
+                              id: 'owed',
+                              label: `Referral Balances (${referralBalanceData.owedCount})`,
+                            },
+                            {
+                              id: 'paid',
+                              label: `Waliolipwa (${referralBalanceData.paidCount})`,
+                            },
+                            {
+                              id: 'all',
+                              label: `Waalikaji Wote (${referralBalanceData.rows.length})`,
+                            },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setReferralFilter(f.id)}
+                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                              referralFilter === f.id
+                                ? 'bg-[#155EEF] text-white'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {rows.length === 0 ? (
+                        <p className="py-10 text-center text-xs text-slate-500">
+                          Hakuna mwanachama wa referral aliyepatikana kwenye kundi hili.
+                        </p>
+                      ) : (
+                        <div className="max-h-[540px] space-y-2.5 overflow-y-auto pr-1">
+                          {rows.map((row) => (
+                            <div
+                              key={row.member.uid}
+                              className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-sm font-extrabold text-[#0A192F]">
+                                    @{row.member.username}
+                                  </span>
+                                  <span className="text-xs font-semibold text-slate-600">
+                                    ({row.member.fullName})
+                                  </span>
+                                  <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 text-[11px] font-bold text-[#155EEF]">
+                                    Ameunga: {row.directInviteCount} ({row.activeDirectCount} Active)
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                                  <span className="font-mono">{formatPhone(row.member.phone)}</span>
+                                  <span>Miamala ya Kamisheni: {row.commissionTxCount}</span>
+                                  {row.pendingPayableSum > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setWithdrawalFilter('pending');
+                                        setActiveTab('withdrawals');
+                                      }}
+                                      className="font-bold text-amber-700 hover:underline"
+                                    >
+                                      Ana ombi Pending: {formatTsh(row.pendingPayableSum)} →
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="grid shrink-0 grid-cols-3 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right">
+                                <div>
+                                  <p className="text-[10px] font-semibold text-slate-500">
+                                    Total Referral
+                                  </p>
+                                  <p className="font-mono text-xs font-bold text-[#0A192F] tabular-nums">
+                                    {formatTsh(row.totalReferralEarned)}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[10px] font-semibold text-emerald-700">
+                                    Total Paid
+                                  </p>
+                                  <p className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                                    {formatTsh(row.totalPaid)}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[10px] font-semibold text-amber-800">
+                                    Referral Balance
+                                  </p>
+                                  <p className="font-mono text-xs font-extrabold text-amber-700 tabular-nums">
+                                    {formatTsh(row.owedBalance)}
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </motion.div>
+                  );
+                })()}
 
                 {activeTab === 'commissions' && (
                   <motion.div
@@ -2623,6 +2962,363 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
           </>
         )}
       </main>
+
+      {/* Compact Quick-Open Modal for Referral Users Balances */}
+      <AnimatePresence>
+        {referralModalOpen && (
+          <motion.div
+            key="referral-balances-modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setReferralModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-end justify-center bg-[#040B1A]/75 p-2 sm:items-center sm:p-5"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="referral-balances-modal-title"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 18, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 14, scale: 0.97 }}
+              transition={OS_SPRING_SOFT}
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-[28px] border border-[#DCE5F4] bg-white text-[#0A192F] shadow-2xl"
+            >
+              <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+                <div>
+                  <p className="text-[11px] font-bold text-[#155EEF] uppercase">
+                    Hesabu za Kamisheni (Bila Video)
+                  </p>
+                  <h2
+                    id="referral-balances-modal-title"
+                    className="font-display text-lg font-extrabold text-[#0A192F]"
+                  >
+                    Referral Users Balances
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReferralModalOpen(false)}
+                  aria-label="Funga"
+                  className="grid size-10 place-items-center rounded-full bg-slate-100 text-slate-600 transition hover:bg-slate-200 hover:text-[#0A192F]"
+                >
+                  <X className="size-4" />
+                </button>
+              </header>
+
+              <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Total Referral Commissions
+                    </p>
+                    <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
+                      {formatTsh(referralBalanceData.totalReferralCommissions)}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Jumla ya kamisheni zote
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                    <p className="text-[11px] font-semibold text-emerald-800">
+                      Total Paid (Zilizolipwa)
+                    </p>
+                    <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
+                      {formatTsh(referralBalanceData.totalPaid)}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-emerald-800/80">
+                      Waliolipwa: {referralBalanceData.paidCount}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                    <p className="text-[11px] font-semibold text-amber-900">
+                      Referral Balances
+                    </p>
+                    <p className="mt-1 font-mono text-xl font-extrabold text-amber-800 tabular-nums">
+                      {formatTsh(referralBalanceData.totalOwed)}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-amber-900/80">
+                      Bado hazijatolewa · Pending: {formatTsh(referralBalanceData.totalPendingRequested)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        {
+                          id: 'earners',
+                          label: `Wenye Kamisheni (${referralBalanceData.earnersCount})`,
+                        },
+                        {
+                          id: 'owed',
+                          label: `Referral Balances (${referralBalanceData.owedCount})`,
+                        },
+                        {
+                          id: 'paid',
+                          label: `Waliolipwa (${referralBalanceData.paidCount})`,
+                        },
+                        {
+                          id: 'all',
+                          label: `Wote (${referralBalanceData.rows.length})`,
+                        },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setReferralFilter(f.id)}
+                        className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                          referralFilter === f.id
+                            ? 'bg-[#0A1931] text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="relative w-full sm:w-56">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={referralSearchQuery}
+                      onChange={(e) => setReferralSearchQuery(e.target.value)}
+                      placeholder="Tafuta username au simu..."
+                      className="min-h-9 w-full rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] pl-8 pr-3 text-xs font-medium text-[#0A192F] outline-none focus:border-[#155EEF] focus:bg-white"
+                    />
+                  </div>
+                </div>
+
+                {(() => {
+                  const modalRows = filterReferralRows(referralSearchQuery);
+                  if (modalRows.length === 0) {
+                    return (
+                      <p className="py-8 text-center text-xs text-slate-500">
+                        Hakuna mwanachama wa referral aliyepatikana.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="space-y-2.5">
+                      {modalRows.map((row) => (
+                        <div
+                          key={row.member.uid}
+                          className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-sm font-extrabold text-[#0A192F]">
+                                @{row.member.username}
+                              </span>
+                              <span className="text-xs font-semibold text-slate-600">
+                                ({row.member.fullName})
+                              </span>
+                              <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 text-[11px] font-bold text-[#155EEF]">
+                                Ameunga: {row.directInviteCount} ({row.activeDirectCount} Active)
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600">
+                              <span className="font-mono">{formatPhone(row.member.phone)}</span>
+                              {' · '}
+                              <span>Miamala: {row.commissionTxCount}</span>
+                              {row.pendingPayableSum > 0 && (
+                                <>
+                                  {' · '}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReferralModalOpen(false);
+                                      setWithdrawalFilter('pending');
+                                      setActiveTab('withdrawals');
+                                    }}
+                                    className="font-bold text-amber-700 hover:underline"
+                                  >
+                                    Ana ombi Pending: {formatTsh(row.pendingPayableSum)} →
+                                  </button>
+                                </>
+                              )}
+                            </p>
+                          </div>
+
+                          <div className="grid shrink-0 grid-cols-3 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right">
+                            <div>
+                              <p className="text-[10px] font-semibold text-slate-500">
+                                Total Referral
+                              </p>
+                              <p className="font-mono text-xs font-bold text-[#0A192F] tabular-nums">
+                                {formatTsh(row.totalReferralEarned)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] font-semibold text-emerald-700">
+                                Total Paid
+                              </p>
+                              <p className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                                {formatTsh(row.totalPaid)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] font-semibold text-amber-800">
+                                Referral Balance
+                              </p>
+                              <p className="font-mono text-xs font-extrabold text-amber-700 tabular-nums">
+                                {formatTsh(row.owedBalance)}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Safety Confirmation Popup Before Activating, Upgrading, Downgrading, or Approving Payout */}
+      <AnimatePresence>
+        {pendingConfirm && (() => {
+          const isBusy =
+            pendingConfirm.kind === 'package'
+              ? actionBusyKey === `member-${pendingConfirm.member.uid}-${pendingConfirm.targetPkg}`
+              : actionBusyKey === `wd-${pendingConfirm.row.id}`;
+
+          let title = '';
+          let subtitle = '';
+          let confirmLabel = '';
+          let isWarningTone = false;
+
+          if (pendingConfirm.kind === 'package') {
+            const { member, targetPkg } = pendingConfirm;
+            const pkgInfo = getPackageById(targetPkg);
+            const kLabel = `${pkgInfo.priceTsh / 1000}k`;
+            const isAlreadyActive = member.activationStatus === 'active';
+            const isDowngrade =
+              isAlreadyActive && PACKAGE_RANK[targetPkg] < PACKAGE_RANK[member.packageId];
+            isWarningTone = isDowngrade;
+
+            title = !isAlreadyActive
+              ? `Unawasha Akaunti (${kLabel})?`
+              : isDowngrade
+                ? `Unashusha Daraja (${kLabel})?`
+                : `Unapandisha Daraja (${kLabel})?`;
+            subtitle = !isAlreadyActive
+              ? `Thibitisha kuwa unawasha akaunti ya @${member.username} (${member.fullName}, ${formatPhone(member.phone)}) kwenye ${pkgInfo.name} (${formatTsh(pkgInfo.priceTsh)}).`
+              : isDowngrade
+                ? `Thibitisha kushusha daraja la @${member.username} (${member.fullName}) kwenda ${pkgInfo.name} (${formatTsh(pkgInfo.priceTsh)}).`
+                : `Thibitisha kupandisha daraja la @${member.username} (${member.fullName}) kwenda ${pkgInfo.name} (${formatTsh(pkgInfo.priceTsh)}).`;
+            confirmLabel = !isAlreadyActive
+              ? `Ndiyo, Washa (${kLabel})`
+              : isDowngrade
+                ? `Ndiyo, Shusha (${kLabel})`
+                : `Ndiyo, Pandisha (${kLabel})`;
+          } else {
+            const { row } = pendingConfirm;
+            const owner = membersByUid.get(row.userId);
+            title = `Thibitisha Malipo (${formatTsh(row.amount)})?`;
+            subtitle = `Unakubali ombi #${row.id} la kutoa ${formatTsh(row.amount)} kwa ${
+              owner ? `@${owner.username} (${owner.fullName})` : row.userId
+            } (${formatPhone(row.phone)})?`;
+            confirmLabel = 'Ndiyo, Thibitisha Malipo';
+          }
+
+          const handleConfirmYes = async () => {
+            if (isBusy) return;
+            if (pendingConfirm.kind === 'package') {
+              await handleAdminActivateOrUpgrade(pendingConfirm.member, pendingConfirm.targetPkg);
+            } else {
+              await handleApproveWithdrawal(pendingConfirm.row);
+            }
+            setPendingConfirm(null);
+          };
+
+          return (
+            <motion.div
+              key="admin-action-confirm-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => {
+                if (!isBusy) setPendingConfirm(null);
+              }}
+              className="fixed inset-0 z-[60] flex items-center justify-center bg-[#040B1A]/75 p-4"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="admin-confirm-title"
+            >
+              <motion.div
+                initial={{ opacity: 0, y: 14, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 10, scale: 0.96 }}
+                transition={OS_SPRING_SOFT}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-md overflow-hidden rounded-[26px] border border-[#DCE5F4] bg-white p-5 text-[#0A192F] shadow-2xl"
+              >
+                <div className="flex items-start gap-3">
+                  <span
+                    className={`grid size-10 shrink-0 place-items-center rounded-2xl ${
+                      isWarningTone
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-emerald-100 text-emerald-700'
+                    }`}
+                  >
+                    <ShieldCheck className="size-5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3
+                      id="admin-confirm-title"
+                      className="font-display text-base font-extrabold text-[#0A192F]"
+                    >
+                      {title}
+                    </h3>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{subtitle}</p>
+                  </div>
+                </div>
+
+                <div className="mt-5 flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setPendingConfirm(null)}
+                    className="min-h-10 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 text-xs font-bold text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+                  >
+                    Hapana
+                  </button>
+                  <motion.button
+                    whileTap={OS_TAP}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleConfirmYes()}
+                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold text-white shadow-xs transition disabled:opacity-60 ${
+                      isWarningTone
+                        ? 'bg-amber-600 hover:bg-amber-700'
+                        : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
+                  >
+                    {isBusy ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                    )}
+                    <span>{confirmLabel}</span>
+                  </motion.button>
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
     </motion.div>
   );
 }

@@ -69,10 +69,15 @@ export function buildSelcomEndpoint(endpointPath, query) {
   return `${baseUrl}${endpointPath}${query ? `?${query}` : ''}`;
 }
 
+function cleanEnvCred(value) {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
 export function getSelcomCredentials() {
-  const vendor = process.env.SELCOM_VENDOR?.trim();
-  const apiKey = process.env.SELCOM_API_KEY?.trim();
-  const apiSecret = process.env.SELCOM_API_SECRET?.trim();
+  const vendor = cleanEnvCred(process.env.SELCOM_VENDOR);
+  const apiKey = cleanEnvCred(process.env.SELCOM_API_KEY);
+  const apiSecret = cleanEnvCred(process.env.SELCOM_API_SECRET);
   if (!vendor || !apiKey || !apiSecret) return null;
   return { vendor, apiKey, apiSecret };
 }

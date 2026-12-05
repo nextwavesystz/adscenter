@@ -273,6 +273,9 @@ export function RegisterAccountModal({
   const cleanCapturedRef = normalizeUsername(capturedRef);
   const hasLockedInvite = Boolean(cleanCapturedRef);
 
+  const wasOpenRef = useRef(false);
+  const lastSeedModeRef = useRef<'none' | 'guest' | 'setup' | 'profile'>('none');
+
   const voice = useVoiceTutorial<AccountCueTarget>();
   const { sheetRef, hasOrigin, initialDelta, exitDelta, closingPulseOrigin } = useOriginSheet(
     open,
@@ -281,14 +284,39 @@ export function RegisterAccountModal({
   );
 
   useEffect(() => {
-    if (!open) return;
-    setFormError(null);
-    setPayMessage(null);
-    setPayError(null);
-    setTillReference('');
-    setPaymentMode('till');
-    setShowPassword(false);
-    setCopiedLink(false);
+    if (!open) {
+      wasOpenRef.current = false;
+      lastSeedModeRef.current = 'none';
+      return;
+    }
+
+    const isFreshOpen = !wasOpenRef.current;
+    wasOpenRef.current = true;
+
+    const currentMode: 'guest' | 'setup' | 'profile' = profile
+      ? 'profile'
+      : needsProfileSetup
+        ? 'setup'
+        : 'guest';
+    const modeChanged = lastSeedModeRef.current !== currentMode;
+
+    if (isFreshOpen) {
+      setFormError(null);
+      setPayMessage(null);
+      setPayError(null);
+      setTillReference('');
+      setPaymentMode('till');
+      setShowPassword(false);
+      setCopiedLink(false);
+      setUpgradeTargetPkg(null);
+      setEditingProfile(false);
+    }
+
+    if (!isFreshOpen && !modeChanged) {
+      return;
+    }
+
+    lastSeedModeRef.current = currentMode;
 
     if (profile) {
       setFullName(profile.fullName);
@@ -298,6 +326,7 @@ export function RegisterAccountModal({
       setSelectedPkg(profile.packageId);
       setUpgradeTargetPkg(null);
       setEditingProfile(false);
+      setFormError(null);
     } else if (needsProfileSetup) {
       const seedName = defaultDisplayName?.trim() || '';
       const seedHandle = normalizeUsername(
@@ -310,7 +339,8 @@ export function RegisterAccountModal({
       setInviteCode(cleanCapturedRef);
       setSelectedPkg('pro');
       setEditingProfile(false);
-    } else {
+      setFormError(null);
+    } else if (!isSignedIn) {
       setFullName('');
       setUsername('');
       setEmailInput('');
@@ -326,7 +356,16 @@ export function RegisterAccountModal({
       setUpgradeTargetPkg(null);
       setEditingProfile(false);
     }
-  }, [open, profile, needsProfileSetup, defaultDisplayName, defaultEmail, cleanCapturedRef, hasLockedInvite]);
+  }, [
+    open,
+    isSignedIn,
+    profile,
+    needsProfileSetup,
+    defaultDisplayName,
+    defaultEmail,
+    cleanCapturedRef,
+    hasLockedInvite,
+  ]);
 
   const activePackage = useMemo(
     () => getPackageById(profile?.packageId ?? selectedPkg),
@@ -356,6 +395,7 @@ export function RegisterAccountModal({
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authLoading || googleLoading) return;
     const trimmedName = fullName.trim();
     const cleanUser = normalizeUsername(username);
     const normalizedPhone = normalizeTzPhone(phoneInput);
@@ -434,6 +474,7 @@ export function RegisterAccountModal({
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authLoading || googleLoading) return;
     if (loginIdentifier.trim().length < 3) {
       setFormError('Weka username yako uliyosajili.');
       return;
@@ -669,6 +710,9 @@ export function RegisterAccountModal({
   };
 
   const showMemberPassView = Boolean(isSignedIn && profile && !editingProfile);
+  const isResolvingMemberProfile = Boolean(
+    isSignedIn && !profile && !needsProfileSetup && !editingProfile,
+  );
   const modalTheme = showMemberPassView ? passTheme : DASHBOARD_THEMES.pro;
   const showLoginForm = !isSignedIn && authTab === 'login';
   const hasUpgradeOptions =
@@ -845,11 +889,13 @@ export function RegisterAccountModal({
                       : 'Kamilisha Malipo'
                     : editingProfile
                       ? 'Hariri Taarifa Zako'
-                      : needsProfileSetup
-                        ? 'Kamilisha Wasifu Wako'
-                        : showLoginForm
-                          ? 'Ingia Kwenye Akaunti'
-                          : 'Fungua Akaunti Yako'}
+                      : isResolvingMemberProfile
+                        ? 'Inafungua Akaunti Yako...'
+                        : needsProfileSetup
+                          ? 'Kamilisha Wasifu Wako'
+                          : showLoginForm
+                            ? 'Ingia Kwenye Akaunti'
+                            : 'Fungua Akaunti Yako'}
                 </h2>
               </div>
 
@@ -1627,6 +1673,25 @@ export function RegisterAccountModal({
                     </motion.button>
                   )}
                 </div>
+              </motion.div>
+            ) : isResolvingMemberProfile ? (
+              <motion.div
+                key="resolving-profile"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={OS_SPRING_SOFT}
+                className="flex min-h-[260px] flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center"
+              >
+                <span className="grid size-12 place-items-center rounded-2xl bg-[#EEF3FC] text-[#155EEF]">
+                  <Loader2 className="size-6 animate-spin" aria-hidden="true" />
+                </span>
+                <p className="font-display text-base font-bold text-[#0A192F]">
+                  Inafungua akaunti yako...
+                </p>
+                <p className="max-w-xs text-xs leading-relaxed text-slate-500">
+                  Subiri sekunde chache tunapokamilisha kukuingiza moja kwa moja.
+                </p>
               </motion.div>
             ) : showLoginForm ? (
               <motion.form

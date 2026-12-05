@@ -98,6 +98,7 @@ export function formatMemberReferralLink(username: string): string {
 
 const LOCAL_WALLET_KEY = 'adscenter_wallet_v2';
 const REF_CAPTURE_KEY = 'adscenter_invited_by_v1';
+export const SESSION_HINT_KEY = 'adscenter_has_session_v1';
 
 interface GuestWalletState {
   profit: number;
@@ -217,6 +218,7 @@ export function useMemberSession() {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [creatingProfile, setCreatingProfile] = useState(false);
   const [profile, setProfile] = useState<MemberProfile | null>(null);
   const [memberWithdrawals, setMemberWithdrawals] = useState<WithdrawRecord[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
@@ -247,6 +249,15 @@ export function useMemberSession() {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
+      try {
+        if (user) {
+          window.localStorage.setItem(SESSION_HINT_KEY, '1');
+        } else {
+          window.localStorage.removeItem(SESSION_HINT_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
       if (!user) {
         setProfile(null);
         setMemberWithdrawals([]);
@@ -682,19 +693,24 @@ export function useMemberSession() {
       }
 
       const authEmail = identifierToAuthEmail(cleanUsername);
-      const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
+      setCreatingProfile(true);
       try {
-        await createProfileDoc(cred.user.uid, {
-          username: cleanUsername,
-          email: payload.email,
-          fullName: payload.fullName,
-          phone: normalizedPhone,
-          packageId: payload.packageId,
-          invitedByCode: payload.invitedByCode,
-        });
-      } catch (err) {
-        await cred.user.delete().catch(() => signOut(auth).catch(() => {}));
-        throw err;
+        const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
+        try {
+          await createProfileDoc(cred.user.uid, {
+            username: cleanUsername,
+            email: payload.email,
+            fullName: payload.fullName,
+            phone: normalizedPhone,
+            packageId: payload.packageId,
+            invitedByCode: payload.invitedByCode,
+          });
+        } catch (err) {
+          await cred.user.delete().catch(() => signOut(auth).catch(() => {}));
+          throw err;
+        }
+      } finally {
+        setCreatingProfile(false);
       }
     },
     [createProfileDoc],
@@ -721,7 +737,12 @@ export function useMemberSession() {
       if (!auth.currentUser) {
         throw new Error('Tafadhali ingia kwanza kabla ya kukamilisha taarifa.');
       }
-      await createProfileDoc(auth.currentUser.uid, payload);
+      setCreatingProfile(true);
+      try {
+        await createProfileDoc(auth.currentUser.uid, payload);
+      } finally {
+        setCreatingProfile(false);
+      }
     },
     [createProfileDoc],
   );
@@ -1007,7 +1028,9 @@ export function useMemberSession() {
     profileLoading,
     profile,
     capturedRef,
-    needsProfileSetup: Boolean(authReady && firebaseUser && !profileLoading && !profile),
+    needsProfileSetup: Boolean(
+      authReady && firebaseUser && !profileLoading && !creatingProfile && !profile,
+    ),
     profit: profile ? profile.profit : guestWallet.profit,
     balance: profile ? profile.balance : guestWallet.balance,
     watchedIds: profile ? profile.watchedIds : guestWallet.watchedIds,

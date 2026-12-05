@@ -935,8 +935,12 @@ async function startServer() {
       const rawMsg = statusCheck.message || '';
       const isIpBlocked =
         String(statusCheck.resultcode) === '4032' || /not whitelisted|4032/i.test(rawMsg);
+      const isAuthError =
+        /api user not found|invalid.*signature|invalid.*key|unauthorized|invalid.*vendor|authentication/i.test(
+          rawMsg,
+        );
       const isGatewayReady =
-        !isIpBlocked && (statusCheck.ok || Boolean(statusCheck.hasSelcomPayload));
+        !isIpBlocked && !isAuthError && (statusCheck.ok || Boolean(statusCheck.hasSelcomPayload));
 
       res.json({
         configured: true,
@@ -945,9 +949,11 @@ async function startServer() {
         gatewayResponse: rawMsg || (statusCheck.ok ? 'OK' : `HTTP ${statusCheck.httpStatus ?? 502}`),
         message: isIpBlocked
           ? `Selcom bado inazuia IP inayotuma maombi (${egressIp}) kwa kosa la 4032.`
-          : isGatewayReady
-            ? `Muunganisho na Selcom uko tayari! (${isSelcomRelayEnabled() ? 'Kupitia Relay Gateway' : `IP ${egressIp}`})`
-            : `Relay Gateway au muunganisho wa Selcom haukujibu vizuri (${rawMsg || `HTTP ${statusCheck.httpStatus ?? 502}`}). Hakikisha link ya SELCOM_GATEWAY_URL inafika moja kwa moja kwenye selcom-relay.php.`,
+          : isAuthError
+            ? `IP (${egressIp}) imefika Selcom, lakini Selcom imekataa vitambulisho ("${rawMsg}"). Kagua SELCOM_API_KEY, SELCOM_API_SECRET na SELCOM_VENDOR kwenye Vercel (hakikisha si za Test/Sandbox, hazijabadilishana API Key na Secret, na API User imewashwa upande wa Selcom Live).`
+            : isGatewayReady
+              ? `Muunganisho na Selcom uko tayari! (${isSelcomRelayEnabled() ? 'Kupitia Relay Gateway' : `IP ${egressIp}`})`
+              : `Relay Gateway au muunganisho wa Selcom haukujibu vizuri (${rawMsg || `HTTP ${statusCheck.httpStatus ?? 502}`}). Hakikisha link ya SELCOM_GATEWAY_URL inafika moja kwa moja kwenye selcom-relay.php.`,
       });
     } catch (err) {
       const errDetail = err instanceof Error ? err.message : 'Hitilafu ya mtandao';
