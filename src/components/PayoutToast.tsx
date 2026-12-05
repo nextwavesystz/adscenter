@@ -1,7 +1,7 @@
 import {
   collection,
+  getDocs,
   limit,
-  onSnapshot,
   query,
   where,
   type Timestamp,
@@ -46,50 +46,47 @@ const PLACES = [
   'Kibaha', 'Bagamoyo', 'Ifakara', 'Mpanda',
 ];
 
-// Full range from 20,000 TZS minimum up to 7,999,000 TZS, weighted toward natural everyday & odd-digit amounts
+// Realistic everyday distribution: mostly 22k–890k, with rare occasional 1M+ highlights
 type AmountBracket =
   | 'small'
   | 'medium'
   | 'upper_mid'
-  | 'mill_1_2'
-  | 'mill_2_3'
-  | 'mill_4_5'
-  | 'mill_6_7';
+  | 'mill_rare';
 
 const BALANCED_BRACKET_DECK: readonly AmountBracket[] = [
   'small',
   'medium',
   'small',
+  'small',
   'upper_mid',
   'small',
-  'mill_1_2',
   'medium',
-  'small',
-  'upper_mid',
-  'mill_2_3',
   'small',
   'medium',
   'upper_mid',
-  'mill_4_5',
+  'small',
   'small',
   'medium',
-  'mill_6_7',
   'small',
   'upper_mid',
+  'small',
+  'medium',
+  'small',
+  'medium',
+  'mill_rare',
 ];
 
 const TIME_LABEL_DECK: readonly string[] = [
   'Sasa hivi',
-  'Sasa hivi',
+  'Dakika 1 iliyopita',
   'Dakika 2 zilizopita',
   'Sasa hivi',
   'Dakika 3 zilizopita',
-  'Dakika 1 iliyopita',
-  'Sasa hivi',
-  'Dakika 4 zilizopita',
   'Dakika 2 zilizopita',
-  'Sasa hivi',
+  'Dakika 4 zilizopita',
+  'Dakika 1 iliyopita',
   'Dakika 5 zilizopita',
+  'Dakika 7 zilizopita',
 ];
 
 const PREFIXES = [
@@ -177,51 +174,51 @@ function randomInt(min: number, max: number): number {
 
 function generateDynamicAmount(bracket: AmountBracket, recentAmounts: number[]): number {
   const oddHundreds = [0, 200, 300, 400, 500, 600, 700, 800, 900];
-  const smallClean = [20000, 25000, 30000, 45000, 50000, 75000];
+  const smallClean = [25000, 30000, 45000, 50000, 51000, 52000, 65000, 75000];
   const lastAmount = recentAmounts[0] ?? 0;
   const lastMillionFloor = lastAmount >= 1000000 ? Math.floor(lastAmount / 1000000) : -1;
 
-  for (let attempt = 0; attempt < 22; attempt += 1) {
-    let candidate = 24500;
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    let candidate = 52000;
     const hundredTail =
-      Math.random() < 0.7 ? oddHundreds[Math.floor(Math.random() * oddHundreds.length)] : 0;
+      Math.random() < 0.55 ? oddHundreds[Math.floor(Math.random() * oddHundreds.length)] : 0;
 
     if (bracket === 'small') {
-      // e.g. 20,000, 24,500, 37,200, 58,900, 83,400
+      // e.g. 25,000, 34,500, 51,000, 52,000, 68,200, 89,400
+      candidate =
+        Math.random() < 0.3
+          ? smallClean[Math.floor(Math.random() * smallClean.length)]
+          : randomInt(22, 97) * 1000 + hundredTail;
+    } else if (bracket === 'medium') {
+      // e.g. 100,000, 115,000, 148,500, 200,000, 265,200, 340,000
+      const cleanMed = [100000, 120000, 150000, 200000, 250000, 300000, 350000];
       candidate =
         Math.random() < 0.25
-          ? smallClean[Math.floor(Math.random() * smallClean.length)]
-          : randomInt(MIN_WITHDRAW_TSH / 1000, 98) * 1000 + hundredTail;
-    } else if (bracket === 'medium') {
-      // e.g. 105,000, 115,000, 119,200, 184,700, 247,500, 368,400
-      const k = randomInt(102, 395);
-      candidate = k * 1000 + hundredTail;
+          ? cleanMed[Math.floor(Math.random() * cleanMed.length)]
+          : randomInt(103, 392) * 1000 + hundredTail;
     } else if (bracket === 'upper_mid') {
-      // e.g. 412,500, 538,000, 674,200, 793,800, 916,400, 994,700
-      const k = randomInt(403, 998);
-      candidate = k * 1000 + hundredTail;
-    } else if (bracket === 'mill_1_2') {
-      // 1,035,000 up to 1,987,500 (includes ~1M, 1.2M, 1.5M, 1.8M)
-      const k = randomInt(1015, 1988);
-      candidate = k * 1000 + (Math.random() < 0.5 ? hundredTail : 0);
-    } else if (bracket === 'mill_2_3') {
-      // 2,045,000 up to 3,965,000
-      const k = randomInt(2030, 3975);
-      candidate = k * 1000 + (Math.random() < 0.45 ? hundredTail : 0);
-    } else if (bracket === 'mill_4_5') {
-      // 4,060,000 up to 5,970,000
-      const k = randomInt(4045, 5980);
-      candidate = k * 1000 + (Math.random() < 0.4 ? hundredTail : 0);
+      // e.g. 400,000, 485,500, 520,000, 690,000, 745,200, 860,000
+      const cleanUpper = [400000, 500000, 600000, 700000, 800000];
+      candidate =
+        Math.random() < 0.22
+          ? cleanUpper[Math.floor(Math.random() * cleanUpper.length)]
+          : randomInt(408, 925) * 1000 + hundredTail;
     } else {
-      // 6,040,000 up to 7,985,000 (keeps varying ceiling cleanly above 6M–7M without fixed round cap)
-      const k = randomInt(6040, 7985);
-      candidate = k * 1000 + (Math.random() < 0.4 ? hundredTail : 0);
+      // Rare million payouts: mostly 1M–1.9M, occasional 2M–2.9M, very rare 3M–4.6M
+      const roll = Math.random();
+      if (roll < 0.65) {
+        candidate = randomInt(1020, 1890) * 1000 + (Math.random() < 0.4 ? hundredTail : 0);
+      } else if (roll < 0.9) {
+        candidate = randomInt(2030, 2860) * 1000 + (Math.random() < 0.35 ? hundredTail : 0);
+      } else {
+        candidate = randomInt(3050, 4680) * 1000 + (Math.random() < 0.35 ? hundredTail : 0);
+      }
     }
 
     const candidateMillionFloor = candidate >= 1000000 ? Math.floor(candidate / 1000000) : -2;
     if (
       candidate >= MIN_WITHDRAW_TSH &&
-      candidate <= 7999000 &&
+      candidate <= 5999000 &&
       !recentAmounts.slice(0, 8).includes(candidate) &&
       candidateMillionFloor !== lastMillionFloor
     ) {
@@ -229,7 +226,7 @@ function generateDynamicAmount(bracket: AmountBracket, recentAmounts: number[]):
     }
   }
 
-  return 119200;
+  return 105000;
 }
 
 function formatTzs(amount: number): string {
@@ -270,7 +267,11 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
   const lastTimeRef = useRef<string | undefined>(undefined);
   const recentAmountsRef = useRef<number[]>([]);
   const seenPairsRef = useRef<Set<string> | null>(null);
-  const forceNormalAfterMillionRef = useRef<number>(0);
+  // Start with at least 4-7 normal payouts before any rare 1M+ highlight appears
+  const forceNormalAfterMillionRef = useRef<number>(randomInt(4, 7));
+  const nextTimerRef = useRef<number | undefined>(undefined);
+  const hideTimerRef = useRef<number | undefined>(undefined);
+  const scheduleAfterGapRef = useRef<((delayMs: number) => void) | null>(null);
 
   // Real approved member payouts state (from non-PII Firestore public_payouts)
   const realPoolRef = useRef<RealPublicPayout[]>([]);
@@ -279,17 +280,21 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
   const initialSnapshotDoneRef = useRef(false);
   const realRotationDeckRef = useRef<RealPublicPayout[]>([]);
 
-  // Live subscription to approved member payouts
+  // Fetch approved member payouts safely when online without holding an idle guest Listen stream
   useEffect(() => {
+    let cancelled = false;
     const payoutsQuery = query(
       collection(db, 'public_payouts'),
       where('amount', '>', 0),
       limit(50),
     );
 
-    const unsub = onSnapshot(
-      payoutsQuery,
-      (snap) => {
+    const loadPublicPayouts = async () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        const snap = await getDocs(payoutsQuery);
+        if (cancelled) return;
         const list: RealPublicPayout[] = snap.docs
           .map((dSnap) => {
             const d = dSnap.data() as Record<string, unknown>;
@@ -327,13 +332,25 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
             priorityQueueRef.current.unshift(item);
           }
         }
-      },
-      () => {
+      } catch {
         // Non-fatal fallback to dynamic payouts stream if offline
-      },
-    );
+      }
+    };
 
-    return () => unsub();
+    const initialTimer = window.setTimeout(() => {
+      void loadPublicPayouts();
+    }, 600);
+    const refreshInterval = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadPublicPayouts();
+      }
+    }, 90000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(refreshInterval);
+    };
   }, []);
 
   useEffect(() => {
@@ -341,7 +358,19 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     window.addEventListener('pointerdown', handleUnlock, { once: true });
     window.addEventListener('keydown', handleUnlock, { once: true });
 
+    const clearAllTimers = () => {
+      if (nextTimerRef.current !== undefined) {
+        window.clearTimeout(nextTimerRef.current);
+        nextTimerRef.current = undefined;
+      }
+      if (hideTimerRef.current !== undefined) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = undefined;
+      }
+    };
+
     if (!enabled) {
+      clearAllTimers();
       setNotice(null);
       return () => {
         window.removeEventListener('pointerdown', handleUnlock);
@@ -354,8 +383,6 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     }
 
     let cancelled = false;
-    let nextTimer: number | undefined;
-    let hideTimer: number | undefined;
 
     const createNoticeFromReal = (real: RealPublicPayout, liveArrival: boolean): PayoutNotice => ({
       key: Date.now() + Math.random(),
@@ -371,15 +398,33 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
       if (forceNormalAfterMillionRef.current > 0) {
         forceNormalAfterMillionRef.current -= 1;
         const r = Math.random();
-        return r < 0.48 ? 'small' : r < 0.82 ? 'medium' : 'upper_mid';
+        return r < 0.52 ? 'small' : r < 0.84 ? 'medium' : 'upper_mid';
       }
 
       const candidate = drawFromDeck(bracketDeckRef, BALANCED_BRACKET_DECK, lastBracketRef.current);
-      if (candidate.startsWith('mill_')) {
-        // After any 1M–7M drop, follow with 2–4 natural non-million payouts so millions never cluster
-        forceNormalAfterMillionRef.current = randomInt(2, 4);
+      if (candidate === 'mill_rare') {
+        // After any rare million payout, force 9–15 normal payouts before another million appears
+        forceNormalAfterMillionRef.current = randomInt(9, 15);
       }
       return candidate;
+    };
+
+    const computeNextRandomGap = (wasLargeHighlight: boolean): number => {
+      if (wasLargeHighlight) {
+        // Longer natural quiet breather after a rare big payout (15s – 28s)
+        return randomInt(15000, 28000);
+      }
+      const r = Math.random();
+      if (r < 0.45) {
+        return randomInt(8000, 13500);
+      }
+      if (r < 0.82) {
+        return randomInt(13500, 19500);
+      }
+      if (r < 0.92) {
+        return randomInt(6500, 8200);
+      }
+      return randomInt(19500, 26000);
     };
 
     const createMixedNotice = (): PayoutNotice => {
@@ -448,41 +493,53 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     };
 
     const scheduleNext = (delayMs: number) => {
-      nextTimer = window.setTimeout(() => {
+      clearAllTimers();
+      if (cancelled) return;
+      nextTimerRef.current = window.setTimeout(() => {
+        nextTimerRef.current = undefined;
         if (cancelled) return;
         const nextItem = createMixedNotice();
         setNotice(nextItem);
         playNotificationChime();
 
-        // Crisp readable duration (~3.0s - 3.9s)
+        // Generous stationary display duration (4.2–4.9s normal, 5.0–5.8s rare million) so first-time readers have 3+ full seconds after animation settles
         const visibleDuration = nextItem.isLargeHighlight
-          ? Math.round(3400 + Math.random() * 500)
-          : Math.round(2900 + Math.random() * 700);
+          ? randomInt(5000, 5800)
+          : randomInt(4200, 4900);
 
-        hideTimer = window.setTimeout(() => {
+        hideTimerRef.current = window.setTimeout(() => {
+          hideTimerRef.current = undefined;
           if (cancelled) return;
           setNotice(null);
-
-          // Brisk, natural interval (~2.2s - 4.2s typical, occasional 4.5s - 6.0s breather)
-          const isNormalGap = Math.random() < 0.8;
-          const nextDelay = isNormalGap
-            ? Math.round(2200 + Math.random() * 2000)
-            : Math.round(4400 + Math.random() * 1600);
-          scheduleNext(nextDelay);
+          scheduleNext(computeNextRandomGap(nextItem.isLargeHighlight));
         }, visibleDuration);
       }, delayMs);
     };
 
-    scheduleNext(Math.round(700 + Math.random() * 500));
+    scheduleAfterGapRef.current = scheduleNext;
+    // Calm initial entrance (2.4s – 4.2s after dashboard opens)
+    scheduleNext(randomInt(2400, 4200));
 
     return () => {
       cancelled = true;
+      scheduleAfterGapRef.current = null;
       window.removeEventListener('pointerdown', handleUnlock);
       window.removeEventListener('keydown', handleUnlock);
-      if (nextTimer) window.clearTimeout(nextTimer);
-      if (hideTimer) window.clearTimeout(hideTimer);
+      clearAllTimers();
     };
   }, [enabled]);
+
+  const handleDismiss = () => {
+    if (hideTimerRef.current !== undefined) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = undefined;
+    }
+    const wasLarge = Boolean(notice?.isLargeHighlight);
+    setNotice(null);
+    if (scheduleAfterGapRef.current) {
+      scheduleAfterGapRef.current(wasLarge ? randomInt(14000, 24000) : randomInt(8500, 17500));
+    }
+  };
 
   return (
     <div
@@ -523,7 +580,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
 
             <button
               type="button"
-              onClick={() => setNotice(null)}
+              onClick={handleDismiss}
               className={`grid size-6 shrink-0 place-items-center rounded-lg transition-colors active:scale-[0.975] ${theme.toastCloseClass}`}
               aria-label="Funga taarifa"
             >

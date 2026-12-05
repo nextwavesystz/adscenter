@@ -9,13 +9,17 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+const firestoreSettings = {
+  experimentalForceLongPolling: true,
+  experimentalLongPollingOptions: { timeoutSeconds: 15 },
+  useFetchStreams: false,
+  ignoreUndefinedProperties: true,
+  localCache: memoryLocalCache(),
+} as Parameters<typeof initializeFirestore>[1];
+
 export const db = initializeFirestore(
   app,
-  {
-    experimentalAutoDetectLongPolling: true,
-    ignoreUndefinedProperties: true,
-    localCache: memoryLocalCache(),
-  },
+  firestoreSettings,
   firebaseConfig.firestoreDatabaseId,
 );
 export const auth = getAuth(app);

@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  Lock,
   MessageSquareText,
   Phone,
   RefreshCw,
@@ -168,12 +169,14 @@ export function AdminTillSmsPanel({
   onNotify,
 }: AdminTillSmsPanelProps) {
   const [expanded, setExpanded] = useState(true);
-  const [setupMode, setSetupMode] = useState<'free' | 'webhook'>('webhook');
+  const [setupMode, setSetupMode] = useState<'free' | 'webhook'>('free');
   const [loading, setLoading] = useState(false);
   const [webhookSecret, setWebhookSecret] = useState('');
   const [envLocked, setEnvLocked] = useState(false);
   const [records, setRecords] = useState<AdminTillSmsRecord[]>([]);
+  const [showWebhookCredentials, setShowWebhookCredentials] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [rotating, setRotating] = useState(false);
 
@@ -614,96 +617,181 @@ export function AdminTillSmsPanel({
                       </p>
                     </div>
 
-                    <div className="rounded-xl bg-white p-2.5 ring-1 ring-slate-200/80">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold text-slate-500">
-                          Webhook URL (POST JSON / Form)
-                        </span>
-                        <motion.button
-                          whileTap={OS_TAP}
-                          transition={OS_SPRING_CONTROL}
-                          type="button"
-                          onClick={() => void copyText('url', webhookBaseUrl, 'Webhook URL')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#EEF3FC] px-2 py-1 text-[11px] font-bold text-[#155EEF]"
-                        >
-                          {copiedKey === 'url' ? <Check className="size-3" /> : <Copy className="size-3" />}
-                          <span>Nakili</span>
-                        </motion.button>
-                      </div>
-                      <p className="mt-1 truncate font-mono text-[11px] font-semibold text-[#0A192F]">
-                        {webhookBaseUrl}
-                      </p>
-                    </div>
-
-                    <div className="rounded-xl bg-white p-2.5 ring-1 ring-slate-200/80">
+                    <div className="rounded-xl border border-slate-200/80 bg-white p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold text-slate-500">
-                          Secret Key (Header: X-SMS-Secret)
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setShowSecret((v) => !v)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700"
-                          >
-                            {showSecret ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                            <span>{showSecret ? 'Ficha' : 'Onyesha'}</span>
-                          </button>
-                          <motion.button
-                            whileTap={OS_TAP}
-                            type="button"
-                            onClick={() => void copyText('secret', webhookSecret, 'Secret Key')}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#EEF3FC] px-2 py-1 text-[11px] font-bold text-[#155EEF]"
-                          >
-                            {copiedKey === 'secret' ? (
-                              <Check className="size-3" />
-                            ) : (
-                              <Copy className="size-3" />
-                            )}
-                            <span>Nakili</span>
-                          </motion.button>
-                          {!envLocked && (
-                            <button
-                              type="button"
-                              disabled={rotating}
-                              onClick={() => void handleRotateSecret()}
-                              className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
-                            >
-                              <span>{rotating ? '...' : 'Badili'}</span>
-                            </button>
-                          )}
+                        <div className="flex items-center gap-2">
+                          <span className="grid size-7 place-items-center rounded-lg bg-slate-100 text-slate-600">
+                            <Lock className="size-3.5" aria-hidden="true" />
+                          </span>
+                          <div>
+                            <p className="text-[11px] font-extrabold text-[#0A192F]">
+                              Webhook URL &amp; Secret Key (Zimefichwa)
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              Zimefungwa kwa ulinzi ili zisiguzwe au kubadilishwa kwa bahati mbaya.
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      <p className="mt-1 truncate font-mono text-[11px] font-semibold text-[#0A192F]">
-                        {showSecret ? webhookSecret : '••••••••••••••••••••••••••••••••'}
-                      </p>
-                    </div>
 
-                    <div className="rounded-xl bg-white p-2.5 ring-1 ring-slate-200/80">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold text-slate-500">
-                          URL Kamili (Yenye Secret)
-                        </span>
-                        <motion.button
-                          whileTap={OS_TAP}
+                        <button
                           type="button"
-                          onClick={() => void copyText('full', fullWebhookUrl, 'Full Webhook URL')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#EEF3FC] px-2 py-1 text-[11px] font-bold text-[#155EEF]"
+                          onClick={() => {
+                            setShowWebhookCredentials((v) => !v);
+                            setConfirmRotate(false);
+                          }}
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100"
                         >
-                          {copiedKey === 'full' ? <Check className="size-3" /> : <Copy className="size-3" />}
-                          <span>Nakili</span>
-                        </motion.button>
+                          {showWebhookCredentials ? (
+                            <EyeOff className="size-3" aria-hidden="true" />
+                          ) : (
+                            <Eye className="size-3" aria-hidden="true" />
+                          )}
+                          <span>{showWebhookCredentials ? 'Ficha' : 'Onyesha'}</span>
+                        </button>
                       </div>
-                      <p className="mt-1 truncate font-mono text-[11px] text-slate-600">
-                        {showSecret ? fullWebhookUrl : `${webhookBaseUrl}?secret=••••••••`}
-                      </p>
+
+                      {showWebhookCredentials && (
+                        <div className="mt-3 space-y-2.5 border-t border-slate-100 pt-3">
+                          <div className="rounded-xl bg-[#F8FAFD] p-2.5 ring-1 ring-slate-200/80">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-slate-500">
+                                Webhook URL (Read-Only)
+                              </span>
+                              <motion.button
+                                whileTap={OS_TAP}
+                                transition={OS_SPRING_CONTROL}
+                                type="button"
+                                onClick={() => void copyText('url', webhookBaseUrl, 'Webhook URL')}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#EEF3FC] px-2 py-1 text-[11px] font-bold text-[#155EEF]"
+                              >
+                                {copiedKey === 'url' ? (
+                                  <Check className="size-3" />
+                                ) : (
+                                  <Copy className="size-3" />
+                                )}
+                                <span>Nakili</span>
+                              </motion.button>
+                            </div>
+                            <p className="mt-1 select-none truncate font-mono text-[11px] font-semibold text-[#0A192F]">
+                              {webhookBaseUrl}
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl bg-[#F8FAFD] p-2.5 ring-1 ring-slate-200/80">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-slate-500">
+                                Secret Key (Header: X-SMS-Secret)
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setShowSecret((v) => !v)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 px-2 py-1 text-[11px] font-bold text-slate-700"
+                                >
+                                  {showSecret ? (
+                                    <EyeOff className="size-3" />
+                                  ) : (
+                                    <Eye className="size-3" />
+                                  )}
+                                  <span>{showSecret ? 'Ficha' : 'Onyesha'}</span>
+                                </button>
+                                <motion.button
+                                  whileTap={OS_TAP}
+                                  type="button"
+                                  onClick={() => void copyText('secret', webhookSecret, 'Secret Key')}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#EEF3FC] px-2 py-1 text-[11px] font-bold text-[#155EEF]"
+                                >
+                                  {copiedKey === 'secret' ? (
+                                    <Check className="size-3" />
+                                  ) : (
+                                    <Copy className="size-3" />
+                                  )}
+                                  <span>Nakili</span>
+                                </motion.button>
+                                {!envLocked && !confirmRotate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRotate(true)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+                                  >
+                                    <span>Badili</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <p className="mt-1 select-none truncate font-mono text-[11px] font-semibold text-[#0A192F]">
+                              {showSecret ? webhookSecret : '••••••••••••••••••••••••••••••••'}
+                            </p>
+                            {!envLocked && confirmRotate && (
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] text-amber-900">
+                                <span className="font-semibold">
+                                  Una uhakika unataka kubadili Secret Key?
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRotate(false)}
+                                    className="rounded bg-white px-2 py-0.5 font-bold text-slate-700 ring-1 ring-amber-200"
+                                  >
+                                    Hapana
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={rotating}
+                                    onClick={() => {
+                                      setConfirmRotate(false);
+                                      void handleRotateSecret();
+                                    }}
+                                    className="rounded bg-amber-700 px-2 py-0.5 font-bold text-white"
+                                  >
+                                    {rotating ? '...' : 'Ndio, Badili'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="rounded-xl bg-[#F8FAFD] p-2.5 ring-1 ring-slate-200/80">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-slate-500">
+                                URL Kamili (Yenye Secret)
+                              </span>
+                              <motion.button
+                                whileTap={OS_TAP}
+                                type="button"
+                                onClick={() =>
+                                  void copyText('full', fullWebhookUrl, 'Full Webhook URL')
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#EEF3FC] px-2 py-1 text-[11px] font-bold text-[#155EEF]"
+                              >
+                                {copiedKey === 'full' ? (
+                                  <Check className="size-3" />
+                                ) : (
+                                  <Copy className="size-3" />
+                                )}
+                                <span>Nakili</span>
+                              </motion.button>
+                            </div>
+                            <p className="mt-1 select-none truncate font-mono text-[11px] text-slate-600">
+                              {showSecret ? fullWebhookUrl : `${webhookBaseUrl}?secret=••••••••`}
+                            </p>
+                          </div>
+
+                          {!envLocked &&
+                            typeof window !== 'undefined' &&
+                            !window.location.hostname.includes('localhost') &&
+                            !window.location.hostname.includes('run.app') && (
+                              <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] leading-relaxed text-amber-900">
+                                <strong>Muhimu (Vercel):</strong> Nakili <em>Secret Key</em> hapo
+                                juu uiweke kama{' '}
+                                <span className="font-mono font-bold">SMS_WEBHOOK_SECRET</span>{' '}
+                                kwenye Vercel Environment Variables kisha Redeploy ili isibadilike
+                                seva ikiamka upya.
+                              </div>
+                            )}
+                        </div>
+                      )}
                     </div>
-                    {!envLocked && typeof window !== 'undefined' && !window.location.hostname.includes('localhost') && !window.location.hostname.includes('run.app') && (
-                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] leading-relaxed text-amber-900">
-                        <strong>Muhimu (Vercel):</strong> Nakili <em>Secret Key</em> hapo juu uiweke kama{' '}
-                        <span className="font-mono font-bold">SMS_WEBHOOK_SECRET</span> kwenye Vercel Environment Variables kisha Redeploy ili isibadilike seva ikiamka upya.
-                      </div>
-                    )}
                   </div>
                 )}
               </div>
