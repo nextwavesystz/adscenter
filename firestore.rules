@@ -329,8 +329,8 @@ service cloud.firestore {
             ))
           ||
           (isAdmin() && (
-            // Admin Action A: Activate, upgrade, or downgrade member package cleanly (Admin mandate)
-            ((incoming().activationStatus == 'active' || incoming().activationStatus == existing().activationStatus)
+            // Admin Action A: Activate, deactivate, upgrade, or downgrade member package cleanly (Admin mandate)
+            ((incoming().activationStatus in ['active', 'unpaid'] || incoming().activationStatus == existing().activationStatus)
               && ((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
                 || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))
               && incoming().diff(existing()).affectedKeys().hasOnly(['activationStatus', 'packageId', 'lastOrderId', 'updatedAt'])) ||

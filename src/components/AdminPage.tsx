@@ -36,6 +36,7 @@ import {
   Lock,
   LogOut,
   Phone,
+  Power,
   RefreshCw,
   Search,
   Send,
@@ -104,6 +105,10 @@ type AdminConfirmAction =
       kind: 'package';
       member: MemberProfile;
       targetPkg: PackageId;
+    }
+  | {
+      kind: 'deactivate';
+      member: MemberProfile;
     }
   | {
       kind: 'withdrawal';
@@ -279,8 +284,10 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
 
   // Workspace tabs & filters
   const [activeTab, setActiveTab] = useState<
-    'members' | 'referral_balances' | 'system_earnings' | 'today_active' | 'withdrawals' | 'commissions'
+    'members' | 'referral_balances' | 'today_active' | 'withdrawals' | 'commissions'
   >('members');
+  const [systemEarningsModalOpen, setSystemEarningsModalOpen] = useState(false);
+  const [systemSearchQuery, setSystemSearchQuery] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [memberFilter, setMemberFilter] = useState<'all' | 'active' | 'pending'>('all');
   const [todayFilter, setTodayFilter] = useState<'all_active' | 'joined_today' | 'paid_today'>('all_active');
@@ -1298,6 +1305,37 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     }
   };
 
+  const handleAdminDeactivate = async (member: MemberProfile): Promise<boolean> => {
+    if (member.activationStatus !== 'active') return false;
+    const busyKey = `deactivate-${member.uid}`;
+    setActionBusyKey(busyKey);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', member.uid), {
+        activationStatus: 'unpaid',
+        updatedAt: serverTimestamp(),
+      });
+
+      const teamSnap = await getDoc(doc(db, 'team_members', member.uid));
+      if (teamSnap.exists()) {
+        batch.update(doc(db, 'team_members', member.uid), {
+          activationStatus: 'unpaid',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      pushToast('ok', `@${member.username} amezimwa (Deactivated).`);
+      return true;
+    } catch (error) {
+      console.error('Admin deactivation error:', error);
+      pushToast('err', 'Imeshindwa kuzima akaunti. Hakikisha umeunganisha Google ya mmiliki.');
+      return false;
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
   const handleReassignMemberSponsor = async (member: MemberProfile, targetSponsorCode: string) => {
     const cleanTarget = targetSponsorCode.trim().toLowerCase();
     const currentSponsor = (member.invitedByCode ?? '').trim().toLowerCase();
@@ -1926,249 +1964,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
           )}
         </AnimatePresence>
 
-        {/* Selcom Payment Gateway & Live IP Diagnostics */}
-        <section className="grid gap-5 lg:grid-cols-12">
-          <div className="rounded-[26px] border border-[#DCE5F4] bg-[#0A1931] p-5 text-white shadow-sm lg:col-span-7">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="grid size-9 place-items-center rounded-xl bg-sky-400/15 text-sky-300">
-                  <Activity className="size-4" aria-hidden="true" />
-                </span>
-                <div>
-                  <h2 className="font-display text-base font-bold">
-                    Hali ya Mfumo wa Malipo (Selcom)
-                  </h2>
-                  <p className="text-xs text-blue-200/75">
-                    Kagua muunganisho wa API na IP whitelist moja kwa moja
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {!relayConfigured && (
-                  <a
-                    href="/api/selcom/relay-download"
-                    download="selcom-relay.php"
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-bold text-sky-200 transition hover:bg-white/[0.15]"
-                  >
-                    <Download className="size-3.5" aria-hidden="true" />
-                    <span>Pakua Relay PHP</span>
-                  </a>
-                )}
-
-                <motion.button
-                  whileTap={OS_TAP}
-                  transition={OS_SPRING_CONTROL}
-                  type="button"
-                  disabled={diagLoading}
-                  onClick={() => void handleRunSelcomDiagnostic()}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#1D6BFF] disabled:opacity-60"
-                >
-                  {diagLoading ? (
-                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw className="size-3.5" aria-hidden="true" />
-                  )}
-                  <span>Kagua Selcom & IP</span>
-                </motion.button>
-              </div>
-            </div>
-
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
-                <p className="text-[11px] font-medium text-blue-200/70">Selcom Keys</p>
-                <p className="mt-1 font-display text-sm font-bold text-white">
-                  {selcomConfigured ? 'Zimewekwa' : 'Hazijawekwa'}
-                </p>
-                <p className="mt-0.5 font-mono text-[10px] text-sky-200/75 tabular-nums">
-                  API Vendor: {selcomVendor || '61234721'} · Manual: 61251618
-                </p>
-              </div>
-              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
-                <p className="text-[11px] font-medium text-blue-200/70">Relay Gateway</p>
-                <p className="mt-1 font-display text-sm font-bold text-white">
-                  {relayConfigured ? 'Imeunganishwa' : 'Moja kwa moja'}
-                </p>
-              </div>
-              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
-                <p className="text-[11px] font-medium text-blue-200/70">Server Egress IP</p>
-                <p className="mt-1 font-mono text-sm font-bold text-sky-300 tabular-nums">
-                  {diagResult?.egressIp || 'Bonyeza Kagua'}
-                </p>
-              </div>
-            </div>
-
-            {diagResult && (
-              <div
-                className={`mt-4 flex items-start gap-2.5 rounded-2xl border p-3.5 text-xs ${
-                  diagResult.ipWhitelisted
-                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-100'
-                    : 'border-amber-400/30 bg-amber-500/15 text-amber-100'
-                }`}
-              >
-                <Globe className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <div>
-                  <p className="font-bold">{diagResult.message}</p>
-                  {diagResult.gatewayResponse && (
-                    <p className="mt-1 font-mono text-[11px] opacity-80">
-                      Jibu la Selcom: {diagResult.gatewayResponse}
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs lg:col-span-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-base font-bold text-[#0A192F]">
-                Oda za Seva ({serverOrders.length})
-              </h2>
-              <button
-                type="button"
-                onClick={() => adminToken && void fetchOverview(adminToken)}
-                className="inline-flex items-center gap-1 text-xs font-bold text-[#155EEF] hover:underline"
-              >
-                <RefreshCw className="size-3.5" aria-hidden="true" />
-                <span>Onyesha upya</span>
-              </button>
-            </div>
-            {serverOrders.length === 0 ? (
-              <p className="mt-3 text-xs leading-relaxed text-slate-500">
-                Hakuna oda mpya za Selcom zilizopita kwenye seva tangu iwashwe. Miamala mipya ya
-                wateja itaonekana hapa papo hapo.
-              </p>
-            ) : (
-              <div className="mt-3 max-h-44 space-y-2 overflow-y-auto pr-1">
-                {serverOrders.slice(0, 10).map((ord) => (
-                  <div
-                    key={ord.orderId}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-[#F8FAFD] px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-mono font-bold text-[#0A192F]">{ord.orderId}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {formatPhone(ord.phone)} · {ord.packageId.toUpperCase()}
-                      </p>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <p className="font-mono font-bold text-[#0A192F]">{formatTsh(ord.amount)}</p>
-                      <p className="text-[10px] font-bold text-[#155EEF]">{ord.status}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Nuntio Africa Bulk SMS Diagnostics & Test Panel (Sender: NEXTWAVETZ) */}
-        <section className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs">
-          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-base font-extrabold text-[#0A192F]">
-                  SMS za Karibu (Nuntio Africa)
-                </h2>
-                <span
-                  className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
-                    nuntioConfigured
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-rose-100 text-rose-800'
-                  }`}
-                >
-                  {nuntioConfigured ? 'API Key Iko Tayari' : 'API Key Haijawekwa'}
-                </span>
-                <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 font-mono text-[11px] font-bold text-[#155EEF]">
-                  Sender: {nuntioSenderId}
-                </span>
-              </div>
-              <p className="text-xs text-slate-600">
-                Hutuma SMS mara moja mwanachama akimaliza kujisajili. Jaribu hapa chini kutuma kwa
-                namba yako kuona kama Nuntio inaruhusu au kama salio/sender inahitaji marekebisho.
-              </p>
-            </div>
-
-            <form
-              onSubmit={(e) => void handleRunNuntioTest(e)}
-              className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto"
-            >
-              <input
-                type="tel"
-                inputMode="tel"
-                value={nuntioTestPhone}
-                onChange={(e) => setNuntioTestPhone(e.target.value)}
-                placeholder="Weka namba (mfano 0712345678)"
-                className="min-h-10 w-full rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3.5 font-mono text-xs font-semibold text-[#0A192F] outline-none focus:border-[#155EEF] sm:w-60"
-              />
-              <motion.button
-                whileTap={OS_TAP}
-                transition={OS_SPRING_CONTROL}
-                type="submit"
-                disabled={nuntioTestLoading}
-                className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0A1931] px-4 text-xs font-bold text-white transition hover:bg-[#155EEF] disabled:opacity-60"
-              >
-                {nuntioTestLoading ? (
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Send className="size-3.5" aria-hidden="true" />
-                )}
-                <span>Tuma SMS ya Jaribio</span>
-              </motion.button>
-            </form>
-          </div>
-
-          {(nuntioTestResult || lastNuntioStatus) && (() => {
-            const shown = nuntioTestResult || lastNuntioStatus;
-            if (!shown) return null;
-            return (
-              <div
-                className={`mt-3 rounded-2xl border px-4 py-3 text-xs ${
-                  shown.ok
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                    : 'border-rose-200 bg-rose-50 text-rose-950'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                  <span>
-                    {shown.ok
-                      ? `Imefanikiwa (${shown.status || 'sent'}) · Sender: ${shown.senderId || nuntioSenderId}${shown.messageId ? ` · ID #${shown.messageId}` : ''}`
-                      : `Imeshindwa kutuma (${shown.error || 'Hitilafu'})`}
-                  </span>
-                  {shown.phoneMasked && (
-                    <span className="font-mono text-[11px] opacity-80">{shown.phoneMasked}</span>
-                  )}
-                </div>
-                {shown.senderWarning && (
-                  <p className="mt-1 text-[11px] font-semibold text-amber-800">
-                    {shown.senderWarning}
-                  </p>
-                )}
-                {shown.approvedSenders && shown.approvedSenders.length > 0 && (
-                  <p className="mt-1 font-mono text-[11px] opacity-80">
-                    Senders zilizokubaliwa: {shown.approvedSenders.join(', ')}
-                  </p>
-                )}
-              </div>
-            );
-          })()}
-        </section>
-
-        {/* Phone SMS Auto-Sync Bridge (Lipa Namba 61251618) */}
-        <AdminTillSmsPanel
-          adminToken={adminToken}
-          members={members}
-          isOwnerGoogleVerified={isOwnerGoogleVerified}
-          actionBusyKey={actionBusyKey}
-          initialSharedSms={initialSharedSms}
-          onClearSharedSms={() => setInitialSharedSms('')}
-          onActivateMatchedMember={(member, targetPkg, orderId) =>
-            handleAdminActivateOrUpgrade(member, targetPkg, orderId)
-          }
-          onNotify={pushToast}
-        />
-
-        {/* Firestore Database Verification Gate (Owner Google Sign-In) */}
+        {/* Firestore Database Verification Gate (Owner Google Sign-In) & Live Overview */}
         {!isOwnerGoogleVerified ? (
           <section className="rounded-[26px] border border-[#DCE5F4] bg-white p-6 shadow-xs sm:p-8">
             <div className="flex flex-col items-start justify-between gap-5 md:flex-row md:items-center">
@@ -2246,139 +2042,81 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 </button>
               </div>
             )}
-            {/* Live Database KPI Strip (Brief ya Mapato, System Earnings, Active Leo & Referral Balances) */}
-            <section className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-5">
-              <div className="col-span-2 flex flex-col justify-between rounded-[22px] border border-emerald-300/80 bg-gradient-to-br from-[#0A1931] to-[#112A54] p-4 text-white shadow-sm md:col-span-1">
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold text-sky-200">
-                    <span>System Earnings</span>
-                    <TrendingUp className="size-4 text-emerald-400" aria-hidden="true" />
-                  </div>
-                  <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-300 tabular-nums">
-                    {formatTsh(systemEarningsData.totalSystemEarnings)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-blue-100/85">
-                    Baada ya L1–L3 · Leo: {formatTsh(systemEarningsData.todaySystemEarnings)}
-                  </p>
-                  <p className="mt-0.5 font-mono text-[10px] text-sky-200/80">
-                    20k: 3k · 30k: 4k · 50k: 6k ({systemEarningsData.activeCount} Active)
-                  </p>
+            {/* Minimalist 4-Card KPI Strip */}
+            <section className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+              <button
+                type="button"
+                onClick={() => setActiveTab('members')}
+                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition hover:border-[#155EEF]/50"
+              >
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span>Wanachama Wote</span>
+                  <Users className="size-4 text-[#155EEF]" aria-hidden="true" />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('system_earnings')}
-                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center rounded-xl bg-emerald-500 px-2.5 py-1.5 text-[11px] font-extrabold text-[#041225] transition hover:bg-emerald-400"
-                >
-                  Hesabu za System →
-                </button>
-              </div>
+                <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
+                  {stats.totalMembers}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {stats.activeCount} Active · {stats.pendingCount} Wanasubiri
+                </p>
+              </button>
 
-              <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                    <span>Wanachama Wote</span>
-                    <Users className="size-4 text-[#155EEF]" aria-hidden="true" />
-                  </div>
-                  <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
-                    {stats.totalMembers}
-                  </p>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    {stats.activeCount} Active · {stats.pendingCount} Wanasubiri
-                  </p>
-                  <p className="mt-0.5 text-[11px] font-semibold text-[#155EEF]">
-                    Mauzo: {formatTsh(stats.totalPackageRevenue)}
-                  </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('today_active')}
+                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition hover:border-[#155EEF]/50"
+              >
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span>Today Active Users</span>
+                  <Activity className="size-4 text-[#155EEF]" aria-hidden="true" />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('members')}
-                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center rounded-xl bg-[#EEF3FC] px-2.5 py-1.5 text-[11px] font-bold text-[#155EEF] transition hover:bg-[#155EEF] hover:text-white"
-                >
-                  Ona Wanachama ({stats.totalMembers})
-                </button>
-              </div>
+                <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
+                  {todayActiveData.activeTodayCount}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {todayActiveData.joinedTodayCount} Wamejoin Leo · {todayActiveData.activePaidTodayCount} Paid
+                </p>
+              </button>
 
-              <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                    <span>Today Active Users</span>
-                    <Activity className="size-4 text-[#155EEF]" aria-hidden="true" />
-                  </div>
-                  <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
-                    {todayActiveData.activeTodayCount}
-                  </p>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    {todayActiveData.joinedTodayCount} Wamejoin Leo · {todayActiveData.activePaidTodayCount} Paid
-                  </p>
-                  <p className="mt-0.5 text-[11px] font-semibold text-emerald-700">
-                    Waliojiunga & Kulipa Leo: {todayActiveData.joinedTodayPaidCount}
-                  </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setReferralSearchQuery('');
+                  setReferralModalOpen(true);
+                }}
+                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition hover:border-emerald-400"
+              >
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span>Referral Balances</span>
+                  <Wallet className="size-4 text-emerald-600" aria-hidden="true" />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('today_active')}
-                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center gap-1 rounded-xl bg-sky-50 px-2.5 py-1.5 text-[11px] font-bold text-sky-900 transition hover:bg-[#155EEF] hover:text-white"
-                >
-                  <Activity className="size-3.5" aria-hidden="true" />
-                  <span>Today Active ({todayActiveData.activeTodayCount})</span>
-                </button>
-              </div>
+                <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
+                  {formatTsh(referralBalanceData.totalOwed)}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Paid: {formatTsh(referralBalanceData.totalPaid)} · Jumla: {formatTsh(referralBalanceData.totalReferralCommissions)}
+                </p>
+              </button>
 
-              <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                    <span>User Balances (Referral)</span>
-                    <TrendingUp className="size-4 text-emerald-600" aria-hidden="true" />
-                  </div>
-                  <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
-                    {formatTsh(referralBalanceData.totalReferralCommissions)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Paid: {formatTsh(referralBalanceData.totalPaid)} · Balances:{' '}
-                    {formatTsh(referralBalanceData.totalOwed)}
-                  </p>
-                  <p className="mt-0.5 text-[11px] font-semibold text-slate-700">
-                    Waliounganisha Referral: {referralBalanceData.invitersCount} (Timu:{' '}
-                    {referralBalanceData.invitedMembersTotal})
-                  </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setWithdrawalFilter('pending');
+                  setActiveTab('withdrawals');
+                }}
+                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition hover:border-amber-400"
+              >
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span>Toa Pesa Pending</span>
+                  <Clock3 className="size-4 text-amber-600" aria-hidden="true" />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReferralSearchQuery('');
-                    setReferralModalOpen(true);
-                  }}
-                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-600 hover:text-white"
-                >
-                  <Wallet className="size-3.5" aria-hidden="true" />
-                  <span>User Balances ({referralBalanceData.earnersCount})</span>
-                </button>
-              </div>
-
-              <div className="flex flex-col justify-between rounded-[22px] border border-[#DCE5F4] bg-white p-4 shadow-xs">
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                    <span>Toa Pesa Pending</span>
-                    <Clock3 className="size-4 text-amber-600" aria-hidden="true" />
-                  </div>
-                  <p className="mt-2 font-mono text-2xl font-extrabold text-amber-700 tabular-nums">
-                    {stats.pendingWithdrawCount}
-                  </p>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Jumla ya Referral: {formatTsh(stats.pendingWithdrawSum)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWithdrawalFilter('pending');
-                    setActiveTab('withdrawals');
-                  }}
-                  className="mt-2.5 inline-flex min-h-8 w-full items-center justify-center rounded-xl bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 transition hover:bg-amber-600 hover:text-white"
-                >
-                  Kagua Maombi ({stats.pendingWithdrawCount})
-                </button>
-              </div>
+                <p className="mt-2 font-mono text-2xl font-extrabold text-amber-700 tabular-nums">
+                  {stats.pendingWithdrawCount}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Jumla: {formatTsh(stats.pendingWithdrawSum)}
+                </p>
+              </button>
             </section>
 
             {/* Management Tabs & Search Bar */}
@@ -2392,10 +2130,6 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   {(
                     [
                       { id: 'members', label: `Wanachama (${members.length})` },
-                      {
-                        id: 'system_earnings',
-                        label: `System Earnings (${formatTsh(systemEarningsData.totalSystemEarnings)})`,
-                      },
                       {
                         id: 'referral_balances',
                         label: `User Balances (${referralBalanceData.earnersCount})`,
@@ -2634,48 +2368,66 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                       ))}
                                     </>
                                   ) : (
-                                    otherPackageOptions.map((target) => {
-                                      const isUpgrade =
-                                        PACKAGE_RANK[target.id] > PACKAGE_RANK[m.packageId];
-                                      return (
-                                        <motion.button
-                                          key={target.id}
-                                          whileTap={OS_TAP_SUBTLE}
-                                          type="button"
-                                          disabled={
-                                            actionBusyKey === `member-${m.uid}-${target.id}`
-                                          }
-                                          onClick={() =>
-                                            setPendingConfirm({
-                                              kind: 'package',
-                                              member: m,
-                                              targetPkg: target.id,
-                                            })
-                                          }
-                                          className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
-                                            isUpgrade
-                                              ? 'border-[#155EEF]/30 bg-[#EEF3FC] text-[#155EEF] hover:bg-[#155EEF] hover:text-white'
-                                              : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-600 hover:text-white'
-                                          }`}
-                                        >
-                                          {isUpgrade ? (
-                                            <ArrowUpCircle
-                                              className="size-3.5"
-                                              aria-hidden="true"
-                                            />
-                                          ) : (
-                                            <ArrowDownCircle
-                                              className="size-3.5"
-                                              aria-hidden="true"
-                                            />
-                                          )}
-                                          <span>
-                                            {isUpgrade ? 'Pandisha' : 'Shusha'}{' '}
-                                            {target.priceTsh / 1000}k
-                                          </span>
-                                        </motion.button>
-                                      );
-                                    })
+                                    <>
+                                      {otherPackageOptions.map((target) => {
+                                        const isUpgrade =
+                                          PACKAGE_RANK[target.id] > PACKAGE_RANK[m.packageId];
+                                        return (
+                                          <motion.button
+                                            key={target.id}
+                                            whileTap={OS_TAP_SUBTLE}
+                                            type="button"
+                                            disabled={
+                                              actionBusyKey === `member-${m.uid}-${target.id}`
+                                            }
+                                            onClick={() =>
+                                              setPendingConfirm({
+                                                kind: 'package',
+                                                member: m,
+                                                targetPkg: target.id,
+                                              })
+                                            }
+                                            className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
+                                              isUpgrade
+                                                ? 'border-[#155EEF]/30 bg-[#EEF3FC] text-[#155EEF] hover:bg-[#155EEF] hover:text-white'
+                                                : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-600 hover:text-white'
+                                            }`}
+                                          >
+                                            {isUpgrade ? (
+                                              <ArrowUpCircle
+                                                className="size-3.5"
+                                                aria-hidden="true"
+                                              />
+                                            ) : (
+                                              <ArrowDownCircle
+                                                className="size-3.5"
+                                                aria-hidden="true"
+                                              />
+                                            )}
+                                            <span>
+                                              {isUpgrade ? 'Pandisha' : 'Shusha'}{' '}
+                                              {target.priceTsh / 1000}k
+                                            </span>
+                                          </motion.button>
+                                        );
+                                      })}
+
+                                      <motion.button
+                                        whileTap={OS_TAP_SUBTLE}
+                                        type="button"
+                                        disabled={actionBusyKey === `deactivate-${m.uid}`}
+                                        onClick={() =>
+                                          setPendingConfirm({
+                                            kind: 'deactivate',
+                                            member: m,
+                                          })
+                                        }
+                                        className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-950 transition hover:bg-amber-600 hover:text-white disabled:opacity-60"
+                                      >
+                                        <Power className="size-3.5" aria-hidden="true" />
+                                        <span>Zima (Deactivate)</span>
+                                      </motion.button>
+                                    </>
                                   )}
 
                                   <motion.button
@@ -3386,186 +3138,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   );
                 })()}
 
-                {activeTab === 'system_earnings' && (() => {
-                  const filteredActiveMembers = systemEarningsData.activeMemberRows.filter((item) => {
-                    if (systemPkgFilter !== 'all' && item.member.packageId !== systemPkgFilter) {
-                      return false;
-                    }
-                    return matchesMemberQuery(item.member, searchQuery);
-                  });
 
-                  return (
-                    <motion.div
-                      key="tab-system-earnings"
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -6 }}
-                      transition={OS_SPRING_SOFT}
-                      className="mt-4 space-y-5"
-                    >
-                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        <div className="rounded-2xl border border-emerald-300/70 bg-[#0A1931] p-4 text-white">
-                          <p className="text-[11px] font-semibold text-sky-200">
-                            Total System Earnings (Baada ya L1–L3)
-                          </p>
-                          <p className="mt-1 font-mono text-2xl font-extrabold text-emerald-300 tabular-nums">
-                            {formatTsh(systemEarningsData.totalSystemEarnings)}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-blue-100/80">
-                            Kutoka wanachama {systemEarningsData.activeCount} Active
-                          </p>
-                        </div>
-
-                        <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-4">
-                          <p className="text-[11px] font-semibold text-slate-500">
-                            Jumla ya Mauzo (Packages)
-                          </p>
-                          <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
-                            {formatTsh(stats.totalPackageRevenue)}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-slate-500">
-                            Malipo ya L1–L3 (Max): {formatTsh(systemEarningsData.totalCommissionPool)}
-                          </p>
-                        </div>
-
-                        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
-                          <p className="text-[11px] font-semibold text-emerald-800">
-                            System Earnings Leo
-                          </p>
-                          <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
-                            {formatTsh(systemEarningsData.todaySystemEarnings)}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-emerald-800/80">
-                            Kwa waliolipia leo ({todayActiveData.joinedTodayPaidCount} Active leo)
-                          </p>
-                        </div>
-
-                        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4">
-                          <p className="text-[11px] font-semibold text-sky-900">
-                            Salio Halisi Kwenye Mfumo
-                          </p>
-                          <p className="mt-1 font-mono text-xl font-extrabold text-sky-900 tabular-nums">
-                            {formatTsh(systemEarningsData.actualNetAfterCommissions)}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-sky-900/80">
-                            Mauzo minus kamisheni zilizotoka ({formatTsh(referralBalanceData.totalReferralCommissions)})
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="grid gap-3 md:grid-cols-3">
-                        {systemEarningsData.tiers.map((tier) => (
-                          <div
-                            key={tier.pkgId}
-                            className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-4"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-display text-sm font-extrabold text-[#0A192F]">
-                                {tier.name} ({formatTsh(tier.priceTsh)})
-                              </span>
-                              <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 font-mono text-[11px] font-bold text-[#155EEF]">
-                                {tier.activeCount} Active
-                              </span>
-                            </div>
-
-                            <div className="mt-3 space-y-1.5 text-xs text-slate-600">
-                              <div className="flex items-center justify-between">
-                                <span>L1 + L2 + L3 (Kwa Mtu):</span>
-                                <span className="font-mono font-semibold text-slate-800">
-                                  {formatTsh(tier.commissionPoolPerMember)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between">
-                                <span>System Earning (Kwa Mtu):</span>
-                                <span className="font-mono font-bold text-emerald-700">
-                                  {formatTsh(tier.systemEarningPerMember)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between border-t border-slate-200 pt-1.5">
-                                <span className="font-bold text-[#0A192F]">Jumla ya Tier Hii:</span>
-                                <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
-                                  {formatTsh(tier.totalSystemEarning)}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {(
-                          [
-                            { id: 'all', label: `Active Wote (${systemEarningsData.activeCount})` },
-                            ...systemEarningsData.tiers.map((t) => ({
-                              id: t.pkgId,
-                              label: `${t.priceTsh / 1000}k (${t.activeCount})`,
-                            })),
-                          ] as const
-                        ).map((f) => (
-                          <button
-                            key={f.id}
-                            type="button"
-                            onClick={() => setSystemPkgFilter(f.id)}
-                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
-                              systemPkgFilter === f.id
-                                ? 'bg-[#155EEF] text-white'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                            }`}
-                          >
-                            {f.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {filteredActiveMembers.length === 0 ? (
-                        <p className="py-10 text-center text-xs text-slate-500">
-                          Hakuna akaunti iliyothibitishwa (Active) kwenye kundi hili.
-                        </p>
-                      ) : (
-                        <div className="max-h-[480px] space-y-2.5 overflow-y-auto pr-1">
-                          {filteredActiveMembers.map((item) => (
-                            <div
-                              key={item.member.uid}
-                              className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
-                            >
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono text-sm font-extrabold text-[#0A192F]">
-                                    @{item.member.username}
-                                  </span>
-                                  <span className="text-xs font-semibold text-slate-600">
-                                    ({item.member.fullName})
-                                  </span>
-                                  <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                                    {getPackageById(item.member.packageId).name} ({formatTsh(item.priceTsh)})
-                                  </span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                                  <span className="font-mono">{formatPhone(item.member.phone)}</span>
-                                  <span className="font-mono text-[11px]">
-                                    Amejoin: {formatDateTime(item.member.createdAt)}
-                                  </span>
-                                  <span>
-                                    L1–L3 Pool: {formatTsh(item.commissionPool)}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="shrink-0 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-right">
-                                <p className="text-[10px] font-semibold text-emerald-800">
-                                  System Earning
-                                </p>
-                                <p className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
-                                  +{formatTsh(item.systemEarning)}
-                                </p>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </motion.div>
-                  );
-                })()}
 
                 {activeTab === 'commissions' && (
                   <motion.div
@@ -3635,6 +3208,268 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
             </section>
           </>
         )}
+
+        {/* Phone SMS Auto-Sync Bridge (Lipa Namba 61251618) */}
+        <AdminTillSmsPanel
+          adminToken={adminToken}
+          members={members}
+          isOwnerGoogleVerified={isOwnerGoogleVerified}
+          actionBusyKey={actionBusyKey}
+          initialSharedSms={initialSharedSms}
+          onClearSharedSms={() => setInitialSharedSms('')}
+          onActivateMatchedMember={(member, targetPkg, orderId) =>
+            handleAdminActivateOrUpgrade(member, targetPkg, orderId)
+          }
+          onNotify={pushToast}
+        />
+
+        {/* Single Clean Bottom Button: Opens Full System Earnings Modal */}
+        {isOwnerGoogleVerified && (
+          <div className="flex justify-center pt-1">
+            <motion.button
+              whileTap={OS_TAP}
+              transition={OS_SPRING_CONTROL}
+              type="button"
+              onClick={() => {
+                setSystemSearchQuery('');
+                setSystemPkgFilter('all');
+                setSystemEarningsModalOpen(true);
+              }}
+              className="inline-flex min-h-11 items-center gap-2 rounded-2xl border border-[#DCE5F4] bg-white px-5 py-2.5 text-xs font-bold text-[#0A192F] shadow-xs transition hover:border-emerald-400 hover:bg-emerald-50/60"
+            >
+              <TrendingUp className="size-4 text-emerald-700" aria-hidden="true" />
+              <span>System Earnings</span>
+            </motion.button>
+          </div>
+        )}
+
+        {/* Selcom Payment Gateway & Live IP Diagnostics */}
+        <section className="grid gap-5 lg:grid-cols-12">
+          <div className="rounded-[26px] border border-[#DCE5F4] bg-[#0A1931] p-5 text-white shadow-sm lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="grid size-9 place-items-center rounded-xl bg-sky-400/15 text-sky-300">
+                  <Activity className="size-4" aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="font-display text-base font-bold">
+                    Hali ya Mfumo wa Malipo (Selcom)
+                  </h2>
+                  <p className="text-xs text-blue-200/75">
+                    Kagua muunganisho wa API na IP whitelist moja kwa moja
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!relayConfigured && (
+                  <a
+                    href="/api/selcom/relay-download"
+                    download="selcom-relay.php"
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-bold text-sky-200 transition hover:bg-white/[0.15]"
+                  >
+                    <Download className="size-3.5" aria-hidden="true" />
+                    <span>Pakua Relay PHP</span>
+                  </a>
+                )}
+
+                <motion.button
+                  whileTap={OS_TAP}
+                  transition={OS_SPRING_CONTROL}
+                  type="button"
+                  disabled={diagLoading}
+                  onClick={() => void handleRunSelcomDiagnostic()}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#1D6BFF] disabled:opacity-60"
+                >
+                  {diagLoading ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>Kagua Selcom & IP</span>
+                </motion.button>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+                <p className="text-[11px] font-medium text-blue-200/70">Selcom Keys</p>
+                <p className="mt-1 font-display text-sm font-bold text-white">
+                  {selcomConfigured ? 'Zimewekwa' : 'Hazijawekwa'}
+                </p>
+                <p className="mt-0.5 font-mono text-[10px] text-sky-200/75 tabular-nums">
+                  API Vendor: {selcomVendor || '61234721'} · Manual: 61251618
+                </p>
+              </div>
+              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+                <p className="text-[11px] font-medium text-blue-200/70">Relay Gateway</p>
+                <p className="mt-1 font-display text-sm font-bold text-white">
+                  {relayConfigured ? 'Imeunganishwa' : 'Moja kwa moja'}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+                <p className="text-[11px] font-medium text-blue-200/70">Server Egress IP</p>
+                <p className="mt-1 font-mono text-sm font-bold text-sky-300 tabular-nums">
+                  {diagResult?.egressIp || 'Bonyeza Kagua'}
+                </p>
+              </div>
+            </div>
+
+            {diagResult && (
+              <div
+                className={`mt-4 flex items-start gap-2.5 rounded-2xl border p-3.5 text-xs ${
+                  diagResult.ipWhitelisted
+                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-100'
+                    : 'border-amber-400/30 bg-amber-500/15 text-amber-100'
+                }`}
+              >
+                <Globe className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <div>
+                  <p className="font-bold">{diagResult.message}</p>
+                  {diagResult.gatewayResponse && (
+                    <p className="mt-1 font-mono text-[11px] opacity-80">
+                      Jibu la Selcom: {diagResult.gatewayResponse}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs lg:col-span-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-[#0A192F]">
+                Oda za Seva ({serverOrders.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => adminToken && void fetchOverview(adminToken)}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#155EEF] hover:underline"
+              >
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+                <span>Onyesha upya</span>
+              </button>
+            </div>
+            {serverOrders.length === 0 ? (
+              <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                Hakuna oda mpya za Selcom zilizopita kwenye seva tangu iwashwe. Miamala mipya ya
+                wateja itaonekana hapa papo hapo.
+              </p>
+            ) : (
+              <div className="mt-3 max-h-44 space-y-2 overflow-y-auto pr-1">
+                {serverOrders.slice(0, 10).map((ord) => (
+                  <div
+                    key={ord.orderId}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#F8FAFD] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-mono font-bold text-[#0A192F]">{ord.orderId}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {formatPhone(ord.phone)} · {ord.packageId.toUpperCase()}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-mono font-bold text-[#0A192F]">{formatTsh(ord.amount)}</p>
+                      <p className="text-[10px] font-bold text-[#155EEF]">{ord.status}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Nuntio Africa Bulk SMS Diagnostics & Test Panel (Sender: NEXTWAVETZ) */}
+        <section className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs">
+          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-base font-extrabold text-[#0A192F]">
+                  SMS za Karibu (Nuntio Africa)
+                </h2>
+                <span
+                  className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                    nuntioConfigured
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  {nuntioConfigured ? 'API Key Iko Tayari' : 'API Key Haijawekwa'}
+                </span>
+                <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 font-mono text-[11px] font-bold text-[#155EEF]">
+                  Sender: {nuntioSenderId}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">
+                Hutuma SMS mara moja mwanachama akimaliza kujisajili. Jaribu hapa chini kutuma kwa
+                namba yako kuona kama Nuntio inaruhusu au kama salio/sender inahitaji marekebisho.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleRunNuntioTest(e)}
+              className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto"
+            >
+              <input
+                type="tel"
+                inputMode="tel"
+                value={nuntioTestPhone}
+                onChange={(e) => setNuntioTestPhone(e.target.value)}
+                placeholder="Weka namba (mfano 0712345678)"
+                className="min-h-10 w-full rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3.5 font-mono text-xs font-semibold text-[#0A192F] outline-none focus:border-[#155EEF] sm:w-60"
+              />
+              <motion.button
+                whileTap={OS_TAP}
+                transition={OS_SPRING_CONTROL}
+                type="submit"
+                disabled={nuntioTestLoading}
+                className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0A1931] px-4 text-xs font-bold text-white transition hover:bg-[#155EEF] disabled:opacity-60"
+              >
+                {nuntioTestLoading ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="size-3.5" aria-hidden="true" />
+                )}
+                <span>Tuma SMS ya Jaribio</span>
+              </motion.button>
+            </form>
+          </div>
+
+          {(nuntioTestResult || lastNuntioStatus) && (() => {
+            const shown = nuntioTestResult || lastNuntioStatus;
+            if (!shown) return null;
+            return (
+              <div
+                className={`mt-3 rounded-2xl border px-4 py-3 text-xs ${
+                  shown.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                    : 'border-rose-200 bg-rose-50 text-rose-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                  <span>
+                    {shown.ok
+                      ? `Imefanikiwa (${shown.status || 'sent'}) · Sender: ${shown.senderId || nuntioSenderId}${shown.messageId ? ` · ID #${shown.messageId}` : ''}`
+                      : `Imeshindwa kutuma (${shown.error || 'Hitilafu'})`}
+                  </span>
+                  {shown.phoneMasked && (
+                    <span className="font-mono text-[11px] opacity-80">{shown.phoneMasked}</span>
+                  )}
+                </div>
+                {shown.senderWarning && (
+                  <p className="mt-1 text-[11px] font-semibold text-amber-800">
+                    {shown.senderWarning}
+                  </p>
+                )}
+                {shown.approvedSenders && shown.approvedSenders.length > 0 && (
+                  <p className="mt-1 font-mono text-[11px] opacity-80">
+                    Senders zilizokubaliwa: {shown.approvedSenders.join(', ')}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+        </section>
       </main>
 
       {/* Compact Quick-Open Modal for Referral Users Balances */}
@@ -3877,13 +3712,239 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         )}
       </AnimatePresence>
 
-      {/* Safety Confirmation Popup Before Activating, Upgrading, Downgrading, or Approving Payout */}
+      {/* Dedicated Modal for All System Earnings Details */}
+      <AnimatePresence>
+        {systemEarningsModalOpen && (() => {
+          const filteredActiveMembers = systemEarningsData.activeMemberRows.filter((item) => {
+            if (systemPkgFilter !== 'all' && item.member.packageId !== systemPkgFilter) {
+              return false;
+            }
+            return matchesMemberQuery(item.member, systemSearchQuery);
+          });
+
+          return (
+            <motion.div
+              key="system-earnings-modal-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSystemEarningsModalOpen(false)}
+              className="fixed inset-0 z-50 flex items-end justify-center bg-[#040B1A]/75 p-2 sm:items-center sm:p-5"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="system-earnings-modal-title"
+            >
+              <motion.div
+                initial={{ opacity: 0, y: 18, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 14, scale: 0.97 }}
+                transition={OS_SPRING_SOFT}
+                onClick={(e) => e.stopPropagation()}
+                className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-[28px] border border-[#DCE5F4] bg-white text-[#0A192F] shadow-2xl"
+              >
+                <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+                  <div>
+                    <p className="text-[11px] font-bold text-emerald-700 uppercase">
+                      Mapato ya Mfumo (Baada ya Malipo ya L1–L3)
+                    </p>
+                    <h2
+                      id="system-earnings-modal-title"
+                      className="font-display text-lg font-extrabold text-[#0A192F]"
+                    >
+                      System Earnings
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSystemEarningsModalOpen(false)}
+                    aria-label="Funga"
+                    className="grid size-10 place-items-center rounded-full bg-slate-100 text-slate-600 transition hover:bg-slate-200 hover:text-[#0A192F]"
+                  >
+                    <X className="size-4" />
+                  </button>
+                </header>
+
+                <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                      <p className="text-[11px] font-semibold text-emerald-800">
+                        Total System Earnings
+                      </p>
+                      <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
+                        {formatTsh(systemEarningsData.totalSystemEarnings)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-emerald-800/80">
+                        Kutoka {systemEarningsData.activeCount} Active
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        Jumla ya Mauzo (Packages)
+                      </p>
+                      <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
+                        {formatTsh(stats.totalPackageRevenue)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        L1–L3 Pool: {formatTsh(systemEarningsData.totalCommissionPool)}
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-emerald-200 bg-white p-3.5">
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        System Earnings Leo
+                      </p>
+                      <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
+                        {formatTsh(systemEarningsData.todaySystemEarnings)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        Waliojoin & kulipa leo: {todayActiveData.joinedTodayPaidCount}
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                      <p className="text-[11px] font-semibold text-sky-900">
+                        Salio Halisi Kwenye Mfumo
+                      </p>
+                      <p className="mt-1 font-mono text-xl font-extrabold text-sky-900 tabular-nums">
+                        {formatTsh(systemEarningsData.actualNetAfterCommissions)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-sky-900/80">
+                        Mauzo minus kamisheni ({formatTsh(referralBalanceData.totalReferralCommissions)})
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 md:grid-cols-3">
+                    {systemEarningsData.tiers.map((tier) => (
+                      <div
+                        key={tier.pkgId}
+                        className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-xs font-extrabold text-[#0A192F]">
+                            {tier.name} ({formatTsh(tier.priceTsh)})
+                          </span>
+                          <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 font-mono text-[11px] font-bold text-[#155EEF]">
+                            {tier.activeCount} Active
+                          </span>
+                        </div>
+                        <div className="mt-2.5 space-y-1 text-xs text-slate-600">
+                          <div className="flex items-center justify-between">
+                            <span>L1 + L2 + L3:</span>
+                            <span className="font-mono font-semibold text-slate-800">
+                              {formatTsh(tier.commissionPoolPerMember)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>System / Mtu:</span>
+                            <span className="font-mono font-bold text-emerald-700">
+                              {formatTsh(tier.systemEarningPerMember)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between border-t border-slate-200 pt-1">
+                            <span className="font-bold text-[#0A192F]">Jumla:</span>
+                            <span className="font-mono font-extrabold text-emerald-700 tabular-nums">
+                              {formatTsh(tier.totalSystemEarning)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: `Active Wote (${systemEarningsData.activeCount})` },
+                          ...systemEarningsData.tiers.map((t) => ({
+                            id: t.pkgId,
+                            label: `${t.priceTsh / 1000}k (${t.activeCount})`,
+                          })),
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setSystemPkgFilter(f.id)}
+                          className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                            systemPkgFilter === f.id
+                              ? 'bg-[#0A1931] text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative w-full sm:w-56">
+                      <Search
+                        className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-slate-400"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={systemSearchQuery}
+                        onChange={(e) => setSystemSearchQuery(e.target.value)}
+                        placeholder="Tafuta username au simu..."
+                        className="min-h-9 w-full rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] pl-8 pr-3 text-xs font-medium text-[#0A192F] outline-none focus:border-[#155EEF] focus:bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  {filteredActiveMembers.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-slate-500">
+                      Hakuna akaunti iliyothibitishwa (Active) kwenye kundi hili.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredActiveMembers.map((item) => (
+                        <div
+                          key={item.member.uid}
+                          className="flex flex-col justify-between gap-2 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] px-3.5 py-2.5 sm:flex-row sm:items-center"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-extrabold text-[#0A192F]">
+                                @{item.member.username}
+                              </span>
+                              <span className="text-xs text-slate-600">
+                                ({item.member.fullName})
+                              </span>
+                              <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                {getPackageById(item.member.packageId).name} ({formatTsh(item.priceTsh)})
+                              </span>
+                            </div>
+                            <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                              {formatPhone(item.member.phone)} · Amejoin: {formatDateTime(item.member.createdAt)} · L1–L3: {formatTsh(item.commissionPool)}
+                            </p>
+                          </div>
+
+                          <span className="shrink-0 font-mono text-xs font-extrabold text-emerald-700 tabular-nums">
+                            +{formatTsh(item.systemEarning)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
+
+      {/* Safety Confirmation Popup Before Activating, Deactivating, Upgrading, Downgrading, or Approving Payout */}
       <AnimatePresence>
         {pendingConfirm && (() => {
           const isBusy =
             pendingConfirm.kind === 'package'
               ? actionBusyKey === `member-${pendingConfirm.member.uid}-${pendingConfirm.targetPkg}`
-              : actionBusyKey === `wd-${pendingConfirm.row.id}`;
+              : pendingConfirm.kind === 'deactivate'
+                ? actionBusyKey === `deactivate-${pendingConfirm.member.uid}`
+                : actionBusyKey === `wd-${pendingConfirm.row.id}`;
 
           let title = '';
           let subtitle = '';
@@ -3914,6 +3975,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
               : isDowngrade
                 ? `Ndiyo, Shusha (${kLabel})`
                 : `Ndiyo, Pandisha (${kLabel})`;
+          } else if (pendingConfirm.kind === 'deactivate') {
+            const { member } = pendingConfirm;
+            isWarningTone = true;
+            title = `Unazima Akaunti (@${member.username})?`;
+            subtitle = `Thibitisha kuwa unazima (deactivate) akaunti ya @${member.username} (${member.fullName}, ${formatPhone(member.phone)}). Ataacha kuwa Active mpaka umwashe tena.`;
+            confirmLabel = 'Ndiyo, Zima Akaunti';
           } else {
             const { row } = pendingConfirm;
             const owner = membersByUid.get(row.userId);
@@ -3928,6 +3995,8 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
             if (isBusy) return;
             if (pendingConfirm.kind === 'package') {
               await handleAdminActivateOrUpgrade(pendingConfirm.member, pendingConfirm.targetPkg);
+            } else if (pendingConfirm.kind === 'deactivate') {
+              await handleAdminDeactivate(pendingConfirm.member);
             } else {
               await handleApproveWithdrawal(pendingConfirm.row);
             }

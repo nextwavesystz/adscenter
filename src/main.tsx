@@ -5,7 +5,7 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
 registerSW({
-  immediate: false,
+  immediate: true,
   onNeedReload() {
     // Keep active user session undisturbed; updated assets apply cleanly on next fresh visit
   },
