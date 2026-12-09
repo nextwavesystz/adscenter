@@ -40,6 +40,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  LogIn,
   LogOut,
   Phone,
   Power,
@@ -73,8 +74,10 @@ import {
   googleProvider,
   isFirestoreUnavailableError,
 } from '../lib/firebase';
-import { OS_SPRING_CONTROL, OS_SPRING_PAGE, OS_SPRING_SOFT, OS_TAP, OS_TAP_SUBTLE } from '../utils/motion';
+import { OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT } from '../utils/motion';
 import { AdminTillSmsPanel } from './AdminTillSmsPanel';
+import { LiveSpringCard } from './LiveSpringCard';
+import { OneUITabButton } from './OneUITabButton';
 
 const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
 
@@ -153,9 +156,16 @@ interface NuntioStatusEntry {
   approvedSenders?: string[];
 }
 
+const INITIAL_MEMBERS_VISIBLE = 5;
+const MEMBERS_LOAD_STEP = 10;
+
 interface AdminPageProps {
   firebaseUser: FirebaseUser | null;
   onExit: () => void;
+  initialAdminToken?: string | null;
+  initialAdminUsername?: string;
+  onAdminSessionChange?: (token: string | null, username: string) => void;
+  onSecureLoginMember?: (member: MemberProfile, adminToken: string) => void;
 }
 
 function tsToIso(value: unknown): string {
@@ -247,11 +257,22 @@ function matchesMemberQuery(m: MemberProfile, rawQuery: string): boolean {
   );
 }
 
-export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
+export function AdminPage({
+  firebaseUser,
+  onExit,
+  initialAdminToken = null,
+  initialAdminUsername = '',
+  onAdminSessionChange,
+  onSecureLoginMember,
+}: AdminPageProps) {
   // Server-verified session token kept strictly in React memory (never persisted in Web Storage)
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminUsername, setAdminUsername] = useState<string>('');
+  const [adminToken, setAdminToken] = useState<string | null>(initialAdminToken);
+  const [adminUsername, setAdminUsername] = useState<string>(initialAdminUsername);
   const [envLocked, setEnvLocked] = useState(false);
+
+  useEffect(() => {
+    onAdminSessionChange?.(adminToken, adminUsername);
+  }, [adminToken, adminUsername, onAdminSessionChange]);
 
   const [statusLoading, setStatusLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
@@ -287,11 +308,13 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const [diagLoading, setDiagLoading] = useState(false);
   const [diagResult, setDiagResult] = useState<SelcomDiagnosticResult | null>(null);
 
-  // Firestore admin collections state (bounded one-time reads + manual refresh to protect Free Tier quota)
+  // Firestore admin collections state (bounded reads + manual & quota-safe 60s auto-refresh)
   const [members, setMembers] = useState<MemberProfile[]>([]);
   const [withdrawals, setWithdrawals] = useState<AdminWithdrawalRow[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
   const [adminDataLoading, setAdminDataLoading] = useState(false);
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
   const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
@@ -305,6 +328,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const [systemSearchQuery, setSystemSearchQuery] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [memberFilter, setMemberFilter] = useState<'all' | 'active' | 'pending'>('all');
+  const [memberVisibleCount, setMemberVisibleCount] = useState(INITIAL_MEMBERS_VISIBLE);
   const [todayFilter, setTodayFilter] = useState<'all_active' | 'joined_today' | 'paid_today'>('all_active');
   const [systemPkgFilter, setSystemPkgFilter] = useState<'all' | PackageId>('all');
   const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'approved'>('pending');
@@ -320,6 +344,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [initialSharedSms, setInitialSharedSms] = useState<string>('');
   const syncedPublicPayoutIdsRef = useRef<Set<string>>(new Set());
+  const isFetchingAdminDataRef = useRef(false);
 
   const isEmbeddedIframe = typeof window !== 'undefined' && window.self !== window.top;
   const isOwnerGoogleVerified =
@@ -547,7 +572,8 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
             const d = dSnap.data();
             const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
             const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
-            const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
+            const storedNet = typeof d.netAmount === 'number' ? d.netAmount : undefined;
+            const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee, storedNet);
             return {
               id: String(d.id ?? dSnap.id),
               userId: String(d.userId ?? dSnap.ref.parent.parent?.id ?? ''),
@@ -592,7 +618,8 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 const d = dSnap.data();
                 const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
                 const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
-                const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
+                const storedNet = typeof d.netAmount === 'number' ? d.netAmount : undefined;
+                const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee, storedNet);
                 merged.push({
                   id: String(d.id ?? dSnap.id),
                   userId: String(d.userId ?? memberUid),
@@ -652,7 +679,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
             console.error('Admin commissions read error:', commErr);
           }
         }
+        setLastSyncedAt(new Date().toISOString());
       } finally {
+        isFetchingAdminDataRef.current = false;
         setAdminDataLoading(false);
       }
     },
@@ -660,8 +689,73 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   );
 
   useEffect(() => {
+    isFetchingAdminDataRef.current = adminDataLoading;
+  }, [adminDataLoading]);
+
+  useEffect(() => {
     void loadAdminFirestoreData(false);
   }, [loadAdminFirestoreData]);
+
+  const handleRefreshAll = useCallback(
+    async (forceRefreshToken = true) => {
+      if (adminToken) {
+        void fetchOverview(adminToken);
+      }
+      await loadAdminFirestoreData(forceRefreshToken);
+    },
+    [adminToken, fetchOverview, loadAdminFirestoreData],
+  );
+
+  // Visibility-aware quota-safe Auto-Refresh (every 60s when tab is active and under quota)
+  useEffect(() => {
+    if (
+      !autoRefreshEnabled ||
+      !adminToken ||
+      !isOwnerGoogleVerified ||
+      firestoreQuotaExceeded
+    ) {
+      return;
+    }
+
+    const tick = () => {
+      if (
+        isFetchingAdminDataRef.current ||
+        (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+      ) {
+        return;
+      }
+      void fetchOverview(adminToken);
+      void loadAdminFirestoreData(false);
+    };
+
+    const intervalId = window.setInterval(tick, 60_000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        const lastMs = lastSyncedAt ? new Date(lastSyncedAt).getTime() : 0;
+        if (Date.now() - lastMs >= 55_000) {
+          tick();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [
+    autoRefreshEnabled,
+    adminToken,
+    isOwnerGoogleVerified,
+    firestoreQuotaExceeded,
+    fetchOverview,
+    loadAdminFirestoreData,
+    lastSyncedAt,
+  ]);
+
+  useEffect(() => {
+    setMemberVisibleCount(INITIAL_MEMBERS_VISIBLE);
+  }, [memberFilter, searchQuery]);
 
   const membersByUid = useMemo(() => {
     const map = new Map<string, MemberProfile>();
@@ -1511,6 +1605,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     member: MemberProfile,
     allow: boolean,
   ): Promise<boolean> => {
+    const isCustomer = member.username.trim().toLowerCase() === 'customer';
+    if (allow && !isCustomer) {
+      pushToast('err', 'Ruhusa maalum ya video ni kwa akaunti ya @customer pekee.');
+      return false;
+    }
     const busyKey = `video-access-${member.uid}`;
     setActionBusyKey(busyKey);
     try {
@@ -1848,7 +1947,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
             id: row.id,
             memberName: (member?.fullName || 'Mwanachama AdsCenter').trim().slice(0, 80),
             maskedPhone: maskPublicPhone(row.phone),
-            amount: row.amount,
+            amount: row.netAmount,
             createdAt: serverTimestamp(),
           });
         }
@@ -1861,8 +1960,8 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       pushToast(
         'ok',
         isSpecialVideo
-          ? `Ombi maalum la video ${row.id} (Alichoomba: ${formatTsh(row.amount)} · Fee: ${formatTsh(row.fee)} · Net: ${formatTsh(row.netAmount)}) limethibitishwa (Approved). Haijachanganywa kwenye Total Paid za Referral.`
-          : `Ombi ${row.id} (Alichoomba: ${formatTsh(row.amount)} · Fee: ${formatTsh(row.fee)} · Net: ${formatTsh(row.netAmount)}) limethibitishwa (Approved).`,
+          ? `Ombi maalum la video ${row.id} (Lipa Mteja: ${formatTsh(row.netAmount)} · Fee kutoka salio: ${formatTsh(row.fee)} · Salio lililokatwa: ${formatTsh(row.amount)}) limethibitishwa (Approved). Haijachanganywa kwenye Total Paid za Referral.`
+          : `Ombi ${row.id} (Lipa Mteja: ${formatTsh(row.netAmount)} · Fee kutoka salio: ${formatTsh(row.fee)} · Salio lililokatwa: ${formatTsh(row.amount)}) limethibitishwa (Approved).`,
       );
     } catch (error) {
       console.error('Admin approve withdrawal error:', error);
@@ -1891,16 +1990,16 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         />
 
         <div className="relative z-10 mx-auto flex w-full max-w-[440px] items-center justify-between">
-          <motion.button
-            whileTap={OS_TAP}
-            transition={OS_SPRING_CONTROL}
+          <OneUITabButton
+            pressScale={0.93}
+            swellScale={1.048}
             type="button"
             onClick={onExit}
-            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-white/[0.12]"
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
           >
             <ArrowLeft className="size-4" aria-hidden="true" />
             <span>Rudi AdsCenter</span>
-          </motion.button>
+          </OneUITabButton>
 
           <span className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/25 bg-[#0C2147] px-3 py-1.5 text-[11px] font-bold text-sky-300">
             <ShieldCheck className="size-3.5" aria-hidden="true" />
@@ -2038,12 +2137,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   </div>
                 )}
 
-                <motion.button
-                  whileTap={OS_TAP}
-                  transition={OS_SPRING_CONTROL}
+                <OneUITabButton
+                  pressScale={0.942}
+                  swellScale={1.036}
                   type="submit"
                   disabled={authSubmitting}
-                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-5 py-3 font-display text-sm font-extrabold text-white shadow-lg shadow-blue-600/30 transition hover:bg-[#1D6BFF] disabled:opacity-60"
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-5 py-3 font-display text-sm font-extrabold text-white shadow-lg shadow-blue-600/30 transition-colors hover:bg-[#1D6BFF] disabled:opacity-60"
                 >
                   {authSubmitting ? (
                     <>
@@ -2053,7 +2152,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   ) : (
                     <span>{needsSetup ? 'Hifadhi & Fungua Admin Portal' : 'Ingia Admin Portal'}</span>
                   )}
-                </motion.button>
+                </OneUITabButton>
               </form>
             )}
           </motion.div>
@@ -2072,22 +2171,22 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={OS_SPRING_PAGE}
-      className="min-h-screen bg-[#F2F5FA] pb-16 text-[#0A192F]"
+      className="min-h-screen overflow-x-clip bg-[#F2F5FA] pb-16 text-[#0A192F]"
     >
       {/* Top Sticky Admin Header */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#050E1F]/95 text-white backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1240px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
-            <motion.button
-              whileTap={OS_TAP}
-              transition={OS_SPRING_CONTROL}
+            <OneUITabButton
+              pressScale={0.93}
+              swellScale={1.048}
               type="button"
               onClick={onExit}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-white transition hover:bg-white/[0.12]"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
             >
               <ArrowLeft className="size-4" aria-hidden="true" />
               <span>Tovuti</span>
-            </motion.button>
+            </OneUITabButton>
 
             <div>
               <p className="font-display text-base font-extrabold tracking-tight text-white">
@@ -2101,47 +2200,45 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
 
           <div className="flex items-center gap-2">
             {isOwnerGoogleVerified && (
-              <motion.button
-                whileTap={OS_TAP}
-                transition={OS_SPRING_CONTROL}
+              <OneUITabButton
+                pressScale={0.93}
+                swellScale={1.048}
                 type="button"
                 disabled={adminDataLoading}
-                onClick={() => void loadAdminFirestoreData(true)}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-xs font-semibold text-blue-100 transition hover:bg-white/[0.14] disabled:opacity-60"
+                onClick={() => void handleRefreshAll(true)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.1] px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-white/[0.18] disabled:opacity-60"
               >
                 <RefreshCw
                   className={`size-3.5 text-sky-300 ${adminDataLoading ? 'animate-spin' : ''}`}
                   aria-hidden="true"
                 />
-                <span className="hidden sm:inline">
-                  {adminDataLoading ? 'Inapakia...' : 'Sasisha Data'}
-                </span>
-              </motion.button>
+                <span>{adminDataLoading ? 'Inapakia...' : 'Refresh'}</span>
+              </OneUITabButton>
             )}
 
             {!envLocked && (
-              <motion.button
-                whileTap={OS_TAP}
-                transition={OS_SPRING_CONTROL}
+              <OneUITabButton
+                pressScale={0.93}
+                swellScale={1.048}
                 type="button"
                 onClick={() => setShowPasswordChange((s) => !s)}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-xs font-semibold text-blue-100 transition hover:bg-white/[0.14]"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-xs font-semibold text-blue-100 transition-colors hover:bg-white/[0.14]"
               >
                 <KeyRound className="size-3.5 text-sky-300" aria-hidden="true" />
                 <span className="hidden sm:inline">Badili Neno la Siri</span>
-              </motion.button>
+              </OneUITabButton>
             )}
 
-            <motion.button
-              whileTap={OS_TAP}
-              transition={OS_SPRING_CONTROL}
+            <OneUITabButton
+              pressScale={0.93}
+              swellScale={1.048}
               type="button"
               onClick={() => void handleLogoutAdmin()}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-500/80"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-rose-500/80"
             >
               <LogOut className="size-3.5" aria-hidden="true" />
               <span>Ondoka</span>
-            </motion.button>
+            </OneUITabButton>
           </div>
         </div>
       </header>
@@ -2259,13 +2356,13 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                <motion.button
-                  whileTap={OS_TAP}
-                  transition={OS_SPRING_CONTROL}
+                <OneUITabButton
+                  pressScale={0.935}
+                  swellScale={1.045}
                   type="button"
                   disabled={googleAuthLoading}
                   onClick={() => void handleGoogleOwnerVerify(false)}
-                  className="inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-6 py-3 text-xs font-extrabold text-white shadow-md transition hover:bg-[#1049C5] disabled:opacity-60"
+                  className="inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-6 py-3 text-xs font-extrabold text-white shadow-md transition-colors hover:bg-[#1049C5] disabled:opacity-60"
                 >
                   {googleAuthLoading ? (
                     <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -2273,20 +2370,20 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     <UserCheck className="size-4" aria-hidden="true" />
                   )}
                   <span>Thibitisha na Google</span>
-                </motion.button>
+                </OneUITabButton>
 
                 {!isEmbeddedIframe ? (
-                  <motion.button
-                    whileTap={OS_TAP}
-                    transition={OS_SPRING_CONTROL}
+                  <OneUITabButton
+                    pressScale={0.935}
+                    swellScale={1.045}
                     type="button"
                     disabled={googleAuthLoading}
                     onClick={() => void handleGoogleOwnerVerify(true)}
-                    className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 py-3 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100 disabled:opacity-60"
+                    className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 py-3 text-xs font-bold text-[#0A192F] transition-colors hover:bg-slate-100 disabled:opacity-60"
                   >
                     <ExternalLink className="size-3.5 text-[#155EEF]" aria-hidden="true" />
                     <span>Google Redirect (Simu)</span>
-                  </motion.button>
+                  </OneUITabButton>
                 ) : (
                   <a
                     href="/admin"
@@ -2339,12 +2436,83 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 </button>
               </div>
             )}
+            {/* Live Sync & Auto-Refresh Control Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCE5F4] bg-white px-4 py-2.5 shadow-xs">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                    autoRefreshEnabled && !firestoreQuotaExceeded
+                      ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
+                      : 'bg-slate-100 text-slate-600 ring-1 ring-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`size-2 rounded-full ${
+                      autoRefreshEnabled && !firestoreQuotaExceeded
+                        ? 'animate-pulse bg-emerald-500'
+                        : 'bg-slate-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {autoRefreshEnabled && !firestoreQuotaExceeded
+                      ? 'Auto-Refresh: Kila 60s'
+                      : 'Auto-Refresh: Imezimwa'}
+                  </span>
+                </span>
+
+                <span className="font-mono text-[11px] font-medium text-slate-500">
+                  {lastSyncedAt
+                    ? `Ilisasishwa: ${formatDateTime(lastSyncedAt)}`
+                    : adminDataLoading
+                      ? 'Inasoma data...'
+                      : 'Bado haijasasishwa'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <OneUITabButton
+                  pressScale={0.93}
+                  swellScale={1.045}
+                  type="button"
+                  onClick={() => setAutoRefreshEnabled((prev) => !prev)}
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
+                    autoRefreshEnabled
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Clock3 className="size-3.5" aria-hidden="true" />
+                  <span>{autoRefreshEnabled ? 'Zima Auto-Refresh' : 'Washa Auto-Refresh'}</span>
+                </OneUITabButton>
+
+                <OneUITabButton
+                  pressScale={0.93}
+                  swellScale={1.048}
+                  type="button"
+                  disabled={adminDataLoading}
+                  onClick={() => void handleRefreshAll(true)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-[#0A1931] px-3.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#155EEF] disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`size-3.5 ${adminDataLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{adminDataLoading ? 'Inapakia...' : 'Refresh Sasa'}</span>
+                </OneUITabButton>
+              </div>
+            </div>
+
             {/* Minimalist 4-Card KPI Strip */}
             <section className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-              <button
+              <OneUITabButton
+                whileHover={{ y: -2, scale: 1.012 }}
+                pressScale={0.942}
+                swellScale={1.038}
+                hapticMs={8}
                 type="button"
                 onClick={() => setActiveTab('members')}
-                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition hover:border-[#155EEF]/50"
+                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition-colors hover:border-[#155EEF]/50"
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                   <span>Wanachama Wote</span>
@@ -2356,12 +2524,16 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 <p className="mt-1 text-[11px] text-slate-500">
                   {stats.activeCount} Active · {stats.pendingCount} Wanasubiri
                 </p>
-              </button>
+              </OneUITabButton>
 
-              <button
+              <OneUITabButton
+                whileHover={{ y: -2, scale: 1.012 }}
+                pressScale={0.942}
+                swellScale={1.038}
+                hapticMs={8}
                 type="button"
                 onClick={() => setActiveTab('today_active')}
-                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition hover:border-[#155EEF]/50"
+                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition-colors hover:border-[#155EEF]/50"
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                   <span>Today Active Users</span>
@@ -2373,15 +2545,19 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 <p className="mt-1 text-[11px] text-slate-500">
                   {todayActiveData.joinedTodayCount} Wamejoin Leo · {todayActiveData.activePaidTodayCount} Paid
                 </p>
-              </button>
+              </OneUITabButton>
 
-              <button
+              <OneUITabButton
+                whileHover={{ y: -2, scale: 1.012 }}
+                pressScale={0.942}
+                swellScale={1.038}
+                hapticMs={8}
                 type="button"
                 onClick={() => {
                   setReferralSearchQuery('');
                   setReferralModalOpen(true);
                 }}
-                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition hover:border-emerald-400"
+                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition-colors hover:border-emerald-400"
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                   <span>Referral Balances</span>
@@ -2393,15 +2569,19 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 <p className="mt-1 text-[11px] text-slate-500">
                   Paid: {formatTsh(referralBalanceData.totalPaid)} · Jumla: {formatTsh(referralBalanceData.totalReferralCommissions)}
                 </p>
-              </button>
+              </OneUITabButton>
 
-              <button
+              <OneUITabButton
+                whileHover={{ y: -2, scale: 1.012 }}
+                pressScale={0.942}
+                swellScale={1.038}
+                hapticMs={8}
                 type="button"
                 onClick={() => {
                   setWithdrawalFilter('pending');
                   setActiveTab('withdrawals');
                 }}
-                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition hover:border-amber-400"
+                className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition-colors hover:border-amber-400"
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                   <span>Toa Pesa Pending</span>
@@ -2413,7 +2593,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 <p className="mt-1 text-[11px] text-slate-500">
                   Jumla: {formatTsh(stats.pendingWithdrawSum)}
                 </p>
-              </button>
+              </OneUITabButton>
             </section>
 
             {/* Management Tabs & Search Bar */}
@@ -2444,8 +2624,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   ).map((tab) => {
                     const isActive = activeTab === tab.id;
                     return (
-                      <button
+                      <OneUITabButton
                         key={tab.id}
+                        hapticMs={6}
+                        pressScale={0.915}
+                        swellScale={1.06}
                         type="button"
                         role="tab"
                         aria-selected={isActive}
@@ -2457,12 +2640,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                         {isActive && (
                           <motion.span
                             layoutId="admin-main-tab"
-                            transition={OS_SPRING_CONTROL}
+                            transition={OS_SPRING_ELASTIC}
                             className="absolute inset-0 rounded-xl bg-[#0A1931] shadow-xs"
                           />
                         )}
                         <span className="relative z-10">{tab.label}</span>
-                      </button>
+                      </OneUITabButton>
                     );
                   })}
                 </div>
@@ -2500,18 +2683,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           { id: 'pending', label: `Hawajalipia (${stats.pendingCount})` },
                         ] as const
                       ).map((f) => (
-                        <button
+                        <OneUITabButton
                           key={f.id}
+                          hapticMs={6}
+                          pressScale={0.925}
+                          swellScale={1.052}
                           type="button"
                           onClick={() => setMemberFilter(f.id)}
-                          className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                          className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors ${
                             memberFilter === f.id
                               ? 'bg-[#155EEF] text-white'
                               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           }`}
                         >
                           {f.label}
-                        </button>
+                        </OneUITabButton>
                       ))}
                     </div>
 
@@ -2519,48 +2705,56 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <p className="py-10 text-center text-xs text-slate-500">
                         Hakuna mwanachama aliyepatikana.
                       </p>
-                    ) : (
-                      <div className="space-y-3">
-                        {filteredMembers.map((m) => {
-                          const pkg = getPackageById(m.packageId);
-                          const isActive = m.activationStatus === 'active';
-                          const otherPackageOptions = PAYMENT_PACKAGES.filter(
-                            (p) => p.id !== m.packageId,
-                          );
-                          const isReassignOpen = reassignMemberUid === m.uid;
-                          const sponsorCandidates = members
-                            .filter((candidate) => candidate.uid !== m.uid && candidate.username)
-                            .sort((a, b) => a.username.localeCompare(b.username));
+                    ) : (() => {
+                      const visibleMembers = filteredMembers.slice(0, memberVisibleCount);
+                      const remainingMembersCount = Math.max(
+                        0,
+                        filteredMembers.length - visibleMembers.length,
+                      );
+                      return (
+                        <div className="space-y-3">
+                          <div className="max-h-[430px] space-y-3 overflow-y-auto pr-1">
+                            {visibleMembers.map((m) => {
+                              const pkg = getPackageById(m.packageId);
+                              const isActive = m.activationStatus === 'active';
+                              const otherPackageOptions = PAYMENT_PACKAGES.filter(
+                                (p) => p.id !== m.packageId,
+                              );
+                              const isReassignOpen = reassignMemberUid === m.uid;
+                              const sponsorCandidates = members
+                                .filter((candidate) => candidate.uid !== m.uid && candidate.username)
+                                .sort((a, b) => a.username.localeCompare(b.username));
 
-                          return (
-                            <div
-                              key={m.uid}
-                              className="rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-4"
-                            >
-                              <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-                                <div className="min-w-0 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="font-mono text-sm font-extrabold text-[#0A192F]">
-                                      @{m.username}
-                                    </span>
-                                    <span className="text-xs font-semibold text-slate-600">
-                                      ({m.fullName})
-                                    </span>
-                                    <span
-                                      className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
-                                        isActive
-                                          ? 'bg-emerald-100 text-emerald-800'
-                                          : 'bg-amber-100 text-amber-900'
-                                      }`}
-                                    >
-                                      {isActive ? `Active · ${pkg.name}` : `Inasubiri · ${pkg.name}`}
-                                    </span>
-                                    {m.videoWithdrawAllowed && (
-                                      <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
-                                        Special Video Access
-                                      </span>
-                                    )}
-                                  </div>
+                              return (
+                                <LiveSpringCard
+                                  key={m.uid}
+                                  jiggleIntensity="soft"
+                                  className="rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-4"
+                                >
+                                  <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+                                    <div className="min-w-0 space-y-1">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-mono text-sm font-extrabold text-[#0A192F]">
+                                          @{m.username}
+                                        </span>
+                                        <span className="text-xs font-semibold text-slate-600">
+                                          ({m.fullName})
+                                        </span>
+                                        <span
+                                          className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                                            isActive
+                                              ? 'bg-emerald-100 text-emerald-800'
+                                              : 'bg-amber-100 text-amber-900'
+                                          }`}
+                                        >
+                                          {isActive ? `Active · ${pkg.name}` : `Inasubiri · ${pkg.name}`}
+                                        </span>
+                                        {m.videoWithdrawAllowed && (
+                                          <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                                            Special Video Access
+                                          </span>
+                                        )}
+                                      </div>
 
                                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
                                     <span className="inline-flex items-center gap-1 font-mono">
@@ -2595,8 +2789,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                  <motion.button
-                                    whileTap={OS_TAP_SUBTLE}
+                                  <OneUITabButton
+                                    pressScale={0.93}
+                                    swellScale={1.045}
                                     type="button"
                                     onClick={() => {
                                       if (isReassignOpen) {
@@ -2608,7 +2803,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                         setReassignSponsorQuery('');
                                       }
                                     }}
-                                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
+                                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
                                       isReassignOpen
                                         ? 'border-[#0A1931] bg-[#0A1931] text-white'
                                         : 'border-[#D5E0F0] bg-white text-[#0A192F] hover:bg-slate-100'
@@ -2616,25 +2811,27 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                   >
                                     <ArrowRightLeft className="size-3.5" aria-hidden="true" />
                                     <span>Hamisha Timu</span>
-                                  </motion.button>
+                                  </OneUITabButton>
 
                                   {m.lastOrderId && !m.lastOrderId.startsWith('TILL_') && (
-                                    <motion.button
-                                      whileTap={OS_TAP_SUBTLE}
+                                    <OneUITabButton
+                                      pressScale={0.93}
+                                      swellScale={1.045}
                                       type="button"
                                       disabled={actionBusyKey === `order-${m.uid}`}
                                       onClick={() => void handleCheckMemberSelcomOrder(m)}
-                                      className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#D5E0F0] bg-white px-3 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100"
+                                      className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#D5E0F0] bg-white px-3 text-xs font-bold text-[#0A192F] transition-colors hover:bg-slate-100"
                                     >
                                       <RefreshCw className="size-3.5 text-[#155EEF]" />
                                       <span>Kagua Oda</span>
-                                    </motion.button>
+                                    </OneUITabButton>
                                   )}
 
                                   {!isActive ? (
                                     <>
-                                      <motion.button
-                                        whileTap={OS_TAP}
+                                      <OneUITabButton
+                                        pressScale={0.925}
+                                        swellScale={1.05}
                                         type="button"
                                         disabled={actionBusyKey === `member-${m.uid}-${m.packageId}`}
                                         onClick={() =>
@@ -2644,15 +2841,16 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                             targetPkg: m.packageId,
                                           })
                                         }
-                                        className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
+                                        className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60"
                                       >
                                         <CheckCircle2 className="size-3.5" aria-hidden="true" />
                                         <span>Washa Akaunti ({pkg.priceTsh / 1000}k)</span>
-                                      </motion.button>
+                                      </OneUITabButton>
                                       {otherPackageOptions.map((alt) => (
-                                        <motion.button
+                                        <OneUITabButton
                                           key={alt.id}
-                                          whileTap={OS_TAP_SUBTLE}
+                                          pressScale={0.93}
+                                          swellScale={1.045}
                                           type="button"
                                           disabled={actionBusyKey === `member-${m.uid}-${alt.id}`}
                                           onClick={() =>
@@ -2662,11 +2860,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                               targetPkg: alt.id,
                                             })
                                           }
-                                          className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 transition hover:bg-emerald-600 hover:text-white disabled:opacity-60"
+                                          className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-900 transition-colors hover:bg-emerald-600 hover:text-white disabled:opacity-60"
                                         >
                                           <CheckCircle2 className="size-3.5" aria-hidden="true" />
                                           <span>Washa {alt.priceTsh / 1000}k</span>
-                                        </motion.button>
+                                        </OneUITabButton>
                                       ))}
                                     </>
                                   ) : (
@@ -2675,9 +2873,10 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                         const isUpgrade =
                                           PACKAGE_RANK[target.id] > PACKAGE_RANK[m.packageId];
                                         return (
-                                          <motion.button
+                                          <OneUITabButton
                                             key={target.id}
-                                            whileTap={OS_TAP_SUBTLE}
+                                            pressScale={0.93}
+                                            swellScale={1.045}
                                             type="button"
                                             disabled={
                                               actionBusyKey === `member-${m.uid}-${target.id}`
@@ -2689,7 +2888,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                                 targetPkg: target.id,
                                               })
                                             }
-                                            className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
+                                            className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition-colors disabled:opacity-60 ${
                                               isUpgrade
                                                 ? 'border-[#155EEF]/30 bg-[#EEF3FC] text-[#155EEF] hover:bg-[#155EEF] hover:text-white'
                                                 : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-600 hover:text-white'
@@ -2710,12 +2909,13 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                               {isUpgrade ? 'Pandisha' : 'Shusha'}{' '}
                                               {target.priceTsh / 1000}k
                                             </span>
-                                          </motion.button>
+                                          </OneUITabButton>
                                         );
                                       })}
 
-                                      <motion.button
-                                        whileTap={OS_TAP_SUBTLE}
+                                      <OneUITabButton
+                                        pressScale={0.93}
+                                        swellScale={1.045}
                                         type="button"
                                         disabled={actionBusyKey === `deactivate-${m.uid}`}
                                         onClick={() =>
@@ -2724,48 +2924,65 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                             member: m,
                                           })
                                         }
-                                        className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-950 transition hover:bg-amber-600 hover:text-white disabled:opacity-60"
+                                        className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-950 transition-colors hover:bg-amber-600 hover:text-white disabled:opacity-60"
                                       >
                                         <Power className="size-3.5" aria-hidden="true" />
                                         <span>Zima (Deactivate)</span>
-                                      </motion.button>
+                                      </OneUITabButton>
                                     </>
                                   )}
 
-                                  <motion.button
-                                    whileTap={OS_TAP_SUBTLE}
-                                    type="button"
-                                    disabled={actionBusyKey === `video-access-${m.uid}`}
-                                    onClick={() =>
-                                      setPendingConfirm({
-                                        kind: 'video_access',
-                                        member: m,
-                                        allow: !m.videoWithdrawAllowed,
-                                      })
-                                    }
-                                    className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
-                                      m.videoWithdrawAllowed
-                                        ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
-                                        : 'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-600 hover:text-white'
-                                    }`}
-                                  >
-                                    <KeyRound className="size-3.5" aria-hidden="true" />
-                                    <span>
-                                      {m.videoWithdrawAllowed
-                                        ? 'Zima Video (Special)'
-                                        : 'Ruhusu Video (Special)'}
-                                    </span>
-                                  </motion.button>
+                                  {m.username.trim().toLowerCase() === 'customer' && (
+                                    <OneUITabButton
+                                      pressScale={0.93}
+                                      swellScale={1.045}
+                                      type="button"
+                                      disabled={actionBusyKey === `video-access-${m.uid}`}
+                                      onClick={() =>
+                                        setPendingConfirm({
+                                          kind: 'video_access',
+                                          member: m,
+                                          allow: !m.videoWithdrawAllowed,
+                                        })
+                                      }
+                                      className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition-colors disabled:opacity-60 ${
+                                        m.videoWithdrawAllowed
+                                          ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                                          : 'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-600 hover:text-white'
+                                      }`}
+                                    >
+                                      <KeyRound className="size-3.5" aria-hidden="true" />
+                                      <span>
+                                        {m.videoWithdrawAllowed
+                                          ? 'Zima Video (Special)'
+                                          : 'Ruhusu Video (Special)'}
+                                      </span>
+                                    </OneUITabButton>
+                                  )}
 
-                                  <motion.button
-                                    whileTap={OS_TAP_SUBTLE}
+                                  {onSecureLoginMember && adminToken && (
+                                    <OneUITabButton
+                                      pressScale={0.93}
+                                      swellScale={1.045}
+                                      type="button"
+                                      onClick={() => onSecureLoginMember(m, adminToken)}
+                                      className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#155EEF]/30 bg-[#EEF3FC] px-3 text-xs font-bold text-[#155EEF] transition-colors hover:bg-[#155EEF] hover:text-white"
+                                    >
+                                      <LogIn className="size-3.5" aria-hidden="true" />
+                                      <span>Securely log in</span>
+                                    </OneUITabButton>
+                                  )}
+
+                                  <OneUITabButton
+                                    pressScale={0.93}
+                                    swellScale={1.045}
                                     type="button"
                                     disabled={actionBusyKey === `delete-${m.uid}`}
                                     onClick={() =>
                                       setConfirmDeleteUid((curr) => (curr === m.uid ? null : m.uid))
                                     }
                                     aria-label={`Futa @${m.username}`}
-                                    className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
+                                    className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition-colors disabled:opacity-60 ${
                                       confirmDeleteUid === m.uid
                                         ? 'border-rose-600 bg-rose-600 text-white'
                                         : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white'
@@ -2773,7 +2990,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                   >
                                     <Trash2 className="size-3.5" aria-hidden="true" />
                                     <span>Futa</span>
-                                  </motion.button>
+                                  </OneUITabButton>
                                 </div>
                               </div>
 
@@ -2984,11 +3201,58 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                   </motion.div>
                                 )}
                               </AnimatePresence>
+                            </LiveSpringCard>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                            <p className="text-xs font-semibold text-slate-500">
+                              Inaonyesha{' '}
+                              <span className="font-mono font-bold text-[#0A192F]">
+                                {visibleMembers.length}
+                              </span>{' '}
+                              kati ya{' '}
+                              <span className="font-mono font-bold text-[#0A192F]">
+                                {filteredMembers.length}
+                              </span>{' '}
+                              wanachama
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {memberVisibleCount > INITIAL_MEMBERS_VISIBLE && (
+                                <OneUITabButton
+                                  pressScale={0.935}
+                                  swellScale={1.045}
+                                  type="button"
+                                  onClick={() => setMemberVisibleCount(INITIAL_MEMBERS_VISIBLE)}
+                                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100"
+                                >
+                                  <span>Show less</span>
+                                </OneUITabButton>
+                              )}
+                              {remainingMembersCount > 0 && (
+                                <OneUITabButton
+                                  pressScale={0.93}
+                                  swellScale={1.048}
+                                  type="button"
+                                  onClick={() =>
+                                    setMemberVisibleCount((curr) =>
+                                      Math.min(filteredMembers.length, curr + MEMBERS_LOAD_STEP),
+                                    )
+                                  }
+                                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-[#0A1931] px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#155EEF]"
+                                >
+                                  <span>
+                                    View more (+{Math.min(MEMBERS_LOAD_STEP, remainingMembersCount)} · bado {remainingMembersCount})
+                                  </span>
+                                </OneUITabButton>
+                              )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </motion.div>
                 )}
 
@@ -3009,18 +3273,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           { id: 'all', label: `Yote (${withdrawals.length})` },
                         ] as const
                       ).map((f) => (
-                        <button
+                        <OneUITabButton
                           key={f.id}
+                          hapticMs={6}
+                          pressScale={0.925}
+                          swellScale={1.052}
                           type="button"
                           onClick={() => setWithdrawalFilter(f.id)}
-                          className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                          className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors ${
                             withdrawalFilter === f.id
                               ? 'bg-[#155EEF] text-white'
                               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           }`}
                         >
                           {f.label}
-                        </button>
+                        </OneUITabButton>
                       ))}
                     </div>
 
@@ -3029,7 +3296,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                         Hakuna maombi ya kutoa pesa kwenye kundi hili.
                       </p>
                     ) : (
-                      <div className="space-y-3">
+                      <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
                         {filteredWithdrawals.map((w) => {
                           const owner = membersByUid.get(w.userId);
                           const isApproved = w.status === 'approved';
@@ -3037,20 +3304,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           const payableRemaining = payableCommissionByUid.get(w.userId) ?? 0;
                           const isApprovable = isWithdrawalApprovable(w);
                           return (
-                            <div
+                            <LiveSpringCard
                               key={`${w.userId}-${w.id}`}
+                              jiggleIntensity="soft"
                               className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-4 sm:flex-row sm:items-center"
                             >
                               <div className="space-y-1">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono text-sm font-extrabold text-[#0A192F]">
-                                    {formatTsh(w.amount)}
+                                  <span className="font-mono text-sm font-extrabold text-emerald-700">
+                                    Lipa: {formatTsh(w.netAmount)}
                                   </span>
                                   <span className="rounded-md bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900">
-                                    Fee: -{formatTsh(w.fee)}
+                                    Makato (Fee): +{formatTsh(w.fee)}
                                   </span>
-                                  <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-mono text-[11px] font-extrabold text-emerald-900">
-                                    Anapokea: {formatTsh(w.netAmount)}
+                                  <span className="rounded-md bg-slate-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-800">
+                                    Salio Katwa: {formatTsh(w.amount)}
                                   </span>
                                   <span className="font-mono text-xs text-slate-500">#{w.id}</span>
                                   <span
@@ -3097,23 +3365,24 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
 
                               {!isApproved &&
                                 (isApprovable ? (
-                                  <motion.button
-                                    whileTap={OS_TAP}
+                                  <OneUITabButton
+                                    pressScale={0.93}
+                                    swellScale={1.048}
                                     type="button"
                                     disabled={actionBusyKey === `wd-${w.id}`}
                                     onClick={() => setPendingConfirm({ kind: 'withdrawal', row: w })}
-                                    className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
+                                    className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60"
                                   >
                                     <CheckCircle2 className="size-4" aria-hidden="true" />
                                     <span>Thibitisha Malipo (Approve)</span>
-                                  </motion.button>
+                                  </OneUITabButton>
                                 ) : (
                                   <span className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-bold text-rose-700">
                                     <Lock className="size-3.5" aria-hidden="true" />
                                     <span>Imezuiwa (Video Pekee)</span>
                                   </span>
                                 ))}
-                            </div>
+                            </LiveSpringCard>
                           );
                         })}
                       </div>
@@ -3133,7 +3402,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       className="mt-4 space-y-4"
                     >
                       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
                           <p className="text-[11px] font-semibold text-slate-500">
                             Total Referral Commissions
                           </p>
@@ -3143,9 +3412,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           <p className="mt-0.5 text-[11px] text-slate-500">
                             Kamisheni za Referral pekee (L1–L3)
                           </p>
-                        </div>
+                        </LiveSpringCard>
 
-                        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-emerald-800">
                             Total Paid (Zilizolipwa)
                           </p>
@@ -3155,9 +3424,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           <p className="mt-0.5 text-[11px] text-emerald-800/80">
                             Wanachama {referralBalanceData.paidCount} waliokwisha lipwa
                           </p>
-                        </div>
+                        </LiveSpringCard>
 
-                        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-amber-900">
                             Referral Balances
                           </p>
@@ -3168,9 +3437,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             Bado hazijatolewa · Pending:{' '}
                             {formatTsh(referralBalanceData.totalPendingRequested)}
                           </p>
-                        </div>
+                        </LiveSpringCard>
 
-                        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-sky-900">
                             Waliounganisha Referral
                           </p>
@@ -3181,7 +3450,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             Timu: {referralBalanceData.invitedMembersTotal} ({referralBalanceData.invitedActiveCount}{' '}
                             Active · {formatTsh(referralBalanceData.invitedRevenueSum)})
                           </p>
-                        </div>
+                        </LiveSpringCard>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -3205,18 +3474,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             },
                           ] as const
                         ).map((f) => (
-                          <button
+                          <OneUITabButton
                             key={f.id}
+                            hapticMs={6}
+                            pressScale={0.925}
+                            swellScale={1.052}
                             type="button"
                             onClick={() => setReferralFilter(f.id)}
-                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors ${
                               referralFilter === f.id
                                 ? 'bg-[#155EEF] text-white'
                                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                             }`}
                           >
                             {f.label}
-                          </button>
+                          </OneUITabButton>
                         ))}
                       </div>
 
@@ -3227,8 +3499,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       ) : (
                         <div className="max-h-[540px] space-y-2.5 overflow-y-auto pr-1">
                           {rows.map((row) => (
-                            <div
+                            <LiveSpringCard
                               key={row.member.uid}
+                              jiggleIntensity="soft"
                               className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
                             >
                               <div className="min-w-0 space-y-1">
@@ -3290,7 +3563,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                   </p>
                                 </div>
                               </div>
-                            </div>
+                            </LiveSpringCard>
                           ))}
                         </div>
                       )}
@@ -3317,7 +3590,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       className="mt-4 space-y-4"
                     >
                       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
                           <p className="text-[11px] font-semibold text-slate-500">
                             Today Active Users ({todayActiveData.todayKey})
                           </p>
@@ -3327,9 +3600,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           <p className="mt-0.5 text-[11px] text-slate-500">
                             Wote waliokuwa active leo (EAT)
                           </p>
-                        </div>
+                        </LiveSpringCard>
 
-                        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-sky-900">
                             Wamejoin Leo
                           </p>
@@ -3339,9 +3612,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           <p className="mt-0.5 text-[11px] text-sky-900/80">
                             Paid Leo: {todayActiveData.joinedTodayPaidCount} ({formatTsh(todayActiveData.todayPackageRevenue)})
                           </p>
-                        </div>
+                        </LiveSpringCard>
 
-                        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-emerald-800">
                             Active + Paid Leo
                           </p>
@@ -3351,9 +3624,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           <p className="mt-0.5 text-[11px] text-emerald-800/80">
                             Waliolipia na walio active leo
                           </p>
-                        </div>
+                        </LiveSpringCard>
 
-                        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-amber-900">
                             Waliounganisha Referral
                           </p>
@@ -3364,7 +3637,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             Waliojiunga kwa Referral: {referralBalanceData.invitedMembersTotal} (
                             {formatTsh(referralBalanceData.totalReferralCommissions)})
                           </p>
-                        </div>
+                        </LiveSpringCard>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -3384,18 +3657,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             },
                           ] as const
                         ).map((f) => (
-                          <button
+                          <OneUITabButton
                             key={f.id}
+                            hapticMs={6}
+                            pressScale={0.925}
+                            swellScale={1.052}
                             type="button"
                             onClick={() => setTodayFilter(f.id)}
-                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                            className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors ${
                               todayFilter === f.id
                                 ? 'bg-[#155EEF] text-white'
                                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                             }`}
                           >
                             {f.label}
-                          </button>
+                          </OneUITabButton>
                         ))}
                       </div>
 
@@ -3410,8 +3686,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             const pkg = getPackageById(m.packageId);
                             const isPaid = m.activationStatus === 'active';
                             return (
-                              <div
+                              <LiveSpringCard
                                 key={m.uid}
+                                jiggleIntensity="soft"
                                 className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
                               >
                                 <div className="min-w-0 space-y-1.5">
@@ -3477,7 +3754,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                     </p>
                                   </div>
                                 </div>
-                              </div>
+                              </LiveSpringCard>
                             );
                           })}
                         </div>
@@ -3495,7 +3772,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -6 }}
                     transition={OS_SPRING_SOFT}
-                    className="mt-4 overflow-x-auto"
+                    className="mt-4 max-h-[460px] overflow-auto pr-1"
                   >
                     {filteredCommissions.length === 0 ? (
                       <p className="py-10 text-center text-xs text-slate-500">
@@ -3574,20 +3851,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         {/* Single Clean Bottom Button: Opens Full System Earnings Modal */}
         {isOwnerGoogleVerified && (
           <div className="flex justify-center pt-1">
-            <motion.button
-              whileTap={OS_TAP}
-              transition={OS_SPRING_CONTROL}
+            <OneUITabButton
+              whileHover={{ y: -2, scale: 1.018 }}
+              pressScale={0.935}
+              swellScale={1.048}
               type="button"
               onClick={() => {
                 setSystemSearchQuery('');
                 setSystemPkgFilter('all');
                 setSystemEarningsModalOpen(true);
               }}
-              className="inline-flex min-h-11 items-center gap-2 rounded-2xl border border-[#DCE5F4] bg-white px-5 py-2.5 text-xs font-bold text-[#0A192F] shadow-xs transition hover:border-emerald-400 hover:bg-emerald-50/60"
+              className="inline-flex min-h-11 items-center gap-2 rounded-2xl border border-[#DCE5F4] bg-white px-5 py-2.5 text-xs font-bold text-[#0A192F] shadow-xs transition-colors hover:border-emerald-400 hover:bg-emerald-50/60"
             >
               <TrendingUp className="size-4 text-emerald-700" aria-hidden="true" />
               <span>System Earnings</span>
-            </motion.button>
+            </OneUITabButton>
           </div>
         )}
 
@@ -3621,13 +3899,13 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   </a>
                 )}
 
-                <motion.button
-                  whileTap={OS_TAP}
-                  transition={OS_SPRING_CONTROL}
+                <OneUITabButton
+                  pressScale={0.93}
+                  swellScale={1.048}
                   type="button"
                   disabled={diagLoading}
                   onClick={() => void handleRunSelcomDiagnostic()}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#1D6BFF] disabled:opacity-60"
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#1D6BFF] disabled:opacity-60"
                 >
                   {diagLoading ? (
                     <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -3635,12 +3913,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     <RefreshCw className="size-3.5" aria-hidden="true" />
                   )}
                   <span>Kagua Selcom & IP</span>
-                </motion.button>
+                </OneUITabButton>
               </div>
             </div>
 
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
                 <p className="text-[11px] font-medium text-blue-200/70">Selcom Keys</p>
                 <p className="mt-1 font-display text-sm font-bold text-white">
                   {selcomConfigured ? 'Zimewekwa' : 'Hazijawekwa'}
@@ -3648,19 +3926,19 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 <p className="mt-0.5 font-mono text-[10px] text-sky-200/75 tabular-nums">
                   API Vendor: {selcomVendor || '61234721'} · Manual: 61251618
                 </p>
-              </div>
-              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+              </LiveSpringCard>
+              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
                 <p className="text-[11px] font-medium text-blue-200/70">Relay Gateway</p>
                 <p className="mt-1 font-display text-sm font-bold text-white">
                   {relayConfigured ? 'Imeunganishwa' : 'Moja kwa moja'}
                 </p>
-              </div>
-              <div className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
+              </LiveSpringCard>
+              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
                 <p className="text-[11px] font-medium text-blue-200/70">Server Egress IP</p>
                 <p className="mt-1 font-mono text-sm font-bold text-sky-300 tabular-nums">
                   {diagResult?.egressIp || 'Bonyeza Kagua'}
                 </p>
-              </div>
+              </LiveSpringCard>
             </div>
 
             {diagResult && (
@@ -3766,12 +4044,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 placeholder="Weka namba (mfano 0712345678)"
                 className="min-h-10 w-full rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3.5 font-mono text-xs font-semibold text-[#0A192F] outline-none focus:border-[#155EEF] sm:w-60"
               />
-              <motion.button
-                whileTap={OS_TAP}
-                transition={OS_SPRING_CONTROL}
+              <OneUITabButton
+                pressScale={0.935}
+                swellScale={1.045}
                 type="submit"
                 disabled={nuntioTestLoading}
-                className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0A1931] px-4 text-xs font-bold text-white transition hover:bg-[#155EEF] disabled:opacity-60"
+                className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0A1931] px-4 text-xs font-bold text-white transition-colors hover:bg-[#155EEF] disabled:opacity-60"
               >
                 {nuntioTestLoading ? (
                   <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -3779,7 +4057,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   <Send className="size-3.5" aria-hidden="true" />
                 )}
                 <span>Tuma SMS ya Jaribio</span>
-              </motion.button>
+              </OneUITabButton>
             </form>
           </div>
 
@@ -3866,7 +4144,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
 
               <div className="flex-1 space-y-4 overflow-y-auto p-5">
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                  <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
                     <p className="text-[11px] font-semibold text-slate-500">
                       Total Referral Commissions
                     </p>
@@ -3876,9 +4154,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     <p className="mt-0.5 text-[11px] text-slate-500">
                       Jumla ya kamisheni zote
                     </p>
-                  </div>
+                  </LiveSpringCard>
 
-                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                  <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
                     <p className="text-[11px] font-semibold text-emerald-800">
                       Total Paid (Zilizolipwa)
                     </p>
@@ -3888,9 +4166,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     <p className="mt-0.5 text-[11px] text-emerald-800/80">
                       Waliolipwa: {referralBalanceData.paidCount}
                     </p>
-                  </div>
+                  </LiveSpringCard>
 
-                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                  <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
                     <p className="text-[11px] font-semibold text-amber-900">
                       Referral Balances
                     </p>
@@ -3900,9 +4178,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     <p className="mt-0.5 text-[11px] text-amber-900/80">
                       Bado hazijatolewa · Pending: {formatTsh(referralBalanceData.totalPendingRequested)}
                     </p>
-                  </div>
+                  </LiveSpringCard>
 
-                  <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                  <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
                     <p className="text-[11px] font-semibold text-sky-900">
                       Waliounganisha Referral
                     </p>
@@ -3913,7 +4191,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       Timu: {referralBalanceData.invitedMembersTotal} ({referralBalanceData.invitedActiveCount}{' '}
                       Active)
                     </p>
-                  </div>
+                  </LiveSpringCard>
                 </div>
 
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
@@ -3938,18 +4216,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                         },
                       ] as const
                     ).map((f) => (
-                      <button
+                      <OneUITabButton
                         key={f.id}
+                        hapticMs={6}
+                        pressScale={0.925}
+                        swellScale={1.052}
                         type="button"
                         onClick={() => setReferralFilter(f.id)}
-                        className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                        className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-colors ${
                           referralFilter === f.id
                             ? 'bg-[#0A1931] text-white'
                             : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                         }`}
                       >
                         {f.label}
-                      </button>
+                      </OneUITabButton>
                     ))}
                   </div>
 
@@ -4114,7 +4395,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
 
                 <div className="flex-1 space-y-4 overflow-y-auto p-5">
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                    <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
                       <p className="text-[11px] font-semibold text-emerald-800">
                         Total System Earnings
                       </p>
@@ -4124,9 +4405,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <p className="mt-0.5 text-[11px] text-emerald-800/80">
                         Kutoka {systemEarningsData.activeCount} Active
                       </p>
-                    </div>
+                    </LiveSpringCard>
 
-                    <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                    <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
                       <p className="text-[11px] font-semibold text-slate-500">
                         Jumla ya Mauzo (Packages)
                       </p>
@@ -4136,9 +4417,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <p className="mt-0.5 text-[11px] text-slate-500">
                         L1–L3 Pool: {formatTsh(systemEarningsData.totalCommissionPool)}
                       </p>
-                    </div>
+                    </LiveSpringCard>
 
-                    <div className="rounded-2xl border border-emerald-200 bg-white p-3.5">
+                    <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-emerald-200 bg-white p-3.5">
                       <p className="text-[11px] font-semibold text-slate-500">
                         System Earnings Leo
                       </p>
@@ -4148,9 +4429,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <p className="mt-0.5 text-[11px] text-slate-500">
                         Waliojoin & kulipa leo: {todayActiveData.joinedTodayPaidCount}
                       </p>
-                    </div>
+                    </LiveSpringCard>
 
-                    <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
+                    <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
                       <p className="text-[11px] font-semibold text-sky-900">
                         Salio Halisi Kwenye Mfumo
                       </p>
@@ -4160,11 +4441,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <p className="mt-0.5 text-[11px] text-sky-900/80">
                         Mauzo minus kamisheni ({formatTsh(referralBalanceData.totalReferralCommissions)})
                       </p>
-                    </div>
+                    </LiveSpringCard>
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-3">
-                    <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                    <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
                       <p className="text-[11px] font-semibold text-amber-900">
                         Transaction Fees (Approved)
                       </p>
@@ -4174,9 +4455,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <p className="mt-0.5 text-[11px] text-amber-900/80">
                         Makato ya Toa Pesa zilizoidhinishwa
                       </p>
-                    </div>
+                    </LiveSpringCard>
 
-                    <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                    <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
                       <p className="text-[11px] font-semibold text-slate-500">
                         Transaction Fees (Pending)
                       </p>
@@ -4186,9 +4467,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <p className="mt-0.5 text-[11px] text-slate-500">
                         Kutoka maombi {stats.pendingWithdrawCount} halali yanayosubiri
                       </p>
-                    </div>
+                    </LiveSpringCard>
 
-                    <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-3.5">
+                    <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-emerald-300 bg-emerald-50 p-3.5">
                       <p className="text-[11px] font-semibold text-emerald-900">
                         Mapato Yote (Packages + Fees)
                       </p>
@@ -4198,13 +4479,14 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <p className="mt-0.5 text-[11px] text-emerald-900/80">
                         Packages + Transaction Fees zilizothibitishwa
                       </p>
-                    </div>
+                    </LiveSpringCard>
                   </div>
 
                   <div className="grid gap-3 md:grid-cols-3">
                     {systemEarningsData.tiers.map((tier) => (
-                      <div
+                      <LiveSpringCard
                         key={tier.pkgId}
+                        jiggleIntensity="soft"
                         className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -4235,7 +4517,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                             </span>
                           </div>
                         </div>
-                      </div>
+                      </LiveSpringCard>
                     ))}
                   </div>
 
@@ -4250,18 +4532,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                           })),
                         ] as const
                       ).map((f) => (
-                        <button
+                        <OneUITabButton
                           key={f.id}
+                          hapticMs={6}
+                          pressScale={0.925}
+                          swellScale={1.052}
                           type="button"
                           onClick={() => setSystemPkgFilter(f.id)}
-                          className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                          className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-colors ${
                             systemPkgFilter === f.id
                               ? 'bg-[#0A1931] text-white'
                               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           }`}
                         >
                           {f.label}
-                        </button>
+                        </OneUITabButton>
                       ))}
                     </div>
 
@@ -4383,15 +4668,15 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
             const { row } = pendingConfirm;
             const owner = membersByUid.get(row.userId);
             const isSpecialVideo = row.payoutSource === 'video_special';
-            title = `Thibitisha Malipo (Tuma ${formatTsh(row.netAmount)})?`;
+            title = `Thibitisha Malipo (Lipa ${formatTsh(row.netAmount)})?`;
             subtitle = `Unakubali ombi #${row.id} kwa ${
               owner ? `@${owner.username} (${owner.fullName})` : row.userId
-            } (${formatPhone(row.phone)})? Alichoomba: ${formatTsh(row.amount)} · Transaction Fee: -${formatTsh(row.fee)} · Cha kumtumia (Mteja anapokea): ${formatTsh(row.netAmount)}.${
+            } (${formatPhone(row.phone)})? Kiasi cha kumtumia mteja (Net): ${formatTsh(row.netAmount)} · Transaction Fee (kutoka salio lake): +${formatTsh(row.fee)} · Jumla iliyokatwa kwenye salio: ${formatTsh(row.amount)}.${
               isSpecialVideo
                 ? ' (Ombi la Special Video Access — halitahesabiwa kwenye Total Paid za Referral.)'
                 : ''
             }`;
-            confirmLabel = `Ndiyo, Tuma ${formatTsh(row.netAmount)}`;
+            confirmLabel = `Ndiyo, Lipa ${formatTsh(row.netAmount)}`;
           }
 
           const handleConfirmYes = async () => {
@@ -4452,20 +4737,23 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 </div>
 
                 <div className="mt-5 flex items-center justify-end gap-2.5">
-                  <button
+                  <OneUITabButton
+                    pressScale={0.935}
+                    swellScale={1.045}
                     type="button"
                     disabled={isBusy}
                     onClick={() => setPendingConfirm(null)}
-                    className="min-h-10 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 text-xs font-bold text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+                    className="min-h-10 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-60"
                   >
                     Hapana
-                  </button>
-                  <motion.button
-                    whileTap={OS_TAP}
+                  </OneUITabButton>
+                  <OneUITabButton
+                    pressScale={0.93}
+                    swellScale={1.048}
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleConfirmYes()}
-                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold text-white shadow-xs transition disabled:opacity-60 ${
+                    className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold text-white shadow-xs transition-colors disabled:opacity-60 ${
                       isWarningTone
                         ? 'bg-amber-600 hover:bg-amber-700'
                         : 'bg-emerald-600 hover:bg-emerald-700'
@@ -4477,7 +4765,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                       <CheckCircle2 className="size-3.5" aria-hidden="true" />
                     )}
                     <span>{confirmLabel}</span>
-                  </motion.button>
+                  </OneUITabButton>
                 </div>
               </motion.div>
             </motion.div>

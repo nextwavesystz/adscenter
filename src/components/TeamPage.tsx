@@ -30,7 +30,14 @@ import {
   type TeamMemberRecord,
 } from '../hooks/useMemberSession';
 import { useVoiceTutorial, type VoiceTutorialScript } from '../hooks/useVoiceTutorial';
-import { OS_SPRING_CONTROL, OS_SPRING_SOFT, OS_TAP, OS_TAP_SUBTLE } from '../utils/motion';
+import {
+  OS_SPRING_CONTROL,
+  OS_SPRING_ELASTIC,
+  OS_SPRING_SOFT,
+  OS_TAP,
+} from '../utils/motion';
+import { LiveSpringCard } from './LiveSpringCard';
+import { OneUITabButton } from './OneUITabButton';
 import { VoiceTutorialBanner } from './VoiceTutorialBanner';
 
 type TeamCueTarget = 'team-link' | 'team-levels' | 'team-table';
@@ -447,13 +454,16 @@ export function TeamPage({
 
           {/* Top 4 KPI Tiles: Team Level 1, Team Level 2, Team Level 3, Jumla ya Kamisheni */}
           <div className={`mt-6 grid grid-cols-2 gap-3 rounded-2xl lg:grid-cols-4 ${cueHighlight('team-levels')}`}>
-            <motion.button
-              whileHover={{ y: -2, scale: 1.01 }}
-              whileTap={OS_TAP_SUBTLE}
-              transition={OS_SPRING_CONTROL}
+            <OneUITabButton
+              whileHover={{ y: -2, scale: 1.012 }}
+              pressScale={0.942}
+              swellScale={1.038}
+              hapticMs={8}
               type="button"
-              onClick={() => setSelectedLevel((curr) => (curr === 1 ? 'all' : 1))}
-              className={`transform-gpu rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
+              onClick={() => {
+                setSelectedLevel((curr) => (curr === 1 ? 'all' : 1));
+              }}
+              className={`rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
                 selectedLevel === 1 ? 'ring-2 ring-white/60' : 'hover:bg-white/[0.08]'
               }`}
             >
@@ -464,15 +474,18 @@ export function TeamPage({
                 {counts.l1}
               </p>
               <p className="mt-1 text-[11px] text-white/70">Waliojiunga moja kwa moja</p>
-            </motion.button>
+            </OneUITabButton>
 
-            <motion.button
-              whileHover={{ y: -2, scale: 1.01 }}
-              whileTap={OS_TAP_SUBTLE}
-              transition={OS_SPRING_CONTROL}
+            <OneUITabButton
+              whileHover={{ y: -2, scale: 1.012 }}
+              pressScale={0.942}
+              swellScale={1.038}
+              hapticMs={8}
               type="button"
-              onClick={() => setSelectedLevel((curr) => (curr === 2 ? 'all' : 2))}
-              className={`transform-gpu rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
+              onClick={() => {
+                setSelectedLevel((curr) => (curr === 2 ? 'all' : 2));
+              }}
+              className={`rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
                 selectedLevel === 2 ? 'ring-2 ring-white/60' : 'hover:bg-white/[0.08]'
               }`}
             >
@@ -483,15 +496,18 @@ export function TeamPage({
                 {counts.l2}
               </p>
               <p className="mt-1 text-[11px] text-white/70">Kizazi cha pili cha timu</p>
-            </motion.button>
+            </OneUITabButton>
 
-            <motion.button
-              whileHover={{ y: -2, scale: 1.01 }}
-              whileTap={OS_TAP_SUBTLE}
-              transition={OS_SPRING_CONTROL}
+            <OneUITabButton
+              whileHover={{ y: -2, scale: 1.012 }}
+              pressScale={0.942}
+              swellScale={1.038}
+              hapticMs={8}
               type="button"
-              onClick={() => setSelectedLevel((curr) => (curr === 3 ? 'all' : 3))}
-              className={`transform-gpu rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
+              onClick={() => {
+                setSelectedLevel((curr) => (curr === 3 ? 'all' : 3));
+              }}
+              className={`rounded-2xl p-4 text-left transition-colors ${theme.glassCardClass} ${
                 selectedLevel === 3 ? 'ring-2 ring-white/60' : 'hover:bg-white/[0.08]'
               }`}
             >
@@ -502,9 +518,12 @@ export function TeamPage({
                 {counts.l3}
               </p>
               <p className="mt-1 text-[11px] text-white/70">Kizazi cha tatu cha timu</p>
-            </motion.button>
+            </OneUITabButton>
 
-            <div className={`rounded-2xl p-4 ${theme.profitCardClass}`}>
+            <LiveSpringCard
+              jiggleIntensity="playful"
+              className={`rounded-2xl p-4 ${theme.profitCardClass}`}
+            >
               <div className="flex items-center justify-between">
                 <p className="text-[11px] font-bold tracking-wider text-white/90 uppercase">
                   Jumla ya Kamisheni
@@ -517,7 +536,7 @@ export function TeamPage({
               <p className="mt-1 text-[11px] text-white/80">
                 Watu {counts.all} kwenye timu yako
               </p>
-            </div>
+            </LiveSpringCard>
           </div>
         </div>
       </section>
@@ -527,28 +546,34 @@ export function TeamPage({
         {/* Primary Switcher: Timu Yangu vs Notifications za Leo */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-[#DCE5F4] bg-white p-1.5 shadow-xs">
-            <button
+            <OneUITabButton
+              hapticMs={6}
+              pressScale={0.915}
+              swellScale={1.06}
               type="button"
               onClick={() => setActiveSection('team')}
-              className={`relative inline-flex min-h-10 items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              className={`inline-flex min-h-10 items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
                 activeSection === 'team' ? 'text-white' : 'text-slate-600 hover:text-[#0A192F]'
               }`}
             >
               {activeSection === 'team' && (
                 <motion.span
                   layoutId="updates-section-thumb"
-                  transition={OS_SPRING_CONTROL}
+                  transition={OS_SPRING_ELASTIC}
                   className={`absolute inset-0 rounded-xl shadow-xs ${theme.activeTabIndicatorClass}`}
                 />
               )}
               <Users className="relative z-10 size-4" aria-hidden="true" />
               <span className="relative z-10">Timu Yangu ({counts.all})</span>
-            </button>
+            </OneUITabButton>
 
-            <button
+            <OneUITabButton
+              hapticMs={6}
+              pressScale={0.915}
+              swellScale={1.06}
               type="button"
               onClick={() => setActiveSection('notifications')}
-              className={`relative inline-flex min-h-10 items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              className={`inline-flex min-h-10 items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
                 activeSection === 'notifications'
                   ? 'text-white'
                   : 'text-slate-600 hover:text-[#0A192F]'
@@ -557,7 +582,7 @@ export function TeamPage({
               {activeSection === 'notifications' && (
                 <motion.span
                   layoutId="updates-section-thumb"
-                  transition={OS_SPRING_CONTROL}
+                  transition={OS_SPRING_ELASTIC}
                   className={`absolute inset-0 rounded-xl shadow-xs ${theme.activeTabIndicatorClass}`}
                 />
               )}
@@ -574,7 +599,7 @@ export function TeamPage({
               >
                 {notifCounts.all > 999 ? '999+' : notifCounts.all}
               </span>
-            </button>
+            </OneUITabButton>
           </div>
 
           <p className="text-[11px] font-medium text-slate-500">
@@ -627,23 +652,26 @@ export function TeamPage({
                     ).map((tab) => {
                       const active = notifFilter === tab.id;
                       return (
-                        <button
+                        <OneUITabButton
                           key={tab.id}
+                          hapticMs={6}
+                          pressScale={0.915}
+                          swellScale={1.06}
                           type="button"
                           onClick={() => setNotifFilter(tab.id)}
-                          className={`relative min-h-9 rounded-xl px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                          className={`min-h-9 rounded-xl px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
                             active ? 'text-white' : 'text-slate-600 hover:text-[#0A192F]'
                           }`}
                         >
                           {active && (
                             <motion.span
                               layoutId="notif-filter-thumb"
-                              transition={OS_SPRING_CONTROL}
+                              transition={OS_SPRING_ELASTIC}
                               className={`absolute inset-0 rounded-xl shadow-xs ${theme.activeTabIndicatorClass}`}
                             />
                           )}
                           <span className="relative z-10">{tab.label}</span>
-                        </button>
+                        </OneUITabButton>
                       );
                     })}
                   </div>
@@ -801,18 +829,21 @@ export function TeamPage({
                   ).map((tab) => {
                     const active = selectedLevel === tab.id;
                     return (
-                      <button
+                      <OneUITabButton
                         key={String(tab.id)}
+                        hapticMs={6}
+                        pressScale={0.915}
+                        swellScale={1.06}
                         type="button"
                         onClick={() => setSelectedLevel(tab.id)}
-                        className={`relative inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                        className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
                           active ? 'text-white' : 'text-slate-600 hover:text-[#0A192F]'
                         }`}
                       >
                         {active && (
                           <motion.span
                             layoutId="team-level-thumb"
-                            transition={OS_SPRING_CONTROL}
+                            transition={OS_SPRING_ELASTIC}
                             className={`absolute inset-0 rounded-xl shadow-xs ${theme.activeTabIndicatorClass}`}
                           />
                         )}
@@ -825,7 +856,7 @@ export function TeamPage({
                           />
                         )}
                         <span className="relative z-10">{tab.label}</span>
-                      </button>
+                      </OneUITabButton>
                     );
                   })}
                 </div>

@@ -3,7 +3,12 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { formatTsh, MIN_WITHDRAW_TSH } from '../constants/config';
 import { getPackageById } from '../constants/packages';
-import { getWithdrawBreakdown, WITHDRAW_FEE_TIERS } from '../constants/withdrawFees';
+import {
+  getMaxWithdrawablePayout,
+  getPayoutWithFeeOnTop,
+  getWithdrawBreakdown,
+  WITHDRAW_FEE_TIERS,
+} from '../constants/withdrawFees';
 import type { MemberProfile } from '../hooks/useMemberSession';
 import { useOriginSheet } from '../hooks/useOriginSheet';
 import {
@@ -73,12 +78,19 @@ export function WithdrawModal({
   const isAccountActive = registeredAccount?.activationStatus === 'active';
   const isSpecialVideoAccess = registeredAccount?.videoWithdrawAllowed === true;
   const isWithdrawalUnlocked = isAccountActive || isSpecialVideoAccess;
+  const maxWithdrawablePayout = getMaxWithdrawablePayout(balance);
 
   useEffect(() => {
     if (open) {
       dismissedVoiceRef.current = false;
       setStep('input');
-      setAmountInput(balance > 0 ? String(balance) : '');
+      const initialPayout =
+        maxWithdrawablePayout >= MIN_WITHDRAW_TSH
+          ? maxWithdrawablePayout
+          : !isWithdrawalUnlocked && balance >= MIN_WITHDRAW_TSH
+            ? balance
+            : 0;
+      setAmountInput(initialPayout > 0 ? String(initialPayout) : '');
       setSubmittedAmount(0);
       setShowFeeSchedule(false);
       if (!isWithdrawalUnlocked) {
@@ -97,7 +109,7 @@ export function WithdrawModal({
         window.clearTimeout(timerRef.current);
       }
     };
-  }, [open, balance, isWithdrawalUnlocked, stopVoice]);
+  }, [open, balance, maxWithdrawablePayout, isWithdrawalUnlocked, stopVoice]);
 
   useEffect(() => {
     if (!open || step !== 'warning' || isWithdrawalUnlocked || dismissedVoiceRef.current) return;
@@ -107,19 +119,21 @@ export function WithdrawModal({
   const numericAmount = Number(amountInput);
   const isBelowMinimum =
     Number.isFinite(numericAmount) && numericAmount > 0 && numericAmount < MIN_WITHDRAW_TSH;
+  const liveCalc =
+    Number.isFinite(numericAmount) && numericAmount >= MIN_WITHDRAW_TSH
+      ? getPayoutWithFeeOnTop(numericAmount)
+      : null;
   const isExceedingBalance =
-    isSpecialVideoAccess && Number.isFinite(numericAmount) && numericAmount > balance;
-  const canSubmit =
-    Number.isFinite(numericAmount) &&
-    numericAmount >= MIN_WITHDRAW_TSH &&
-    !isExceedingBalance;
-  const liveBreakdown = canSubmit ? getWithdrawBreakdown(numericAmount) : null;
+    isWithdrawalUnlocked && liveCalc !== null && liveCalc.totalDeducted > balance;
+  const canSubmit = liveCalc !== null && !isExceedingBalance;
   const submittedBreakdown =
-    submittedAmount > 0 ? getWithdrawBreakdown(submittedAmount) : null;
+    submittedAmount > 0 ? getPayoutWithFeeOnTop(submittedAmount) : null;
   const isCommissionBacked =
-    isAccountActive && submittedAmount > 0 && withdrawableCommission >= submittedAmount;
+    isAccountActive &&
+    submittedBreakdown !== null &&
+    withdrawableCommission >= submittedBreakdown.totalDeducted;
   const isSpecialVideoBacked =
-    isSpecialVideoAccess && submittedAmount > 0 && !isCommissionBacked;
+    isSpecialVideoAccess && submittedBreakdown !== null && !isCommissionBacked;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -262,11 +276,31 @@ export function WithdrawModal({
                               : 'text-slate-500'
                         }`}
                       >
-                        {isExceedingBalance
-                          ? `Kiasi unachoomba kinazidi salio lako (${formatTsh(balance)}).`
-                          : isBelowMinimum
-                            ? `Kiwango cha chini cha kutoa pesa ni TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=. Endelea kutazama video au alika marafiki kukamilisha.`
-                            : `Kiwango cha chini cha kutoa pesa: TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=`}
+                        {isExceedingBalance && liveCalc ? (
+                          <span>
+                            {formatTsh(liveCalc.payoutAmount)} + Transaction Fee ({formatTsh(liveCalc.feeAmount)}) ={' '}
+                            <strong>{formatTsh(liveCalc.totalDeducted)}</strong>, kinazidi salio lako ({formatTsh(balance)}).{' '}
+                            {maxWithdrawablePayout >= MIN_WITHDRAW_TSH ? (
+                              <>
+                                Kiwango cha juu unachoweza kutoa ni{' '}
+                                <button
+                                  type="button"
+                                  onClick={() => setAmountInput(String(maxWithdrawablePayout))}
+                                  className="font-extrabold text-[#155EEF] underline hover:text-[#1049C5]"
+                                >
+                                  {formatTsh(maxWithdrawablePayout)}
+                                </button>
+                                .
+                              </>
+                            ) : (
+                              'Unahitaji angalau TSh 23,000/= kwenye salio (20,000 + makato 3,000).'
+                            )}
+                          </span>
+                        ) : isBelowMinimum ? (
+                          `Kiwango cha chini cha kutoa pesa ni TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=. Endelea kutazama video au alika marafiki kukamilisha.`
+                        ) : (
+                          `Kiwango cha chini cha kutoa: TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/= · Makato hukatwa kwenye salio.`
+                        )}
                       </p>
                     </div>
 
@@ -287,32 +321,58 @@ export function WithdrawModal({
                         whileTap={OS_TAP_SUBTLE}
                         transition={OS_SPRING_CONTROL}
                         type="button"
-                        disabled={balance <= 0}
-                        onClick={() => setAmountInput(String(balance))}
+                        disabled={
+                          isWithdrawalUnlocked
+                            ? maxWithdrawablePayout < MIN_WITHDRAW_TSH
+                            : balance <= 0
+                        }
+                        onClick={() =>
+                          setAmountInput(
+                            String(
+                              maxWithdrawablePayout >= MIN_WITHDRAW_TSH
+                                ? maxWithdrawablePayout
+                                : balance,
+                            ),
+                          )
+                        }
                         className="transform-gpu rounded-xl border border-[#D5E0F0] bg-[#F4F7FC] py-2 text-xs font-semibold text-[#0A192F] transition-colors hover:border-[#9AB3DA] hover:bg-[#E7EEF9] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Zote
                       </motion.button>
                     </div>
 
-                    {liveBreakdown && (
-                      <div className="rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] p-3.5 text-xs">
-                        <div className="flex items-center justify-between text-slate-600">
-                          <span>Kiasi unachotoa</span>
-                          <span className="font-mono font-bold text-[#0A192F] tabular-nums">
-                            {formatTsh(liveBreakdown.grossAmount)}
+                    {liveCalc && (
+                      <div
+                        className={`rounded-2xl border p-3.5 text-xs ${
+                          isExceedingBalance
+                            ? 'border-rose-200 bg-rose-50/70'
+                            : 'border-[#D5E0F0] bg-[#F4F7FC]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-[#0A192F]">
+                            Kiasi unachotoa (Utakachopokea)
+                          </span>
+                          <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
+                            {formatTsh(liveCalc.payoutAmount)}
                           </span>
                         </div>
                         <div className="mt-1.5 flex items-center justify-between text-amber-800">
-                          <span>Transaction Fee (Makato)</span>
+                          <span>Transaction Fee (Makato kutoka salio)</span>
                           <span className="font-mono font-bold tabular-nums">
-                            - {formatTsh(liveBreakdown.feeAmount)}
+                            + {formatTsh(liveCalc.feeAmount)}
                           </span>
                         </div>
                         <div className="mt-2 flex items-center justify-between border-t border-[#D5E0F0] pt-2">
-                          <span className="font-bold text-[#0A192F]">Utakachopokea (Mkononi)</span>
-                          <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
-                            {formatTsh(liveBreakdown.netAmount)}
+                          <span className="font-semibold text-slate-600">
+                            Jumla inayokatwa kwenye salio
+                          </span>
+                          <span
+                            className={`font-mono font-extrabold tabular-nums ${
+                              isExceedingBalance ? 'text-rose-700' : 'text-[#0A192F]'
+                            }`}
+                          >
+                            {formatTsh(liveCalc.totalDeducted)}
                           </span>
                         </div>
                       </div>
@@ -334,8 +394,8 @@ export function WithdrawModal({
                       {showFeeSchedule && (
                         <div className="border-t border-[#E5ECF6] px-3.5 py-2.5">
                           <div className="mb-1.5 flex justify-between text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                            <span>Kiwango cha Kutoa (TSh)</span>
-                            <span>Transaction Fee</span>
+                            <span>Kiasi Unachotoa (TSh)</span>
+                            <span>Transaction Fee (Salio)</span>
                           </div>
                           <ul className="space-y-1 text-xs">
                             {WITHDRAW_FEE_TIERS.map((tier) => (
@@ -361,8 +421,8 @@ export function WithdrawModal({
                       disabled={!canSubmit}
                       className="transform-gpu flex min-h-12 w-full items-center justify-center rounded-2xl bg-[#155EEF] px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1049C5] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      {liveBreakdown
-                        ? `Toa ${formatTsh(liveBreakdown.grossAmount)} (Pokee ${formatTsh(liveBreakdown.netAmount)})`
+                      {liveCalc && !isExceedingBalance
+                        ? `Toa ${formatTsh(liveCalc.payoutAmount)} (Katwa ${formatTsh(liveCalc.totalDeducted)})`
                         : 'Toa Pesa Sasa'}
                     </motion.button>
                   </form>
@@ -463,22 +523,24 @@ export function WithdrawModal({
                           </p>
                           {submittedBreakdown && (
                             <div className="mt-3 w-full rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] p-3.5 text-left text-xs">
-                              <div className="flex items-center justify-between text-slate-600">
-                                <span>Kiasi ulichoomba</span>
-                                <span className="font-mono font-bold text-[#0A192F] tabular-nums">
-                                  {formatTsh(submittedBreakdown.grossAmount)}
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-[#0A192F]">
+                                  Utakachopokea (Mkononi)
+                                </span>
+                                <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
+                                  {formatTsh(submittedBreakdown.payoutAmount)}
                                 </span>
                               </div>
                               <div className="mt-1.5 flex items-center justify-between text-amber-800">
-                                <span>Transaction Fee</span>
+                                <span>Transaction Fee (Kutoka salio)</span>
                                 <span className="font-mono font-bold tabular-nums">
-                                  - {formatTsh(submittedBreakdown.feeAmount)}
+                                  + {formatTsh(submittedBreakdown.feeAmount)}
                                 </span>
                               </div>
-                              <div className="mt-2 flex items-center justify-between border-t border-[#D5E0F0] pt-2">
-                                <span className="font-bold text-[#0A192F]">Utakachopokea (Mkononi)</span>
-                                <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
-                                  {formatTsh(submittedBreakdown.netAmount)}
+                              <div className="mt-2 flex items-center justify-between border-t border-[#D5E0F0] pt-2 text-slate-600">
+                                <span>Jumla iliyokatwa kwenye salio</span>
+                                <span className="font-mono font-bold text-[#0A192F] tabular-nums">
+                                  {formatTsh(submittedBreakdown.totalDeducted)}
                                 </span>
                               </div>
                             </div>
@@ -516,9 +578,9 @@ export function WithdrawModal({
                             </p>
                             {submittedBreakdown && (
                               <p className="mt-2 text-[11px] font-semibold text-amber-900">
-                                Ombi: {formatTsh(submittedBreakdown.grossAmount)} · Transaction Fee:{' '}
-                                {formatTsh(submittedBreakdown.feeAmount)} · Utapokea:{' '}
-                                {formatTsh(submittedBreakdown.netAmount)}
+                                Unachotoa (Utakachopokea): {formatTsh(submittedBreakdown.payoutAmount)} · Transaction Fee:{' '}
+                                +{formatTsh(submittedBreakdown.feeAmount)} · Jumla kutoka salio:{' '}
+                                {formatTsh(submittedBreakdown.totalDeducted)}
                               </p>
                             )}
                             <p className="mt-1.5 text-[11px] font-semibold text-emerald-800">
@@ -702,7 +764,7 @@ export function WithdrawHistoryModal({
                 ) : (
                   <ul className="space-y-3">
                     {records.map((rec) => {
-                      const breakdown = getWithdrawBreakdown(rec.amount, rec.fee);
+                      const breakdown = getWithdrawBreakdown(rec.amount, rec.fee, rec.netAmount);
                       return (
                         <li
                           key={rec.id}
@@ -734,21 +796,21 @@ export function WithdrawHistoryModal({
                               </dd>
                             </div>
                             <div className="flex justify-between">
-                              <dt className="text-slate-500">Kiasi ulichoomba</dt>
-                              <dd className="font-mono font-bold text-[#0A192F] tabular-nums">
-                                {formatTsh(breakdown.grossAmount)}
+                              <dt className="font-bold text-[#0A192F]">Unachopokea (Net)</dt>
+                              <dd className="font-mono font-extrabold text-emerald-700 tabular-nums">
+                                {formatTsh(breakdown.netAmount)}
                               </dd>
                             </div>
                             <div className="flex justify-between">
-                              <dt className="text-slate-500">Transaction Fee</dt>
+                              <dt className="text-slate-500">Transaction Fee (Makato)</dt>
                               <dd className="font-mono font-bold text-amber-800 tabular-nums">
-                                - {formatTsh(breakdown.feeAmount)}
+                                + {formatTsh(breakdown.feeAmount)}
                               </dd>
                             </div>
                             <div className="flex justify-between border-t border-[#DCE5F4] pt-1.5">
-                              <dt className="font-bold text-[#0A192F]">Utakachopokea (Net)</dt>
-                              <dd className="font-mono font-extrabold text-emerald-700 tabular-nums">
-                                {formatTsh(breakdown.netAmount)}
+                              <dt className="text-slate-600">Jumla iliyokatwa salio</dt>
+                              <dd className="font-mono font-bold text-[#0A192F] tabular-nums">
+                                {formatTsh(breakdown.grossAmount)}
                               </dd>
                             </div>
                             {rec.payoutSource === 'video_special' && (

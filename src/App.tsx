@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUpRight,
   Bell,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   TrendingUp,
@@ -22,6 +24,8 @@ import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AdminPage } from './components/AdminPage';
 import { InstallAppModal } from './components/InstallAppModal';
+import { LiveSpringCard } from './components/LiveSpringCard';
+import { OneUITabButton } from './components/OneUITabButton';
 import { PayoutToast } from './components/PayoutToast';
 import { RegisterAccountModal } from './components/RegisterAccountModal';
 import { SpotlightVoiceGuide } from './components/SpotlightVoiceGuide';
@@ -46,10 +50,13 @@ import {
   captureOriginPoint,
   OS_HOVER_LIFT,
   OS_SPRING_CONTROL,
+  OS_SPRING_ELASTIC,
   OS_SPRING_PAGE,
   OS_SPRING_SOFT,
   OS_TAP,
+  OS_TAP_ELASTIC,
   OS_TAP_SUBTLE,
+  triggerHapticTap,
   type ModalOriginPoint,
 } from './utils/motion';
 import { unlockAudio } from './utils/sound';
@@ -155,12 +162,17 @@ export default function App() {
   });
   const [todayEatKey, setTodayEatKey] = useState<string>(() => getEatDateKey());
   const [activeView, setActiveView] = useState<'videos' | 'team'>('videos');
+  const [adminSessionToken, setAdminSessionToken] = useState<string | null>(null);
+  const [adminSessionUsername, setAdminSessionUsername] = useState<string>('');
+  const [impersonatedMemberUid, setImpersonatedMemberUid] = useState<string | null>(null);
+  const [adminImpersonateVerified, setAdminImpersonateVerified] = useState(false);
 
   const {
     firebaseUser,
     authReady,
     profileLoading,
     quotaExceeded,
+    isImpersonating,
     needsProfileSetup,
     profile,
     capturedRef,
@@ -186,6 +198,8 @@ export default function App() {
   } = useMemberSession({
     enabled: !isAdminRoute,
     liveTeamSync: activeView === 'team' && !isAdminRoute,
+    impersonateUid: impersonatedMemberUid,
+    impersonateVerified: adminImpersonateVerified && Boolean(adminSessionToken),
   });
   const [arrivedViaReferral] = useState<boolean>(hasReferralInCurrentUrl);
   const referralSheetOpenedRef = useRef(false);
@@ -453,6 +467,8 @@ export default function App() {
       if (onAdmin) {
         setTourActive(false);
         setShowWelcome(false);
+        setImpersonatedMemberUid(null);
+        setAdminImpersonateVerified(false);
       }
     };
     window.addEventListener('popstate', syncAdminFromUrl);
@@ -465,6 +481,8 @@ export default function App() {
 
   const exitAdminPage = () => {
     setIsAdminRoute(false);
+    setImpersonatedMemberUid(null);
+    setAdminImpersonateVerified(false);
     if (typeof window !== 'undefined') {
       if (
         window.location.pathname.replace(/\/+$/, '') === '/admin' ||
@@ -476,10 +494,62 @@ export default function App() {
     }
   };
 
+  const returnToAdminFromMemberView = () => {
+    setImpersonatedMemberUid(null);
+    setAdminImpersonateVerified(false);
+    setRegisterOpen(false);
+    setWithdrawOpen(false);
+    setHistoryOpen(false);
+    setActiveVideo(null);
+    setActiveView('videos');
+    setIsAdminRoute(true);
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname.replace(/\/+$/, '') !== '/admin') {
+        window.history.pushState(null, '', '/admin');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   if (isAdminRoute) {
     return (
       <MotionConfig reducedMotion="user" transition={OS_SPRING_CONTROL}>
-        <AdminPage firebaseUser={firebaseUser} onExit={exitAdminPage} />
+        <AdminPage
+          firebaseUser={firebaseUser}
+          onExit={exitAdminPage}
+          initialAdminToken={adminSessionToken}
+          initialAdminUsername={adminSessionUsername}
+          onAdminSessionChange={(token, username) => {
+            setAdminSessionToken(token);
+            setAdminSessionUsername(username);
+            if (!token) {
+              setImpersonatedMemberUid(null);
+              setAdminImpersonateVerified(false);
+            }
+          }}
+          onSecureLoginMember={(member, verifiedToken) => {
+            if (!verifiedToken || !member.uid) return;
+            setAdminSessionToken(verifiedToken);
+            setAdminImpersonateVerified(true);
+            setImpersonatedMemberUid(member.uid);
+            setActiveView('videos');
+            setShowWelcome(false);
+            setTourActive(false);
+            setRegisterOpen(false);
+            setWithdrawOpen(false);
+            setHistoryOpen(false);
+            setIsAdminRoute(false);
+            if (typeof window !== 'undefined') {
+              if (
+                window.location.pathname.replace(/\/+$/, '') === '/admin' ||
+                window.location.hash === '#admin'
+              ) {
+                window.history.pushState(null, '', '/');
+              }
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }}
+        />
       </MotionConfig>
     );
   }
@@ -627,6 +697,32 @@ export default function App() {
             </header>
 
             <main id="top">
+              {isImpersonating && (
+                <div className="border-b border-sky-400/30 bg-[#05182B] px-4 py-2.5 text-white">
+                  <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold">
+                      <ShieldCheck className="size-4 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>
+                        Admin Secure Login:{' '}
+                        <strong className="font-mono text-sky-300">
+                          {profile ? `@${profile.username}` : 'Inapakia akaunti...'}
+                        </strong>
+                        {profile?.fullName ? ` (${profile.fullName})` : ''}
+                      </span>
+                    </div>
+                    <OneUITabButton
+                      pressScale={0.935}
+                      swellScale={1.045}
+                      type="button"
+                      onClick={returnToAdminFromMemberView}
+                      className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-extrabold text-slate-950 shadow-xs transition-colors hover:bg-sky-400"
+                    >
+                      <ArrowLeft className="size-3.5" aria-hidden="true" />
+                      <span>Rudi Admin Portal</span>
+                    </OneUITabButton>
+                  </div>
+                </div>
+              )}
               {quotaExceeded && (
                 <div className="border-b border-amber-300/30 bg-amber-950/90 px-4 py-3 text-amber-100">
                   <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-3">
@@ -730,13 +826,15 @@ export default function App() {
                     </div>
 
                     {profile ? (
-                      <motion.button
-                        whileTap={OS_TAP_SUBTLE}
-                        transition={OS_SPRING_CONTROL}
+                      <OneUITabButton
                         type="button"
-                        onClick={handleOpenRegister}
-                        aria-label="Fungua kitabu cha taarifa za akaunti"
-                        className="transform-gpu flex max-w-full items-center gap-3.5 rounded-2xl border border-white/15 bg-white/[0.07] px-4 py-2.5 text-left backdrop-blur-md transition-colors hover:bg-white/[0.12]"
+                        pressScale={0.945}
+                        swellScale={1.038}
+                        onClick={(e) => {
+                          handleOpenRegister(e);
+                        }}
+                        aria-label="Fungua taarifa za akaunti"
+                        className="flex max-w-full items-center gap-3.5 rounded-2xl border border-white/15 bg-white/[0.07] px-4 py-2.5 text-left backdrop-blur-md transition-colors hover:bg-white/[0.12]"
                       >
                         <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white/12 text-white">
                           <User className="size-4" aria-hidden="true" />
@@ -760,7 +858,7 @@ export default function App() {
                             </p>
                           </div>
                         </div>
-                      </motion.button>
+                      </OneUITabButton>
                     ) : (
                       <div className="flex items-center gap-3 rounded-2xl border border-white/12 bg-white/[0.05] px-4 py-2.5 backdrop-blur-md">
                         <div className="text-right">
@@ -779,7 +877,9 @@ export default function App() {
                     <div className="flex min-w-0 flex-col justify-between gap-4 lg:col-span-7">
                       {/* Digital Account Pass Card right at the top for ALL logged-in accounts */}
                       {profile && (
-                        <article
+                        <LiveSpringCard
+                          as="article"
+                          jiggleIntensity="playful"
                           data-tour="dashboard-account-pass"
                           className={`relative overflow-hidden rounded-[24px] bg-gradient-to-br ${memberPassTheme.walletPassClass} p-5 text-white shadow-[0_14px_34px_rgba(7,19,41,0.28)] ring-1 ring-white/12 transition-colors duration-500`}
                         >
@@ -798,16 +898,17 @@ export default function App() {
                               </p>
                             </div>
 
-                            <motion.button
-                              whileTap={OS_TAP}
+                            <OneUITabButton
                               type="button"
                               data-tour="dashboard-account-cta"
-                              onClick={handleOpenRegister}
-                              className={`transform-gpu inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2 font-display text-xs font-extrabold uppercase tracking-wide shadow-lg ring-1 transition-colors ${theme.primaryCtaClass}`}
+                              onClick={(e) => {
+                                handleOpenRegister(e);
+                              }}
+                              className={`inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2 font-display text-xs font-extrabold uppercase tracking-wide shadow-lg ring-1 transition-colors ${theme.primaryCtaClass}`}
                             >
                               <span>{isTierActive ? 'Akaunti Yako' : 'Kamilisha Malipo'}</span>
                               <ArrowUpRight className="size-4" aria-hidden="true" />
-                            </motion.button>
+                            </OneUITabButton>
                           </div>
 
                           <div className="mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-white/12 pt-4">
@@ -841,13 +942,17 @@ export default function App() {
                               </span>
                             )}
                           </div>
-                        </article>
+                        </LiveSpringCard>
                       )}
 
                       {/* Dual Metric Tiles */}
                       <div data-tour="dashboard-wallet" className="grid gap-4 sm:grid-cols-2">
                         {/* Net Profit */}
-                        <article className={`relative overflow-hidden rounded-[24px] p-5 transition-colors duration-500 ${theme.profitCardClass}`}>
+                        <LiveSpringCard
+                          as="article"
+                          jiggleIntensity="playful"
+                          className={`relative overflow-hidden rounded-[24px] p-5 transition-colors duration-500 ${theme.profitCardClass}`}
+                        >
                           <div className="flex items-center justify-between">
                             <p className="text-xs font-semibold tracking-wide text-white/90 uppercase">
                               Net Profit
@@ -882,10 +987,14 @@ export default function App() {
                               />
                             </svg>
                           </div>
-                        </article>
+                        </LiveSpringCard>
 
                         {/* Balance Iliyopo */}
-                        <article className={`flex flex-col justify-between rounded-[24px] p-5 backdrop-blur-xl transition-colors duration-500 ${theme.glassCardClass}`}>
+                        <LiveSpringCard
+                          as="article"
+                          jiggleIntensity="playful"
+                          className={`flex flex-col justify-between rounded-[24px] p-5 backdrop-blur-xl transition-colors duration-500 ${theme.glassCardClass}`}
+                        >
                           <div className="flex items-center justify-between">
                             <p className="text-xs font-semibold tracking-wide text-white/80 uppercase">
                               Balance Iliyopo
@@ -897,20 +1006,24 @@ export default function App() {
                           <p className="mt-4 font-mono text-3xl font-bold tracking-tight text-white tabular-nums sm:text-[2rem]">
                             <AnimatedTsh value={balance} />
                           </p>
-                          <motion.button
-                            whileTap={OS_TAP}
+                          <OneUITabButton
                             type="button"
                             data-tour="dashboard-withdraw"
-                            onClick={handleOpenWithdraw}
-                            className={`transform-gpu mt-4 flex min-h-11 w-full items-center justify-center rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${theme.withdrawButtonClass}`}
+                            onClick={(e) => {
+                              handleOpenWithdraw(e);
+                            }}
+                            className={`mt-4 flex min-h-11 w-full items-center justify-center rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${theme.withdrawButtonClass}`}
                           >
                             Toa pesa
-                          </motion.button>
-                        </article>
+                          </OneUITabButton>
+                        </LiveSpringCard>
                       </div>
 
                       {/* Progress + Tier Progression + Quick Action Buttons */}
-                      <div className={`rounded-[24px] p-4 backdrop-blur-xl transition-colors duration-500 sm:p-5 ${theme.glassCardClass}`}>
+                      <LiveSpringCard
+                        jiggleIntensity="soft"
+                        className={`rounded-[24px] p-4 backdrop-blur-xl transition-colors duration-500 sm:p-5 ${theme.glassCardClass}`}
+                      >
                         <div className="flex items-center justify-between text-xs text-white/80">
                           <span>
                             {isTierActive ? progressionMilestone.rank : 'Maendeleo ya kazi za leo'}
@@ -938,11 +1051,12 @@ export default function App() {
                         )}
 
                         <div className={`mt-4 grid gap-2.5 ${hasActivatedAccount ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
-                          <motion.button
-                            whileTap={OS_TAP}
+                          <OneUITabButton
                             type="button"
-                            onClick={handleOpenHistory}
-                            className="transform-gpu flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
+                            onClick={(e) => {
+                              handleOpenHistory(e);
+                            }}
+                            className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
                           >
                             <History className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
                             <span>Withdraw history</span>
@@ -951,14 +1065,15 @@ export default function App() {
                                 ({withdrawHistory.length})
                               </span>
                             )}
-                          </motion.button>
+                          </OneUITabButton>
 
                           {hasActivatedAccount && (
-                            <motion.button
-                              whileTap={OS_TAP}
+                            <OneUITabButton
                               type="button"
-                              onClick={openTeamPage}
-                              className="transform-gpu flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
+                              onClick={() => {
+                                openTeamPage();
+                              }}
+                              className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
                             >
                               <Bell className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
                               <span>Updates & Timu</span>
@@ -967,24 +1082,26 @@ export default function App() {
                                   {todayUpdatesBadge}
                                 </span>
                               )}
-                            </motion.button>
+                            </OneUITabButton>
                           )}
 
-                          <motion.button
-                            whileTap={OS_TAP}
+                          <OneUITabButton
                             type="button"
-                            onClick={handleOpenInstall}
-                            className="transform-gpu flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
+                            onClick={(e) => {
+                              handleOpenInstall(e);
+                            }}
+                            className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
                           >
                             <Download className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
                             <span>Download App</span>
-                          </motion.button>
+                          </OneUITabButton>
                         </div>
-                      </div>
+                      </LiveSpringCard>
 
                       {/* Guest CTA (shown when no profile yet) */}
                       {!profile && (
-                        <div
+                        <LiveSpringCard
+                          jiggleIntensity="soft"
                           data-tour="dashboard-payout"
                           className={`flex flex-col justify-between gap-4 rounded-[24px] p-5 transition-colors duration-500 sm:flex-row sm:items-center ${theme.calloutCardClass}`}
                         >
@@ -997,16 +1114,17 @@ export default function App() {
                             </p>
                           </div>
 
-                          <motion.button
-                            whileTap={OS_TAP}
+                          <OneUITabButton
                             type="button"
-                            onClick={handleOpenRegister}
-                            className={`transform-gpu inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-2xl px-5 py-3 font-display text-xs font-extrabold uppercase tracking-wide shadow-lg ring-1 transition-colors ${theme.primaryCtaClass}`}
+                            onClick={(e) => {
+                              handleOpenRegister(e);
+                            }}
+                            className={`inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-2xl px-5 py-3 font-display text-xs font-extrabold uppercase tracking-wide shadow-lg ring-1 transition-colors ${theme.primaryCtaClass}`}
                           >
                             <span>Fungua / Ingia</span>
                             <ArrowUpRight className="size-4" aria-hidden="true" />
-                          </motion.button>
-                        </div>
+                          </OneUITabButton>
+                        </LiveSpringCard>
                       )}
                     </div>
 
@@ -1065,7 +1183,10 @@ export default function App() {
 
                   {/* Integrated Sleek 3-Step Bento Strip */}
                   <div className="mt-6 grid gap-3 md:grid-cols-3">
-                    <div className="flex items-start gap-3.5 rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-sm">
+                    <LiveSpringCard
+                      jiggleIntensity="playful"
+                      className="flex items-start gap-3.5 rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-sm"
+                    >
                       <span className={`grid size-8 shrink-0 place-items-center rounded-xl font-mono text-xs font-bold ${theme.stepBadgeClass}`}>
                         01
                       </span>
@@ -1078,9 +1199,12 @@ export default function App() {
                           ziishe.
                         </p>
                       </div>
-                    </div>
+                    </LiveSpringCard>
 
-                    <div className="flex items-start gap-3.5 rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-sm">
+                    <LiveSpringCard
+                      jiggleIntensity="playful"
+                      className="flex items-start gap-3.5 rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-sm"
+                    >
                       <span className={`grid size-8 shrink-0 place-items-center rounded-xl font-mono text-xs font-bold ${theme.stepBadgeClass}`}>
                         02
                       </span>
@@ -1093,9 +1217,12 @@ export default function App() {
                           Profit na Balance.
                         </p>
                       </div>
-                    </div>
+                    </LiveSpringCard>
 
-                    <div className="flex items-start gap-3.5 rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-sm">
+                    <LiveSpringCard
+                      jiggleIntensity="playful"
+                      className="flex items-start gap-3.5 rounded-2xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-sm"
+                    >
                       <span className={`grid size-8 shrink-0 place-items-center rounded-xl font-mono text-xs font-bold ${theme.stepBadgeClass}`}>
                         03
                       </span>
@@ -1115,7 +1242,7 @@ export default function App() {
                               : 'Sajili namba yako kupitia Fungua account sasa ili upokee miamala yako ya Toa pesa.'}
                         </p>
                       </div>
-                    </div>
+                    </LiveSpringCard>
                   </div>
                 </div>
               </section>
@@ -1165,25 +1292,28 @@ export default function App() {
                   {VIDEO_CATEGORIES.map((cat) => {
                     const active = selectedCategory === cat.id;
                     return (
-                      <button
+                      <OneUITabButton
                         key={cat.id}
                         type="button"
                         role="tab"
                         aria-selected={active}
+                        hapticMs={6}
+                        pressScale={0.915}
+                        swellScale={1.062}
                         onClick={() => setSelectedCategory(cat.id)}
-                        className={`relative min-h-9 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        className={`min-h-9 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                           active ? 'text-white' : 'text-slate-700 hover:text-slate-950'
                         }`}
                       >
                         {active && (
                           <motion.span
                             layoutId="category-indicator"
-                            transition={OS_SPRING_CONTROL}
+                            transition={OS_SPRING_ELASTIC}
                             className={`absolute inset-0 rounded-xl shadow-xs ${theme.activeTabIndicatorClass}`}
                           />
                         )}
                         <span className="relative z-10">{cat.label}</span>
-                      </button>
+                      </OneUITabButton>
                     );
                   })}
                 </div>
@@ -1213,7 +1343,11 @@ export default function App() {
                         return (
                           <motion.article
                             key={task.id}
+                            initial={idx < 3 ? false : { opacity: 0, y: 26, scale: 0.935 }}
+                            whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                            viewport={{ once: true, amount: 0.08 }}
                             whileHover={OS_HOVER_LIFT}
+                            whileTap={{ scale: 0.962 }}
                             transition={OS_SPRING_SOFT}
                             className={`transform-gpu group flex flex-col overflow-hidden rounded-[24px] border bg-white shadow-xs transition-shadow duration-300 hover:shadow-lg ${theme.cardBorderHoverClass}`}
                           >
@@ -1274,33 +1408,35 @@ export default function App() {
                               </div>
 
                               <div className="mt-4 grid grid-cols-2 gap-2.5">
-                                <motion.button
-                                  whileTap={OS_TAP}
+                                <OneUITabButton
                                   type="button"
                                   data-tour={idx === 0 ? 'first-video-play' : undefined}
-                                  onClick={(e) => handlePlayVideo(task, e)}
-                                  className={`transform-gpu inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap ${theme.cardPlayButtonClass}`}
+                                  onClick={(e) => {
+                                    handlePlayVideo(task, e);
+                                  }}
+                                  className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap ${theme.cardPlayButtonClass}`}
                                 >
                                   <Play
                                     className={`size-3.5 fill-current ${theme.cardPlayIconClass}`}
                                     aria-hidden="true"
                                   />
                                   <span>{isWatched ? 'Play Tena' : 'Play'}</span>
-                                </motion.button>
+                                </OneUITabButton>
 
-                                <motion.button
-                                  whileTap={OS_TAP}
+                                <OneUITabButton
                                   type="button"
                                   data-tour={idx === 0 ? 'first-video-buy' : undefined}
-                                  onClick={() => handleOpenSupport(task.title)}
-                                  className="transform-gpu inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3 py-2 text-xs font-semibold text-[#0A192F] transition-colors hover:border-[#9AB3DA] hover:bg-[#E7EEF9] whitespace-nowrap"
+                                  onClick={() => {
+                                    handleOpenSupport(task.title);
+                                  }}
+                                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3 py-2 text-xs font-semibold text-[#0A192F] transition-colors hover:border-[#9AB3DA] hover:bg-[#E7EEF9] whitespace-nowrap"
                                 >
                                   <ShoppingBag
                                     className={`size-3.5 ${theme.accentTextClass}`}
                                     aria-hidden="true"
                                   />
                                   <span>Nunua / Buy</span>
-                                </motion.button>
+                                </OneUITabButton>
                               </div>
                             </div>
                           </motion.article>
@@ -1398,9 +1534,13 @@ export default function App() {
 
             {/* Floating Customer Support Trigger */}
             <motion.button
-              whileTap={OS_TAP}
+              whileTap={OS_TAP_ELASTIC}
+              transition={OS_SPRING_ELASTIC}
               type="button"
-              onClick={() => handleOpenSupport(null)}
+              onClick={() => {
+                triggerHapticTap();
+                handleOpenSupport(null);
+              }}
               aria-label="Huduma kwa wateja"
               className={`transform-gpu fixed bottom-4 right-4 z-40 inline-flex min-h-11 items-center gap-2 rounded-full border px-4 py-2.5 text-xs font-bold shadow-xl backdrop-blur-md transition-colors sm:bottom-6 sm:right-6 ${theme.floatingButtonClass}`}
             >
@@ -1411,10 +1551,11 @@ export default function App() {
             {/* Floating Voice Guide Replay Trigger (bottom-left) */}
             {isOnline && !tourActive && activeView === 'videos' && (
               <motion.button
-                whileTap={OS_TAP}
-                transition={OS_SPRING_CONTROL}
+                whileTap={OS_TAP_ELASTIC}
+                transition={OS_SPRING_ELASTIC}
                 type="button"
                 onClick={() => {
+                  triggerHapticTap();
                   unlockAudio();
                   setTourStep(1);
                   setTourActive(true);
@@ -1527,6 +1668,10 @@ export default function App() {
         onPaymentPending={markPaymentPending}
         onActivated={markActivated}
         onLogout={async () => {
+          if (isImpersonating) {
+            returnToAdminFromMemberView();
+            return;
+          }
           await logout();
           setActiveView('videos');
           setTourStep(0);

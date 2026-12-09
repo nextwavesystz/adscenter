@@ -25,7 +25,9 @@ import { formatTsh } from '../constants/config';
 import { MERCHANT_SMS_PHONE, SELCOM_BUSINESS_NAME, SELCOM_LIPA_NAMBA } from '../constants/lipaNamba';
 import { PACKAGE_RANK, type PackageId } from '../constants/packages';
 import type { MemberProfile } from '../hooks/useMemberSession';
-import { OS_SPRING_CONTROL, OS_SPRING_SOFT, OS_TAP, OS_TAP_SUBTLE } from '../utils/motion';
+import { OS_SPRING_SOFT } from '../utils/motion';
+import { LiveSpringCard } from './LiveSpringCard';
+import { OneUITabButton } from './OneUITabButton';
 
 export interface AdminTillSmsRecord {
   id: string;
@@ -468,24 +470,28 @@ export function AdminTillSmsPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
+          <OneUITabButton
+            pressScale={0.935}
+            swellScale={1.045}
             type="button"
             disabled={loading}
             onClick={() => void fetchSmsState()}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#D5E0F0] bg-[#F8FAFD] px-3 text-xs font-bold text-[#0A192F] transition-colors hover:bg-slate-100"
           >
             <RefreshCw className={`size-3.5 text-[#155EEF] ${loading ? 'animate-spin' : ''}`} />
             <span>Onyesha Upya</span>
-          </button>
+          </OneUITabButton>
 
-          <button
+          <OneUITabButton
+            pressScale={0.935}
+            swellScale={1.045}
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="inline-flex min-h-9 items-center gap-1 rounded-xl bg-[#0A1931] px-3 text-xs font-bold text-white transition hover:bg-[#155EEF]"
+            className="inline-flex min-h-9 items-center gap-1 rounded-xl bg-[#0A1931] px-3 text-xs font-bold text-white transition-colors hover:bg-[#155EEF]"
           >
             <span>{expanded ? 'Funga Maelezo' : 'Fungua Malipo SMS'}</span>
             {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-          </button>
+          </OneUITabButton>
         </div>
       </div>
 
@@ -506,28 +512,32 @@ export function AdminTillSmsPanel({
                     1. Njia ya Kuunganisha Simu
                   </p>
                   <div className="inline-flex rounded-xl bg-white p-0.5 ring-1 ring-slate-200">
-                    <button
+                    <OneUITabButton
+                      pressScale={0.925}
+                      swellScale={1.05}
                       type="button"
                       onClick={() => setSetupMode('webhook')}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
                         setupMode === 'webhook'
                           ? 'bg-[#0A1931] text-white'
                           : 'text-slate-600 hover:text-[#0A192F]'
                       }`}
                     >
                       Otomatiki 24/7 (APK)
-                    </button>
-                    <button
+                    </OneUITabButton>
+                    <OneUITabButton
+                      pressScale={0.925}
+                      swellScale={1.05}
                       type="button"
                       onClick={() => setSetupMode('free')}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
                         setupMode === 'free'
                           ? 'bg-[#0A1931] text-white'
                           : 'text-slate-600 hover:text-[#0A192F]'
                       }`}
                     >
                       Bandika / Share
-                    </button>
+                    </OneUITabButton>
                   </div>
                 </div>
 
@@ -633,13 +643,15 @@ export function AdminTillSmsPanel({
                           </div>
                         </div>
 
-                        <button
+                        <OneUITabButton
+                          pressScale={0.93}
+                          swellScale={1.045}
                           type="button"
                           onClick={() => {
                             setShowWebhookCredentials((v) => !v);
                             setConfirmRotate(false);
                           }}
-                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100"
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-bold text-slate-700 transition-colors hover:bg-slate-100"
                         >
                           {showWebhookCredentials ? (
                             <EyeOff className="size-3" aria-hidden="true" />
@@ -647,7 +659,7 @@ export function AdminTillSmsPanel({
                             <Eye className="size-3" aria-hidden="true" />
                           )}
                           <span>{showWebhookCredentials ? 'Ficha' : 'Onyesha'}</span>
-                        </button>
+                        </OneUITabButton>
                       </div>
 
                       {showWebhookCredentials && (
@@ -657,9 +669,9 @@ export function AdminTillSmsPanel({
                               <span className="text-[11px] font-bold text-slate-500">
                                 Webhook URL (Read-Only)
                               </span>
-                              <motion.button
-                                whileTap={OS_TAP}
-                                transition={OS_SPRING_CONTROL}
+                              <OneUITabButton
+                                pressScale={0.925}
+                                swellScale={1.05}
                                 type="button"
                                 onClick={() => void copyText('url', webhookBaseUrl, 'Webhook URL')}
                                 className="inline-flex items-center gap-1 rounded-lg bg-[#EEF3FC] px-2 py-1 text-[11px] font-bold text-[#155EEF]"
@@ -670,7 +682,7 @@ export function AdminTillSmsPanel({
                                   <Copy className="size-3" />
                                 )}
                                 <span>Nakili</span>
-                              </motion.button>
+                              </OneUITabButton>
                             </div>
                             <p className="mt-1 select-none truncate font-mono text-[11px] font-semibold text-[#0A192F]">
                               {webhookBaseUrl}
@@ -683,7 +695,9 @@ export function AdminTillSmsPanel({
                                 Secret Key (Header: X-SMS-Secret)
                               </span>
                               <div className="flex items-center gap-1.5">
-                                <button
+                                <OneUITabButton
+                                  pressScale={0.925}
+                                  swellScale={1.05}
                                   type="button"
                                   onClick={() => setShowSecret((v) => !v)}
                                   className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 px-2 py-1 text-[11px] font-bold text-slate-700"
@@ -694,9 +708,10 @@ export function AdminTillSmsPanel({
                                     <Eye className="size-3" />
                                   )}
                                   <span>{showSecret ? 'Ficha' : 'Onyesha'}</span>
-                                </button>
-                                <motion.button
-                                  whileTap={OS_TAP}
+                                </OneUITabButton>
+                                <OneUITabButton
+                                  pressScale={0.925}
+                                  swellScale={1.05}
                                   type="button"
                                   onClick={() => void copyText('secret', webhookSecret, 'Secret Key')}
                                   className="inline-flex items-center gap-1 rounded-lg bg-[#EEF3FC] px-2 py-1 text-[11px] font-bold text-[#155EEF]"
@@ -707,15 +722,17 @@ export function AdminTillSmsPanel({
                                     <Copy className="size-3" />
                                   )}
                                   <span>Nakili</span>
-                                </motion.button>
+                                </OneUITabButton>
                                 {!envLocked && !confirmRotate && (
-                                  <button
+                                  <OneUITabButton
+                                    pressScale={0.925}
+                                    swellScale={1.05}
                                     type="button"
                                     onClick={() => setConfirmRotate(true)}
                                     className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
                                   >
                                     <span>Badili</span>
-                                  </button>
+                                  </OneUITabButton>
                                 )}
                               </div>
                             </div>
@@ -756,8 +773,9 @@ export function AdminTillSmsPanel({
                               <span className="text-[11px] font-bold text-slate-500">
                                 URL Kamili (Yenye Secret)
                               </span>
-                              <motion.button
-                                whileTap={OS_TAP}
+                              <OneUITabButton
+                                pressScale={0.925}
+                                swellScale={1.05}
                                 type="button"
                                 onClick={() =>
                                   void copyText('full', fullWebhookUrl, 'Full Webhook URL')
@@ -770,7 +788,7 @@ export function AdminTillSmsPanel({
                                   <Copy className="size-3" />
                                 )}
                                 <span>Nakili</span>
-                              </motion.button>
+                              </OneUITabButton>
                             </div>
                             <p className="mt-1 select-none truncate font-mono text-[11px] text-slate-600">
                               {showSecret ? fullWebhookUrl : `${webhookBaseUrl}?secret=••••••••`}
@@ -803,23 +821,25 @@ export function AdminTillSmsPanel({
                     2. Ingiza SMS za Selcom Pay (1 au Nyingi)
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <motion.button
-                      whileTap={OS_TAP}
-                      transition={OS_SPRING_CONTROL}
+                    <OneUITabButton
+                      pressScale={0.93}
+                      swellScale={1.048}
                       type="button"
                       onClick={() => void handlePasteFromClipboard()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs transition hover:bg-emerald-700"
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs transition-colors hover:bg-emerald-700"
                     >
                       <ClipboardPaste className="size-3.5" aria-hidden="true" />
                       <span>Bandika Kutoka Clipboard</span>
-                    </motion.button>
-                    <button
+                    </OneUITabButton>
+                    <OneUITabButton
+                      pressScale={0.93}
+                      swellScale={1.048}
                       type="button"
                       onClick={() => setSmsText(SAMPLE_SMS_TEMPLATE)}
-                      className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-100"
+                      className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200 transition-colors hover:bg-slate-100"
                     >
                       Weka Mfano
-                    </button>
+                    </OneUITabButton>
                   </div>
                 </div>
 
@@ -833,13 +853,13 @@ export function AdminTillSmsPanel({
                   />
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <motion.button
-                      whileTap={OS_TAP_SUBTLE}
-                      transition={OS_SPRING_CONTROL}
+                    <OneUITabButton
+                      pressScale={0.94}
+                      swellScale={1.038}
                       type="button"
                       disabled={ingesting || smsText.trim().length < 5}
                       onClick={() => void ingestRealSms(smsText, 'Admin Simu', true)}
-                      className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#155EEF] px-4 text-xs font-extrabold text-white transition hover:bg-[#1049C5] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#155EEF] px-4 text-xs font-extrabold text-white transition-colors hover:bg-[#1049C5] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {ingesting ? (
                         <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -847,18 +867,20 @@ export function AdminTillSmsPanel({
                         <Send className="size-3.5" aria-hidden="true" />
                       )}
                       <span>Ingiza &amp; Tambua Malipo</span>
-                    </motion.button>
+                    </OneUITabButton>
 
                     {smsText.trim().length >= 5 && (
-                      <button
+                      <OneUITabButton
+                        pressScale={0.935}
+                        swellScale={1.045}
                         type="button"
                         disabled={ingesting}
                         onClick={() => void handleRunDemoSms()}
-                        className="inline-flex min-h-10 items-center justify-center gap-1 rounded-xl border border-[#D5E0F0] bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+                        className="inline-flex min-h-10 items-center justify-center gap-1 rounded-xl border border-[#D5E0F0] bg-white px-3 text-[11px] font-bold text-slate-600 transition-colors hover:bg-slate-50"
                       >
                         <Sparkles className="size-3.5 text-purple-600" aria-hidden="true" />
                         <span>Jaribio Tu</span>
-                      </button>
+                      </OneUITabButton>
                     )}
                   </div>
                 </div>
@@ -880,8 +902,9 @@ export function AdminTillSmsPanel({
                           actionBusyKey === `member-${matched.member.uid}-${rec.parsed.packageId}`);
 
                       return (
-                        <div
+                        <LiveSpringCard
                           key={rec.id}
+                          jiggleIntensity="soft"
                           className="rounded-xl bg-white p-3 text-xs ring-1 ring-slate-200/80"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -965,13 +988,13 @@ export function AdminTillSmsPanel({
                                 <span className="text-emerald-900">({matched.member.fullName})</span>
                               </div>
                               {isOwnerGoogleVerified ? (
-                                <motion.button
-                                  whileTap={OS_TAP}
-                                  transition={OS_SPRING_CONTROL}
+                                <OneUITabButton
+                                  pressScale={0.93}
+                                  swellScale={1.048}
                                   type="button"
                                   disabled={Boolean(isRowBusy)}
                                   onClick={() => void handleActivateMatch(rec, matched.member)}
-                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-emerald-800 disabled:opacity-60"
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white transition-colors hover:bg-emerald-800 disabled:opacity-60"
                                 >
                                   {isRowBusy ? (
                                     <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -979,7 +1002,7 @@ export function AdminTillSmsPanel({
                                     <UserCheck className="size-3.5" aria-hidden="true" />
                                   )}
                                   <span>Washa &amp; Tuma Kamisheni</span>
-                                </motion.button>
+                                </OneUITabButton>
                               ) : (
                                 <span className="text-[10px] font-bold text-amber-800">
                                   Thibitisha Google hapo chini kuwasha
@@ -991,7 +1014,7 @@ export function AdminTillSmsPanel({
                           <p className="mt-1.5 line-clamp-3 whitespace-pre-line text-[11px] leading-relaxed text-slate-600">
                             {rec.rawMessage}
                           </p>
-                        </div>
+                        </LiveSpringCard>
                       );
                     })
                   )}

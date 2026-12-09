@@ -1,7 +1,18 @@
 import { ArrowRight, Play, ShieldCheck, Sparkles, TrendingUp, Volume2, Wallet } from 'lucide-react';
 import { motion } from 'motion/react';
-import { captureOriginPoint, OS_EASE, OS_SPRING_CONTROL, OS_SPRING_PAGE, OS_TAP, type ModalOriginPoint } from '../utils/motion';
+import {
+  captureOriginPoint,
+  OS_EASE,
+  OS_SPRING_CONTROL,
+  OS_SPRING_ELASTIC,
+  OS_SPRING_PAGE,
+  OS_TAP,
+  OS_TAP_ELASTIC,
+  triggerHapticTap,
+  type ModalOriginPoint,
+} from '../utils/motion';
 import { unlockAudio } from '../utils/sound';
+import { LiveSpringCard } from './LiveSpringCard';
 
 interface WelcomeScreenProps {
   accountLabel?: string;
@@ -136,11 +147,14 @@ export function WelcomeScreen({
         >
           <motion.button
             whileHover={{ y: -2, scale: 1.01 }}
-            whileTap={OS_TAP}
-            transition={OS_SPRING_CONTROL}
+            whileTap={OS_TAP_ELASTIC}
+            transition={OS_SPRING_ELASTIC}
             type="button"
             data-tour="welcome-start"
-            onClick={handleStart}
+            onClick={() => {
+              triggerHapticTap();
+              handleStart();
+            }}
             className="transform-gpu inline-flex min-h-14 w-full items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-[#155EEF] to-[#2563EB] px-8 py-4 font-display text-base font-extrabold tracking-wide text-white shadow-2xl shadow-blue-600/35 ring-1 ring-sky-300/30 transition-colors hover:from-[#1D6BFF] hover:to-[#3B82F6] sm:w-auto"
           >
             <span>Anza Sasa · Ingia Dashboard</span>
@@ -155,7 +169,10 @@ export function WelcomeScreen({
           transition={{ duration: 0.72, delay: 0.28, ease: OS_EASE }}
           className="mt-12 grid w-full gap-4 text-left sm:grid-cols-3"
         >
-          <div className="rounded-2xl border border-white/10 bg-[#0A1B3B]/80 p-5 backdrop-blur-md">
+          <LiveSpringCard
+            jiggleIntensity="playful"
+            className="rounded-2xl border border-white/10 bg-[#0A1B3B]/80 p-5 backdrop-blur-md"
+          >
             <div className="grid size-10 place-items-center rounded-xl bg-[#155EEF]/20 text-sky-300 ring-1 ring-sky-400/25">
               <Sparkles className="size-5" aria-hidden="true" />
             </div>
@@ -166,9 +183,12 @@ export function WelcomeScreen({
               Zaidi ya video 7,000+ za wafanyabiashara zipo kwenye jukwaa hili — chagua unayoipenda
               na uitazame hadi sekunde zikamilike.
             </p>
-          </div>
+          </LiveSpringCard>
 
-          <div className="rounded-2xl border border-white/10 bg-[#0A1B3B]/80 p-5 backdrop-blur-md">
+          <LiveSpringCard
+            jiggleIntensity="playful"
+            className="rounded-2xl border border-white/10 bg-[#0A1B3B]/80 p-5 backdrop-blur-md"
+          >
             <div className="grid size-10 place-items-center rounded-xl bg-[#155EEF]/20 text-sky-300 ring-1 ring-sky-400/25">
               <TrendingUp className="size-5" aria-hidden="true" />
             </div>
@@ -178,9 +198,12 @@ export function WelcomeScreen({
             <p className="mt-1 text-xs leading-relaxed text-blue-100/75 sm:text-sm">
               Mapato yanaongezeka kadri unavyotazama video.
             </p>
-          </div>
+          </LiveSpringCard>
 
-          <div className="rounded-2xl border border-white/10 bg-[#0A1B3B]/80 p-5 backdrop-blur-md">
+          <LiveSpringCard
+            jiggleIntensity="playful"
+            className="rounded-2xl border border-white/10 bg-[#0A1B3B]/80 p-5 backdrop-blur-md"
+          >
             <div className="grid size-10 place-items-center rounded-xl bg-[#155EEF]/20 text-sky-300 ring-1 ring-sky-400/25">
               <Wallet className="size-5" aria-hidden="true" />
             </div>
@@ -190,7 +213,7 @@ export function WelcomeScreen({
             <p className="mt-1 text-xs leading-relaxed text-blue-100/75 sm:text-sm">
               Fuatilia Net Profit, Balance, na Toa Pesa moja kwa moja kwenye kifaa chako.
             </p>
-          </div>
+          </LiveSpringCard>
         </motion.div>
       </div>
 

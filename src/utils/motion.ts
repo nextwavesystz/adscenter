@@ -1,56 +1,76 @@
 export const OS_EASE = [0.32, 0.72, 0, 1] as const;
+export const ONEUI_EASE = [0.22, 1, 0.36, 1] as const;
 
-/** Apple iOS UINavigationController / SwiftUI full-screen transition spring */
+/** Samsung One UI / flagship smooth full-screen transition spring */
 export const OS_SPRING_PAGE = {
   type: 'spring' as const,
-  stiffness: 300,
-  damping: 32,
+  stiffness: 290,
+  damping: 27,
   mass: 0.9,
 };
 
-/** Apple iOS UISheetPresentationController modal & sheet spring */
+/** Modal & sheet spring */
 export const OS_SPRING_SHEET = {
   type: 'spring' as const,
-  stiffness: 340,
-  damping: 35,
-  mass: 0.88,
-};
-
-/** Flagship iOS 18 / One UI icon-to-window & close-to-origin spring */
-export const OS_SPRING_ORIGIN = {
-  type: 'spring' as const,
-  stiffness: 410,
-  damping: 37,
-  mass: 0.8,
-};
-
-/** Apple iOS interactiveSpring for instant tactile tap & segmented pills */
-export const OS_SPRING_CONTROL = {
-  type: 'spring' as const,
-  stiffness: 460,
-  damping: 34,
-  mass: 0.72,
-};
-
-/** Fluid iOS gentle card, list & drawer glide */
-export const OS_SPRING_SOFT = {
-  type: 'spring' as const,
-  stiffness: 280,
+  stiffness: 330,
   damping: 30,
   mass: 0.88,
 };
 
-/** Apple iOS Dynamic Island / Top Banner notification spring */
-export const OS_SPRING_TOAST = {
+/** Icon-to-window & close-to-origin spring */
+export const OS_SPRING_ORIGIN = {
   type: 'spring' as const,
-  stiffness: 360,
-  damping: 33,
+  stiffness: 390,
+  damping: 32,
   mass: 0.82,
 };
 
-export const OS_TAP = { scale: 0.968, opacity: 0.92 };
-export const OS_TAP_SUBTLE = { scale: 0.985, opacity: 0.95 };
-export const OS_HOVER_LIFT = { y: -2, scale: 1.004 };
+/** Samsung One UI 9.5 sliding tab indicator & segmented pill spring */
+export const OS_SPRING_CONTROL = {
+  type: 'spring' as const,
+  stiffness: 360,
+  damping: 20,
+  mass: 0.78,
+};
+
+/** Samsung One UI 9.5 plush elastic swell ("linavimba") spring */
+export const OS_SPRING_ELASTIC = {
+  type: 'spring' as const,
+  stiffness: 320,
+  damping: 16,
+  mass: 0.85,
+};
+
+/** Samsung One UI 9.5 fluid scroll-entrance & list glide spring */
+export const OS_SPRING_SOFT = {
+  type: 'spring' as const,
+  stiffness: 250,
+  damping: 21,
+  mass: 0.88,
+};
+
+/** Top Banner notification spring */
+export const OS_SPRING_TOAST = {
+  type: 'spring' as const,
+  stiffness: 330,
+  damping: 22,
+  mass: 0.82,
+};
+
+export const OS_TAP = { scale: 0.945 };
+export const OS_TAP_SUBTLE = { scale: 0.968 };
+export const OS_TAP_ELASTIC = { scale: 0.932 };
+export const OS_HOVER_LIFT = { y: -3, scale: 1.012 };
+
+export function triggerHapticTap(ms = 8): void {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(ms);
+    } catch {
+      // Ignore environments where vibration is blocked
+    }
+  }
+}
 
 export interface ModalOriginPoint {
   x: number;

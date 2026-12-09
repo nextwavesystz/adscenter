@@ -150,10 +150,10 @@ service cloud.firestore {
           'netAmount' in data
           && data.amount >= 20000
           && data.fee is int
-          && data.fee == expectedWithdrawFee(data.amount)
           && data.netAmount is number
-          && data.netAmount == (data.amount - data.fee)
           && data.netAmount > 0
+          && data.amount == (data.netAmount + data.fee)
+          && (data.fee == expectedWithdrawFee(data.netAmount) || data.fee == expectedWithdrawFee(data.amount))
         ))
         && (!('netAmount' in data) || 'fee' in data)
         && (!('payoutSource' in data) || data.payoutSource in ['referral', 'video_special'])
@@ -390,7 +390,9 @@ service cloud.firestore {
           && isValidWithdrawalRecord(incoming(), userId, withdrawalId)
           && 'fee' in incoming()
           && 'netAmount' in incoming()
-          && incoming().amount >= 20000
+          && incoming().netAmount >= 20000
+          && incoming().fee == expectedWithdrawFee(incoming().netAmount)
+          && incoming().amount == (incoming().netAmount + incoming().fee)
           && incoming().userId == request.auth.uid
           && incoming().status == 'pending'
           && incoming().createdAt == request.time

@@ -24,7 +24,7 @@ import {
 } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MIN_WITHDRAW_TSH } from '../constants/config';
-import { getWithdrawBreakdown } from '../constants/withdrawFees';
+import { getPayoutWithFeeOnTop, getWithdrawBreakdown } from '../constants/withdrawFees';
 import {
   canUpgradePackage,
   PACKAGE_COMMISSIONS,
@@ -314,7 +314,14 @@ function mapUserDocToProfile(uid: string, data: Record<string, unknown>): Member
   };
 }
 
-export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: boolean }) {
+const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
+
+export function useMemberSession(options?: {
+  enabled?: boolean;
+  liveTeamSync?: boolean;
+  impersonateUid?: string | null;
+  impersonateVerified?: boolean;
+}) {
   const enabled = options?.enabled !== false;
   const liveTeamSync = options?.liveTeamSync === true;
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -336,6 +343,13 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
   const teamLoadedForUidRef = useRef<string | null>(null);
   const lastCommissionSumRef = useRef<number | null>(null);
   const firebaseUid = firebaseUser?.uid ?? null;
+  const isImpersonating = Boolean(
+    options?.impersonateVerified &&
+      options?.impersonateUid &&
+      firebaseUser?.email?.toLowerCase() === OWNER_ADMIN_EMAIL &&
+      firebaseUser.emailVerified !== false,
+  );
+  const effectiveUid = isImpersonating ? options!.impersonateUid! : firebaseUid;
 
   useEffect(() => {
     setCapturedRef(captureUrlRef());
@@ -395,7 +409,8 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
         const d = docSnap.data();
         const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
         const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
-        const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
+        const storedNet = typeof d.netAmount === 'number' ? d.netAmount : undefined;
+        const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee, storedNet);
         return {
           id: String(d.id ?? docSnap.id),
           amount: rawAmount,
@@ -510,15 +525,22 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
 
   // Single lightweight live profile listener + bounded one-time reads for withdrawals/commissions
   useEffect(() => {
-    if (!enabled || !authReady || !firebaseUid || quotaExceeded) {
+    if (!enabled || !authReady || !effectiveUid || quotaExceeded) {
       if (!enabled) {
         setProfileLoading(false);
       }
       return;
     }
 
-    const userPath = `users/${firebaseUid}`;
-    const userRef = doc(db, 'users', firebaseUid);
+    setProfileLoading(true);
+    setMemberWithdrawals([]);
+    setCommissions([]);
+    setTeamByLevel({ l1: [], l2: [], l3: [] });
+    teamLoadedForUidRef.current = null;
+    lastCommissionSumRef.current = null;
+
+    const userPath = `users/${effectiveUid}`;
+    const userRef = doc(db, 'users', effectiveUid);
 
     const unsubProfile = onSnapshot(
       userRef,
@@ -528,7 +550,7 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
           setProfile(null);
           return;
         }
-        setProfile(mapUserDocToProfile(firebaseUid, snap.data() as Record<string, unknown>));
+        setProfile(mapUserDocToProfile(effectiveUid, snap.data() as Record<string, unknown>));
       },
       (error) => {
         setProfileLoading(false);
@@ -542,17 +564,17 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
       },
     );
 
-    void fetchWithdrawals(firebaseUid).catch((err) => {
+    void fetchWithdrawals(effectiveUid).catch((err) => {
       console.error(err);
     });
-    void fetchCommissions(firebaseUid).catch((err) => {
+    void fetchCommissions(effectiveUid).catch((err) => {
       console.error(err);
     });
 
     return () => {
       unsubProfile();
     };
-  }, [enabled, authReady, firebaseUid, quotaExceeded, fetchWithdrawals, fetchCommissions]);
+  }, [enabled, authReady, effectiveUid, quotaExceeded, fetchWithdrawals, fetchCommissions]);
 
   // Only load team_members once on login for active members (keeps Updates bell badge accurate)
   const profileActivationStatus = profile?.activationStatus;
@@ -560,18 +582,18 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
     if (
       !enabled ||
       !authReady ||
-      !firebaseUid ||
+      !effectiveUid ||
       quotaExceeded ||
       profileActivationStatus !== 'active'
     ) {
       return;
     }
-    if (teamLoadedForUidRef.current === firebaseUid) return;
-    teamLoadedForUidRef.current = firebaseUid;
-    void fetchTeamData(firebaseUid).catch((err) => {
+    if (teamLoadedForUidRef.current === effectiveUid) return;
+    teamLoadedForUidRef.current = effectiveUid;
+    void fetchTeamData(effectiveUid).catch((err) => {
       console.error(err);
     });
-  }, [enabled, authReady, firebaseUid, quotaExceeded, profileActivationStatus, fetchTeamData]);
+  }, [enabled, authReady, effectiveUid, quotaExceeded, profileActivationStatus, fetchTeamData]);
 
   // Auto-refresh team & commissions whenever commissionEarned changes on profile
   const profileCommissionEarned = profile?.commissionEarned;
@@ -579,7 +601,7 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
     if (
       !enabled ||
       !authReady ||
-      !firebaseUid ||
+      !effectiveUid ||
       quotaExceeded ||
       profileActivationStatus !== 'active' ||
       typeof profileCommissionEarned !== 'number'
@@ -592,12 +614,12 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
     }
     if (lastCommissionSumRef.current !== profileCommissionEarned) {
       lastCommissionSumRef.current = profileCommissionEarned;
-      void Promise.allSettled([fetchTeamData(firebaseUid), fetchCommissions(firebaseUid)]);
+      void Promise.allSettled([fetchTeamData(effectiveUid), fetchCommissions(effectiveUid)]);
     }
   }, [
     enabled,
     authReady,
-    firebaseUid,
+    effectiveUid,
     quotaExceeded,
     profileActivationStatus,
     profileCommissionEarned,
@@ -611,7 +633,7 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
       !enabled ||
       !liveTeamSync ||
       !authReady ||
-      !firebaseUid ||
+      !effectiveUid ||
       quotaExceeded ||
       profileActivationStatus !== 'active'
     ) {
@@ -651,22 +673,22 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
     };
 
     const unsub1 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline1Uid', '==', firebaseUid), limit(100)),
+      query(collection(db, 'team_members'), where('upline1Uid', '==', effectiveUid), limit(100)),
       (snap) => setTeamByLevel((prev) => ({ ...prev, l1: mapLiveTeam(snap.docs, 1) })),
       (err) => handleLiveError(err, 'team_members'),
     );
     const unsub2 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline2Uid', '==', firebaseUid), limit(100)),
+      query(collection(db, 'team_members'), where('upline2Uid', '==', effectiveUid), limit(100)),
       (snap) => setTeamByLevel((prev) => ({ ...prev, l2: mapLiveTeam(snap.docs, 2) })),
       (err) => handleLiveError(err, 'team_members'),
     );
     const unsub3 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline3Uid', '==', firebaseUid), limit(100)),
+      query(collection(db, 'team_members'), where('upline3Uid', '==', effectiveUid), limit(100)),
       (snap) => setTeamByLevel((prev) => ({ ...prev, l3: mapLiveTeam(snap.docs, 3) })),
       (err) => handleLiveError(err, 'team_members'),
     );
     const unsubComms = onSnapshot(
-      query(collection(db, 'commissions'), where('recipientUid', '==', firebaseUid), limit(50)),
+      query(collection(db, 'commissions'), where('recipientUid', '==', effectiveUid), limit(50)),
       (snap) => {
         const items: CommissionRecord[] = snap.docs.map((docSnap) => {
           const d = docSnap.data();
@@ -696,12 +718,12 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
       unsub3();
       unsubComms();
     };
-  }, [enabled, liveTeamSync, authReady, firebaseUid, quotaExceeded, profileActivationStatus]);
+  }, [enabled, liveTeamSync, authReady, effectiveUid, quotaExceeded, profileActivationStatus]);
 
   // Lightweight once-per-day activity touch (Tanzania EAT) so Today Active Users reflects logins/visits too
   const activityPingedDayRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!enabled || quotaExceeded || !auth.currentUser || !profile) return;
+    if (!enabled || isImpersonating || quotaExceeded || !auth.currentUser || !profile) return;
     const eatFormatter = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Dar_es_Salaam',
       year: 'numeric',
@@ -729,11 +751,11 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
     }).catch(() => {
       // Non-blocking activity ping
     });
-  }, [enabled, quotaExceeded, profile]);
+  }, [enabled, isImpersonating, quotaExceeded, profile]);
 
   // Atomically claim any earned referral commissions into user's wallet
   useEffect(() => {
-    if (!enabled || quotaExceeded || !auth.currentUser || !profile) return;
+    if (!enabled || isImpersonating || quotaExceeded || !auth.currentUser || !profile) return;
     const pending = commissions.find(
       (c) => c.status === 'earned' && !claimingIdsRef.current.has(c.id),
     );
@@ -772,7 +794,7 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
         handleFirestoreError(error, OperationType.UPDATE, claimPath);
       }
     })();
-  }, [enabled, quotaExceeded, commissions, profile]);
+  }, [enabled, isImpersonating, quotaExceeded, commissions, profile]);
 
   const createProfileDoc = useCallback(
     async (
@@ -1078,6 +1100,9 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
 
   const updateMemberProfile = useCallback(
     async (payload: { fullName: string; phone: string; packageId: PackageId }) => {
+      if (isImpersonating) {
+        throw new Error('Upo kwenye hali ya ukaguzi wa Admin. Rudi Admin Portal kubadili akaunti.');
+      }
       if (!auth.currentUser || !profile) return;
       const normalizedPhone = normalizeTzPhone(payload.phone);
       if (!normalizedPhone) {
@@ -1103,11 +1128,14 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
-    [profile, syncTeamMemberFields],
+    [isImpersonating, profile, syncTeamMemberFields],
   );
 
   const updateSelectedPackage = useCallback(
     async (packageId: PackageId) => {
+      if (isImpersonating) {
+        throw new Error('Upo kwenye hali ya ukaguzi wa Admin. Rudi Admin Portal kubadili kifurushi.');
+      }
       if (!auth.currentUser || !profile || profile.activationStatus === 'active') return;
       const userPath = `users/${auth.currentUser.uid}`;
       try {
@@ -1120,11 +1148,14 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
-    [profile, syncTeamMemberFields],
+    [isImpersonating, profile, syncTeamMemberFields],
   );
 
   const markPaymentPending = useCallback(
     async (orderId: string, packageId: PackageId) => {
+      if (isImpersonating) {
+        throw new Error('Upo kwenye hali ya ukaguzi wa Admin. Huwezi kuanzisha malipo ya mteja.');
+      }
       if (!auth.currentUser || !profile) return;
       const userPath = `users/${auth.currentUser.uid}`;
       if (profile.activationStatus === 'active') {
@@ -1157,11 +1188,12 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
-    [profile, syncTeamMemberFields],
+    [isImpersonating, profile, syncTeamMemberFields],
   );
 
   const markActivated = useCallback(
     async (orderId?: string, targetPackageId?: PackageId) => {
+      if (isImpersonating) return;
       if (!auth.currentUser || !profile) return;
       const paidPkg = targetPackageId ?? profile.packageId;
       const effectiveOrderId = orderId || profile.lastOrderId;
@@ -1243,11 +1275,12 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
         handleFirestoreError(error, OperationType.WRITE, userPath);
       }
     },
-    [profile, syncTeamMemberFields],
+    [isImpersonating, profile, syncTeamMemberFields],
   );
 
   const creditReward = useCallback(
     async (videoId: number, amount: number) => {
+      if (isImpersonating) return;
       const safeAmount = Math.min(10000, Math.max(0, Math.round(amount)));
       if (safeAmount <= 0) return;
 
@@ -1278,18 +1311,26 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
           : [...prev.watchedIds, videoId],
       }));
     },
-    [profile],
+    [isImpersonating, profile],
   );
 
   const recordWithdrawAttempt = useCallback(
-    async (amount: number) => {
-      const safeAmount = Math.round(amount);
-      if (!safeAmount || safeAmount < MIN_WITHDRAW_TSH) return;
-      const { feeAmount, netAmount } = getWithdrawBreakdown(safeAmount);
+    async (requestedPayout: number) => {
+      if (isImpersonating) {
+        throw new Error('Upo kwenye hali ya ukaguzi wa Admin. Huwezi kutuma ombi la kutoa pesa kwa niaba ya mteja.');
+      }
+      const safePayout = Math.round(requestedPayout);
+      if (!safePayout || safePayout < MIN_WITHDRAW_TSH) return;
+      const { payoutAmount, feeAmount, totalDeducted } = getPayoutWithFeeOnTop(safePayout);
       const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
       const txId = `AC${Date.now().toString().slice(-7)}${rand}`;
 
       if (auth.currentUser && profile) {
+        if (profile.balance < totalDeducted) {
+          throw new Error(
+            `Salio halitoshi: kiasi pamoja na makato ni TSh ${totalDeducted.toLocaleString('en-US')}.`,
+          );
+        }
         const approvedReferralWithdrawalsSum = memberWithdrawals
           .filter((w) => w.status === 'approved' && w.payoutSource !== 'video_special')
           .reduce((sum, w) => sum + w.amount, 0);
@@ -1298,7 +1339,7 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
           profile.commissionEarned - approvedReferralWithdrawalsSum,
         );
         const payoutSource: 'referral' | 'video_special' =
-          profile.videoWithdrawAllowed === true && remainingCommission < safeAmount
+          profile.videoWithdrawAllowed === true && remainingCommission < totalDeducted
             ? 'video_special'
             : 'referral';
         const batchPath = `users/${auth.currentUser.uid}/withdrawals/${txId}`;
@@ -1307,25 +1348,25 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
           batch.set(doc(db, 'users', auth.currentUser.uid, 'withdrawals', txId), {
             id: txId,
             userId: auth.currentUser.uid,
-            amount: safeAmount,
+            amount: totalDeducted,
             fee: feeAmount,
-            netAmount,
+            netAmount: payoutAmount,
             payoutSource,
             phone: profile.phone,
             status: 'pending',
             createdAt: serverTimestamp(),
           });
           batch.update(doc(db, 'users', auth.currentUser.uid), {
-            balance: Math.max(0, profile.balance - safeAmount),
+            balance: Math.max(0, profile.balance - totalDeducted),
             updatedAt: serverTimestamp(),
           });
           await batch.commit();
           setMemberWithdrawals((prev) => [
             {
               id: txId,
-              amount: safeAmount,
+              amount: totalDeducted,
               fee: feeAmount,
-              netAmount,
+              netAmount: payoutAmount,
               payoutSource,
               date: new Date().toISOString(),
               status: 'pending',
@@ -1346,25 +1387,25 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
 
       const record: WithdrawRecord = {
         id: txId,
-        amount: safeAmount,
+        amount: totalDeducted,
         fee: feeAmount,
-        netAmount,
+        netAmount: payoutAmount,
         payoutSource: 'referral',
         date: new Date().toISOString(),
         status: 'pending',
       };
       setGuestWallet((prev) => ({
         ...prev,
-        balance: Math.max(0, prev.balance - safeAmount),
+        balance: Math.max(0, prev.balance - totalDeducted),
         withdrawHistory: [record, ...prev.withdrawHistory],
       }));
     },
-    [profile, memberWithdrawals],
+    [isImpersonating, profile, memberWithdrawals],
   );
 
   const refreshMemberData = useCallback(async () => {
     setQuotaExceeded(false);
-    const uid = auth.currentUser?.uid;
+    const uid = effectiveUid;
     if (!uid) return;
     teamLoadedForUidRef.current = null;
     try {
@@ -1387,19 +1428,19 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
       }
     }
     await Promise.allSettled([fetchWithdrawals(uid), fetchCommissions(uid)]);
-  }, [fetchWithdrawals, fetchCommissions, fetchTeamData]);
+  }, [effectiveUid, fetchWithdrawals, fetchCommissions, fetchTeamData]);
 
   const refreshWithdrawals = useCallback(async () => {
-    const uid = auth.currentUser?.uid;
+    const uid = effectiveUid;
     if (!uid || quotaExceeded) return;
     await fetchWithdrawals(uid);
-  }, [quotaExceeded, fetchWithdrawals]);
+  }, [effectiveUid, quotaExceeded, fetchWithdrawals]);
 
   const refreshTeamData = useCallback(async () => {
-    const uid = auth.currentUser?.uid;
+    const uid = effectiveUid;
     if (!uid || quotaExceeded || profile?.activationStatus !== 'active') return;
     await fetchTeamData(uid);
-  }, [quotaExceeded, profile?.activationStatus, fetchTeamData]);
+  }, [effectiveUid, quotaExceeded, profile?.activationStatus, fetchTeamData]);
 
   const logout = useCallback(async () => {
     await signOut(auth);
@@ -1414,10 +1455,12 @@ export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: b
     authReady,
     profileLoading,
     quotaExceeded,
+    isImpersonating,
     profile,
     capturedRef,
     needsProfileSetup: Boolean(
-      authReady &&
+      !isImpersonating &&
+        authReady &&
         firebaseUser &&
         !profileLoading &&
         !creatingProfile &&
