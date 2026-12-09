@@ -154,6 +154,9 @@ interface NuntioStatusEntry {
   senderFallbackUsed?: boolean;
   senderWarning?: string | null;
   approvedSenders?: string[];
+  isWafBlock?: boolean;
+  needsRelayUpdate?: boolean;
+  viaRelay?: boolean;
 }
 
 const INITIAL_MEMBERS_VISIBLE = 5;
@@ -3888,16 +3891,14 @@ export function AdminPage({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {!relayConfigured && (
-                  <a
-                    href="/api/selcom/relay-download"
-                    download="selcom-relay.php"
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-bold text-sky-200 transition hover:bg-white/[0.15]"
-                  >
-                    <Download className="size-3.5" aria-hidden="true" />
-                    <span>Pakua Relay PHP</span>
-                  </a>
-                )}
+                <a
+                  href="/api/selcom/relay-download"
+                  download="selcom-relay.php"
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-bold text-sky-200 transition hover:bg-white/[0.15]"
+                >
+                  <Download className="size-3.5" aria-hidden="true" />
+                  <span>{relayConfigured ? 'Sasisha Relay PHP' : 'Pakua Relay PHP'}</span>
+                </a>
 
                 <OneUITabButton
                   pressScale={0.93}
@@ -4091,6 +4092,18 @@ export function AdminPage({
                   <p className="mt-1 font-mono text-[11px] opacity-80">
                     Senders zilizokubaliwa: {shown.approvedSenders.join(', ')}
                   </p>
+                )}
+                {!shown.ok && (shown.needsRelayUpdate || shown.isWafBlock || shown.httpStatus === 403) && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <a
+                      href="/api/selcom/relay-download"
+                      download="selcom-relay.php"
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1 text-[11px] font-bold text-rose-900 transition hover:bg-rose-100"
+                    >
+                      <Download className="size-3.5" aria-hidden="true" />
+                      <span>Pakua selcom-relay.php Mpya</span>
+                    </a>
+                  </div>
                 )}
               </div>
             );

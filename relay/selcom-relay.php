@@ -5,6 +5,7 @@ $allowedPaths = [
     '/checkout/create-order-minimal' => 'POST',
     '/checkout/wallet-payment' => 'POST',
     '/checkout/order-status' => 'GET',
+    '/nuntio/sms/send' => 'POST',
 ];
 
 $path = $_GET['path'] ?? ($_SERVER['PATH_INFO'] ?? '');
@@ -13,6 +14,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['ping']) && $pat
     echo json_encode([
         'ok' => true,
         'relay' => 'ready',
+        'nuntio' => true,
         'php' => PHP_VERSION,
     ]);
     exit;
@@ -32,6 +34,47 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== $expectedMethod) {
 }
 
 $headersIn = function_exists('getallheaders') ? array_change_key_case(getallheaders(), CASE_LOWER) : [];
+
+if ($path === '/nuntio/sms/send') {
+    $apiKey = $headersIn['x-api-key'] ?? ($_SERVER['HTTP_X_API_KEY'] ?? '');
+    $apiSecret = $headersIn['x-api-secret'] ?? ($_SERVER['HTTP_X_API_SECRET'] ?? '');
+
+    if ($apiKey === '' || $apiSecret === '') {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Missing Nuntio API headers']);
+        exit;
+    }
+
+    $rawBody = file_get_contents('php://input');
+    $ch = curl_init('https://nuntio.africa/api/v1/sms/send');
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 20);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, $rawBody ?: '{}');
+    curl_setopt($ch, CURLOPT_USERAGENT, 'AdsCenter-SMS-Relay/1.0');
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Content-Type: application/json',
+        'Accept: application/json',
+        'X-API-Key: ' . $apiKey,
+        'X-API-Secret: ' . $apiSecret,
+    ]);
+
+    $responseBody = curl_exec($ch);
+    $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlErr = curl_error($ch);
+    curl_close($ch);
+
+    if ($responseBody === false) {
+        http_response_code(502);
+        echo json_encode(['success' => false, 'error' => 'Relay connection failed', 'detail' => $curlErr]);
+        exit;
+    }
+
+    http_response_code($httpCode > 0 ? $httpCode : 502);
+    echo $responseBody;
+    exit;
+}
+
 $auth = $headersIn['x-selcom-authorization']
     ?? $headersIn['authorization']
     ?? $_SERVER['HTTP_X_SELCOM_AUTHORIZATION']

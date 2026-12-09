@@ -9,7 +9,7 @@ export const PACKAGE_PRICES = {
   vip: 50000,
 };
 
-function isBlockedPrivateHost(hostname) {
+export function isBlockedPrivateHost(hostname) {
   const lower = hostname.toLowerCase();
   if (lower === 'localhost' || lower.endsWith('.local') || lower === '::1') {
     return true;
@@ -69,7 +69,7 @@ export function buildSelcomEndpoint(endpointPath, query) {
   return `${baseUrl}${endpointPath}${query ? `?${query}` : ''}`;
 }
 
-function cleanEnvCred(value) {
+export function cleanEnvCred(value) {
   if (typeof value !== 'string') return '';
   return value.trim().replace(/^["']+|["']+$/g, '').trim();
 }

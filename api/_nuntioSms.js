@@ -3,7 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import { getRequestIp } from './_adminAuth.js';
 import { isSharedKvConfigured, kvGetJson, kvSetJson } from './_kv.js';
-import { normalizeTzMsisdn } from './_selcom.js';
+import {
+  cleanEnvCred,
+  getSelcomBaseUrl,
+  isBlockedPrivateHost,
+  isSelcomRelayEnabled,
+  normalizeTzMsisdn,
+} from './_selcom.js';
 
 const NUNTIO_SEND_URL = 'https://nuntio.africa/api/v1/sms/send';
 const DEFAULT_NUNTIO_SENDER_ID = 'NEXTWAVETZ';
@@ -24,7 +30,7 @@ let cachedCertsExpiresAt = 0;
 let lastNuntioStatusMem = null;
 
 export function getNuntioSenderId() {
-  const envSender = process.env.NUNTIO_SENDER_ID?.trim();
+  const envSender = cleanEnvCred(process.env.NUNTIO_SENDER_ID);
   const raw = envSender || DEFAULT_NUNTIO_SENDER_ID;
   return raw.replace(/[^A-Za-z0-9]/g, '').slice(0, 11) || DEFAULT_NUNTIO_SENDER_ID;
 }
@@ -34,10 +40,43 @@ export function isNuntioConfigured() {
 }
 
 function getNuntioCredentials() {
-  const apiKey = process.env.NUNTIO_API_KEY?.trim() || '';
-  const apiSecret = process.env.NUNTIO_API_SECRET?.trim() || '';
+  const apiKey = cleanEnvCred(process.env.NUNTIO_API_KEY);
+  const apiSecret = cleanEnvCred(process.env.NUNTIO_API_SECRET);
   if (!apiKey || !apiSecret) return null;
   return { apiKey, apiSecret };
+}
+
+function buildPhpOrDirectNuntioUrl(rawGatewayUrl) {
+  const clean = cleanEnvCred(rawGatewayUrl);
+  if (!clean) return null;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:' || isBlockedPrivateHost(parsed.hostname)) {
+      return null;
+    }
+    const base = clean.replace(/\/+$/, '');
+    if (/\.php$/i.test(base)) {
+      const params = new URLSearchParams({ path: '/nuntio/sms/send' });
+      return `${base}?${params.toString()}`;
+    }
+    if (/\/sms\/send$/i.test(base)) {
+      return base;
+    }
+    return `${base}/nuntio/sms/send`;
+  } catch {
+    return null;
+  }
+}
+
+function getDedicatedNuntioGatewayUrl() {
+  return buildPhpOrDirectNuntioUrl(process.env.NUNTIO_GATEWAY_URL);
+}
+
+function getSharedSelcomNuntioRelayUrl() {
+  if (!isSelcomRelayEnabled()) return null;
+  const selcomBase = getSelcomBaseUrl();
+  if (!selcomBase || selcomBase.startsWith('https://apigw.selcommobile.com')) return null;
+  return buildPhpOrDirectNuntioUrl(selcomBase);
 }
 
 function readFirebaseConfig() {
@@ -237,18 +276,43 @@ async function markSentWelcomeForUid(uid) {
   }
 }
 
-function extractNuntioError(data, httpStatus) {
-  const parts = [];
-  if (typeof data?.error_code === 'string' && data.error_code.trim()) {
-    parts.push(data.error_code.trim());
-  } else if (typeof data?.error === 'string' && data.error.trim()) {
-    parts.push(data.error.trim());
+function summarizeRawText(rawText) {
+  if (!rawText) return '';
+  const titleMatch = rawText.match(/<title[^>]*>([^<]{2,100})<\/title>/i);
+  if (titleMatch?.[1]) {
+    return titleMatch[1].replace(/\s+/g, ' ').trim();
   }
+  return rawText
+    .replace(/<style[^>]*>[\s\S]*?<\/style>|<script[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+}
+
+function extractNuntioError(data, httpStatus, rawText = '', hasRelayOutdated = false) {
+  const errCode = typeof data?.error_code === 'string' && data.error_code.trim()
+    ? data.error_code.trim()
+    : typeof data?.error === 'string' && data.error.trim()
+      ? data.error.trim()
+      : '';
+
+  if (httpStatus === 403 && errCode === 'insufficient_scope') {
+    return "API Key ya Nuntio haina ruhusa ya 'sms:send' (403 insufficient_scope). Fungua Nuntio Dashboard → API Keys kisha uwashe ruhusa ya sms:send.";
+  }
+  if (httpStatus === 403 && errCode === 'account_disabled') {
+    return 'Akaunti yako ya Nuntio imezimwa au bado haijathibitishwa (403 account_disabled). Wasiliana na support ya Nuntio.';
+  }
+
+  const parts = [];
+  if (errCode) parts.push(errCode);
 
   if (typeof data?.error_message === 'string' && data.error_message.trim()) {
     parts.push(data.error_message.trim());
   } else if (typeof data?.message === 'string' && data.message.trim()) {
     parts.push(data.message.trim());
+  } else if (typeof data?.detail === 'string' && data.detail.trim()) {
+    parts.push(data.detail.trim());
   }
 
   if (data?.errors && typeof data.errors === 'object') {
@@ -260,30 +324,91 @@ function extractNuntioError(data, httpStatus) {
     }
   }
 
-  const combined = parts.filter(Boolean).join(' — ');
-  return combined || `HTTP ${httpStatus}`;
+  if (parts.length > 0) {
+    return parts.join(' — ');
+  }
+
+  const snippet = summarizeRawText(rawText);
+  if (httpStatus === 403) {
+    if (hasRelayOutdated) {
+      return 'Cloudflare ya Nuntio imezuia IP ya Vercel (HTTP 403). Pakua upya selcom-relay.php hapa Admin kisha uiweke kwenye hosting yako ili SMS zipitie Relay pia.';
+    }
+    if (/cloudflare|just a moment|attention required|enable javascript|cf-ray|forbidden|access denied/i.test(rawText)) {
+      return 'Cloudflare / WAF ya Nuntio imezuia ombi kutoka seva ya Vercel (HTTP 403). Pakua selcom-relay.php mpya kwenye Admin na weka SELCOM_GATEWAY_URL au NUNTIO_GATEWAY_URL.';
+    }
+    return snippet ? `HTTP 403 — ${snippet}` : 'HTTP 403 (Nuntio/WAF imekataa ombi)';
+  }
+
+  return snippet ? `HTTP ${httpStatus} — ${snippet}` : `HTTP ${httpStatus}`;
 }
 
-async function sendNuntioRequest(creds, { to, message, from }) {
+async function sendNuntioRequest(creds, { to, message, from, targetUrl = NUNTIO_SEND_URL, userAgent }) {
   const payload = { to, message };
   if (from) {
     payload.from = from;
   }
 
-  const res = await fetch(NUNTIO_SEND_URL, {
+  const res = await fetch(targetUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      'User-Agent': userAgent || 'AdsCenter-SMS/1.0 (+https://nuntio.africa)',
       'X-API-Key': creds.apiKey,
       'X-API-Secret': creds.apiSecret,
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(9000),
   });
 
-  const data = await res.json().catch(() => ({}));
-  return { httpStatus: res.status, ok: res.ok && data?.success !== false, data };
+  const rawText = await res.text().catch(() => '');
+  let data = {};
+  let parsedJson = false;
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object') {
+        data = parsed;
+        parsedJson = true;
+      }
+    } catch {
+      parsedJson = false;
+    }
+  }
+
+  const cfMitigated = (res.headers.get('cf-mitigated') || '').toLowerCase();
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const isWafChallenge =
+    !parsedJson &&
+    (res.status === 403 || res.status === 503) &&
+    (cfMitigated === 'challenge' ||
+      contentType.includes('text/html') ||
+      /cloudflare|just a moment|attention required|enable javascript|forbidden|access denied/i.test(rawText));
+
+  return {
+    httpStatus: res.status,
+    ok: res.ok && parsedJson && data?.success !== false,
+    data,
+    rawText,
+    parsedJson,
+    isWafChallenge,
+  };
+}
+
+function isSenderRejection(attempt) {
+  if (attempt.ok) return false;
+  const err = String(attempt.data?.error || '').toLowerCase();
+  const msg = String(attempt.data?.message || attempt.data?.error_message || '').toLowerCase();
+  if (err === 'insufficient_scope' || err === 'account_disabled' || err === 'invalid_credentials') {
+    return false;
+  }
+  if (attempt.httpStatus === 422 && (err === 'invalid_sender' || Boolean(attempt.data?.errors?.from))) {
+    return true;
+  }
+  if (attempt.httpStatus === 403 && attempt.parsedJson && (err === 'invalid_sender' || /sender|from/.test(msg))) {
+    return true;
+  }
+  return false;
 }
 
 async function sendViaNuntio({ msisdn, message, senderId }) {
@@ -293,26 +418,61 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
   }
 
   const cleanSender = (senderId || getNuntioSenderId()).trim().slice(0, 11);
+  const dedicatedRelay = getDedicatedNuntioGatewayUrl();
+  const sharedRelay = getSharedSelcomNuntioRelayUrl();
+  const primaryUrl = dedicatedRelay || NUNTIO_SEND_URL;
+
   let attempt = await sendNuntioRequest(creds, {
     to: msisdn,
     message,
     from: cleanSender,
+    targetUrl: primaryUrl,
   });
+
+  let viaRelay = Boolean(dedicatedRelay);
+  let relayOutdated = false;
+
+  // If Cloudflare/WAF returned an HTML 403 challenge to direct request, retry with alternate UA then PHP relay
+  if (!attempt.ok && !dedicatedRelay && attempt.isWafChallenge) {
+    const uaRetry = await sendNuntioRequest(creds, {
+      to: msisdn,
+      message,
+      from: cleanSender,
+      targetUrl: NUNTIO_SEND_URL,
+      userAgent: 'curl/8.5.0',
+    });
+    if (uaRetry.ok || uaRetry.parsedJson) {
+      attempt = uaRetry;
+    } else if (sharedRelay) {
+      const relayAttempt = await sendNuntioRequest(creds, {
+        to: msisdn,
+        message,
+        from: cleanSender,
+        targetUrl: sharedRelay,
+      });
+      if (
+        relayAttempt.httpStatus === 400 &&
+        /invalid endpoint path/i.test(String(relayAttempt.data?.error || ''))
+      ) {
+        relayOutdated = true;
+      } else {
+        attempt = relayAttempt;
+        viaRelay = true;
+      }
+    }
+  }
 
   let senderFallbackUsed = false;
   let senderWarning = null;
 
-  // If explicit sender name returns invalid_sender, retry once with account default sender so SMS still delivers
-  if (
-    !attempt.ok &&
-    attempt.httpStatus === 422 &&
-    (attempt.data?.error === 'invalid_sender' || attempt.data?.errors?.from)
-  ) {
-    senderWarning = `Sender ID "${cleanSender}" haijakubaliwa bado kwenye Nuntio (${extractNuntioError(attempt.data, attempt.httpStatus)}).`;
+  // If explicit sender name was rejected (422 or JSON 403), retry once with account default sender
+  if (cleanSender && isSenderRejection(attempt)) {
+    senderWarning = `Sender ID "${cleanSender}" haijakubaliwa bado kwenye Nuntio (${extractNuntioError(attempt.data, attempt.httpStatus, attempt.rawText)}).`;
     const fallbackAttempt = await sendNuntioRequest(creds, {
       to: msisdn,
       message,
       from: '',
+      targetUrl: viaRelay && (dedicatedRelay || sharedRelay) ? dedicatedRelay || sharedRelay : NUNTIO_SEND_URL,
     });
     if (fallbackAttempt.ok) {
       attempt = fallbackAttempt;
@@ -321,22 +481,28 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
   }
 
   if (!attempt.ok) {
-    const errMsg = extractNuntioError(attempt.data, attempt.httpStatus);
-    await recordLastNuntioStatusAsync({
+    const errMsg = extractNuntioError(
+      attempt.data,
+      attempt.httpStatus,
+      attempt.rawText,
+      relayOutdated,
+    );
+    const entry = {
       ok: false,
       at: new Date().toISOString(),
       phoneMasked: maskPhoneForStatus(msisdn),
       senderId: cleanSender,
       httpStatus: attempt.httpStatus,
       error: errMsg,
-    });
-    return {
-      ok: false,
-      configured: true,
-      httpStatus: attempt.httpStatus,
-      senderId: cleanSender,
-      error: errMsg,
       errorCode: attempt.data?.error_code || attempt.data?.error || null,
+      isWafBlock: Boolean(attempt.isWafChallenge),
+      needsRelayUpdate: relayOutdated,
+      viaRelay,
+    };
+    await recordLastNuntioStatusAsync(entry);
+    return {
+      ...entry,
+      configured: true,
     };
   }
 
@@ -359,6 +525,7 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
     senderFallbackUsed,
     senderWarning,
     approvedSenders,
+    viaRelay,
   };
   await recordLastNuntioStatusAsync(statusObj);
 
@@ -373,6 +540,7 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
     approvedSenders,
     segments: attempt.data?.segments ?? null,
     cost: attempt.data?.cost ?? null,
+    viaRelay,
   };
 }
 
