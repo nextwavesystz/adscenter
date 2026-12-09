@@ -11,10 +11,11 @@ import {
   doc,
   getDoc,
   getDocs,
-  onSnapshot,
+  limit,
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
   type DocumentReference,
@@ -92,6 +93,7 @@ interface AdminWithdrawalRow {
   amount: number;
   fee: number;
   netAmount: number;
+  payoutSource: 'referral' | 'video_special';
   phone: string;
   status: 'pending' | 'approved';
   createdAt: string;
@@ -117,6 +119,11 @@ type AdminConfirmAction =
   | {
       kind: 'deactivate';
       member: MemberProfile;
+    }
+  | {
+      kind: 'video_access';
+      member: MemberProfile;
+      allow: boolean;
     }
   | {
       kind: 'withdrawal';
@@ -280,13 +287,13 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const [diagLoading, setDiagLoading] = useState(false);
   const [diagResult, setDiagResult] = useState<SelcomDiagnosticResult | null>(null);
 
-  // Live Firestore admin collections state
+  // Firestore admin collections state (bounded one-time reads + manual refresh to protect Free Tier quota)
   const [members, setMembers] = useState<MemberProfile[]>([]);
   const [withdrawals, setWithdrawals] = useState<AdminWithdrawalRow[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
+  const [adminDataLoading, setAdminDataLoading] = useState(false);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
-  const [usePerUserWithdrawalsFallback, setUsePerUserWithdrawalsFallback] = useState(false);
-  const [listenerVersion, setListenerVersion] = useState(0);
+  const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
   const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
   const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
 
@@ -449,167 +456,212 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     void fetchOverview(adminToken);
   }, [adminToken, fetchOverview]);
 
-  // Attach live Firestore snapshots once BOTH Admin350 server gate AND verified owner Google auth are active
-  useEffect(() => {
-    if (!adminToken || !isOwnerGoogleVerified) {
-      setMembers([]);
-      setWithdrawals([]);
-      setCommissions([]);
-      setFirestoreError(null);
-      setUsePerUserWithdrawalsFallback(false);
-      return;
-    }
-
-    setFirestoreError(null);
-
-    const unsubUsers = onSnapshot(
-      collection(db, 'users'),
-      (snap) => {
+  const loadAdminFirestoreData = useCallback(
+    async (forceRefreshToken = false) => {
+      if (!adminToken || !isOwnerGoogleVerified) {
+        setMembers([]);
+        setWithdrawals([]);
+        setCommissions([]);
         setFirestoreError(null);
-        const list: MemberProfile[] = snap.docs.map((dSnap) => {
-          const d = dSnap.data();
-          return {
-            uid: String(d.uid ?? dSnap.id),
-            username: String(d.username ?? ''),
-            email: typeof d.email === 'string' ? d.email : undefined,
-            fullName: String(d.fullName ?? ''),
-            phone: String(d.phone ?? ''),
-            packageId: (d.packageId as PackageId) ?? 'starter',
-            activationStatus:
-              (d.activationStatus as MemberProfile['activationStatus']) ?? 'unpaid',
-            lastOrderId: typeof d.lastOrderId === 'string' ? d.lastOrderId : undefined,
-            invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
-            commissionEarned: typeof d.commissionEarned === 'number' ? d.commissionEarned : 0,
-            lastClaimedCommissionId:
-              typeof d.lastClaimedCommissionId === 'string' ? d.lastClaimedCommissionId : undefined,
-            profit: typeof d.profit === 'number' ? d.profit : 0,
-            balance: typeof d.balance === 'number' ? d.balance : 0,
-            watchedIds: Array.isArray(d.watchedIds)
-              ? d.watchedIds.filter((id): id is number => typeof id === 'number')
-              : [],
-            createdAt: tsToIso(d.createdAt),
-            updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
-          };
-        });
-        list.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
-        setMembers(list);
-      },
-      (error) => {
-        if (isFirestoreUnavailableError(error)) return;
-        console.error('Admin users snapshot error:', error);
-        setFirestoreError(
-          'Imeshindwa kusoma orodha ya wanachama. Hakikisha umeingia na Google ya mmiliki na jaribu tena.',
-        );
-      },
-    );
+        setFirestoreQuotaExceeded(false);
+        return;
+      }
 
-    const unsubWithdrawals = onSnapshot(
-      collectionGroup(db, 'withdrawals'),
-      (snap) => {
-        setUsePerUserWithdrawalsFallback(false);
-        const list: AdminWithdrawalRow[] = snap.docs.map((dSnap) => {
-          const d = dSnap.data();
-          const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
-          const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
-          const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
-          return {
-            id: String(d.id ?? dSnap.id),
-            userId: String(d.userId ?? dSnap.ref.parent.parent?.id ?? ''),
-            amount: rawAmount,
-            fee: feeAmount,
-            netAmount,
-            phone: String(d.phone ?? ''),
-            status: d.status === 'approved' ? 'approved' : 'pending',
-            createdAt: tsToIso(d.createdAt),
-          };
-        });
-        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setWithdrawals(list);
-      },
-      (error) => {
-        if (isFirestoreUnavailableError(error)) return;
-        console.warn('Admin collectionGroup(withdrawals) fallback engaged:', error);
-        setUsePerUserWithdrawalsFallback(true);
-      },
-    );
+      setAdminDataLoading(true);
+      setFirestoreError(null);
+      setFirestoreQuotaExceeded(false);
 
-    const unsubCommissions = onSnapshot(
-      collection(db, 'commissions'),
-      (snap) => {
-        const list: CommissionRecord[] = snap.docs.map((dSnap) => {
-          const d = dSnap.data();
-          const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
-          return {
-            id: String(d.id ?? dSnap.id),
-            recipientUid: String(d.recipientUid ?? ''),
-            buyerUid: String(d.buyerUid ?? ''),
-            buyerUsername: String(d.buyerUsername ?? ''),
-            packageId: (d.packageId as PackageId) ?? 'starter',
-            level: lvl,
-            amount: typeof d.amount === 'number' ? d.amount : 0,
-            orderId: String(d.orderId ?? ''),
-            status: d.status === 'claimed' ? 'claimed' : 'earned',
-            createdAt: tsToIso(d.createdAt),
-          };
-        });
-        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setCommissions(list);
-      },
-      (error) => {
-        if (isFirestoreUnavailableError(error)) return;
-        console.error('Admin commissions snapshot error:', error);
-      },
-    );
-
-    return () => {
-      unsubUsers();
-      unsubWithdrawals();
-      unsubCommissions();
-    };
-  }, [adminToken, isOwnerGoogleVerified, listenerVersion]);
-
-  // Resilient fallback if Firestore collectionGroup('withdrawals') lacks an index/exemption
-  useEffect(() => {
-    if (!usePerUserWithdrawalsFallback || !adminToken || !isOwnerGoogleVerified || members.length === 0) {
-      return;
-    }
-    let cancelled = false;
-
-    const loadWithdrawalsPerUser = async () => {
-      const results = await Promise.allSettled(
-        members.map((m) => getDocs(collection(db, 'users', m.uid, 'withdrawals'))),
-      );
-      if (cancelled) return;
-      const merged: AdminWithdrawalRow[] = [];
-      results.forEach((res, idx) => {
-        if (res.status !== 'fulfilled') return;
-        const memberUid = members[idx]?.uid ?? '';
-        for (const dSnap of res.value.docs) {
-          const d = dSnap.data();
-          const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
-          const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
-          const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
-          merged.push({
-            id: String(d.id ?? dSnap.id),
-            userId: String(d.userId ?? memberUid),
-            amount: rawAmount,
-            fee: feeAmount,
-            netAmount,
-            phone: String(d.phone ?? ''),
-            status: d.status === 'approved' ? 'approved' : 'pending',
-            createdAt: tsToIso(d.createdAt),
-          });
+      try {
+        if (forceRefreshToken && auth.currentUser) {
+          await auth.currentUser.getIdToken(true).catch(() => {});
         }
-      });
-      merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      setWithdrawals(merged);
-    };
 
-    void loadWithdrawalsPerUser();
-    return () => {
-      cancelled = true;
-    };
-  }, [usePerUserWithdrawalsFallback, adminToken, isOwnerGoogleVerified, members]);
+        const [usersRes, withdrawalsRes, commissionsRes] = await Promise.allSettled([
+          getDocs(query(collection(db, 'users'), limit(1500))),
+          getDocs(query(collectionGroup(db, 'withdrawals'), limit(1500))),
+          getDocs(query(collection(db, 'commissions'), limit(1500))),
+        ]);
+
+        let parsedMembers: MemberProfile[] = [];
+        if (usersRes.status === 'fulfilled') {
+          parsedMembers = usersRes.value.docs.map((dSnap) => {
+            const d = dSnap.data();
+            return {
+              uid: String(d.uid ?? dSnap.id),
+              username: String(d.username ?? ''),
+              email: typeof d.email === 'string' ? d.email : undefined,
+              fullName: String(d.fullName ?? ''),
+              phone: String(d.phone ?? ''),
+              packageId: (d.packageId as PackageId) ?? 'starter',
+              activationStatus:
+                (d.activationStatus as MemberProfile['activationStatus']) ?? 'unpaid',
+              lastOrderId: typeof d.lastOrderId === 'string' ? d.lastOrderId : undefined,
+              invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
+              commissionEarned: typeof d.commissionEarned === 'number' ? d.commissionEarned : 0,
+              lastClaimedCommissionId:
+                typeof d.lastClaimedCommissionId === 'string'
+                  ? d.lastClaimedCommissionId
+                  : undefined,
+              profit: typeof d.profit === 'number' ? d.profit : 0,
+              balance: typeof d.balance === 'number' ? d.balance : 0,
+              watchedIds: Array.isArray(d.watchedIds)
+                ? d.watchedIds.filter((id): id is number => typeof id === 'number')
+                : [],
+              videoWithdrawAllowed: d.videoWithdrawAllowed === true,
+              createdAt: tsToIso(d.createdAt),
+              updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
+            };
+          });
+          parsedMembers.sort(
+            (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime(),
+          );
+          setMembers(parsedMembers);
+        } else if (!isFirestoreUnavailableError(usersRes.reason)) {
+          const err = usersRes.reason;
+          console.error('Admin users read error:', err);
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code)
+              : '';
+          const msg = err instanceof Error ? err.message : String(err ?? '');
+          const isQuota =
+            code === 'resource-exhausted' || /quota exceeded|free daily/i.test(msg);
+          if (isQuota) {
+            setFirestoreQuotaExceeded(true);
+            setFirestoreError(
+              'Kikomo cha matumizi ya bure ya database kwa leo (Firestore Free Daily Read Quota) kimefikiwa. Kikomo hurudi upya kesho (Midnight Pacific / Saa 5:00 Asubuhi EAT).',
+            );
+          } else {
+            setFirestoreError(
+              `Imeshindwa kusoma orodha ya wanachama (${code || 'hitilafu'}${
+                msg ? `: ${msg}` : ''
+              }). Akaunti ya Google: ${firebaseUser?.email || 'haijulikani'} (${
+                firebaseUser?.emailVerified ? 'verified' : 'unverified'
+              }).`,
+            );
+          }
+        }
+
+        if (withdrawalsRes.status === 'fulfilled') {
+          const list: AdminWithdrawalRow[] = withdrawalsRes.value.docs.map((dSnap) => {
+            const d = dSnap.data();
+            const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
+            const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
+            const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
+            return {
+              id: String(d.id ?? dSnap.id),
+              userId: String(d.userId ?? dSnap.ref.parent.parent?.id ?? ''),
+              amount: rawAmount,
+              fee: feeAmount,
+              netAmount,
+              payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
+              phone: String(d.phone ?? ''),
+              status: d.status === 'approved' ? 'approved' : 'pending',
+              createdAt: tsToIso(d.createdAt),
+            };
+          });
+          list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          setWithdrawals(list);
+        } else if (!isFirestoreUnavailableError(withdrawalsRes.reason)) {
+          const wdErr = withdrawalsRes.reason;
+          const wdCode =
+            typeof wdErr === 'object' && wdErr !== null && 'code' in wdErr
+              ? String((wdErr as { code?: unknown }).code)
+              : '';
+          const wdMsg = wdErr instanceof Error ? wdErr.message : String(wdErr ?? '');
+          const wdIsQuota =
+            wdCode === 'resource-exhausted' || /quota exceeded|free daily/i.test(wdMsg);
+          if (wdIsQuota) {
+            setFirestoreQuotaExceeded(true);
+            setFirestoreError((prev) =>
+              prev ??
+              'Kikomo cha matumizi ya bure ya database kwa leo (Firestore Free Daily Read Quota) kimefikiwa. Kikomo hurudi upya kesho (Midnight Pacific / Saa 5:00 Asubuhi EAT).',
+            );
+          } else if (wdCode === 'failed-precondition' && parsedMembers.length > 0 && parsedMembers.length <= 200) {
+            // One-time bounded fallback ONLY when collectionGroup lacks an index (never on quota errors)
+            const results = await Promise.allSettled(
+              parsedMembers.map((m) =>
+                getDocs(query(collection(db, 'users', m.uid, 'withdrawals'), limit(50))),
+              ),
+            );
+            const merged: AdminWithdrawalRow[] = [];
+            results.forEach((res, idx) => {
+              if (res.status !== 'fulfilled') return;
+              const memberUid = parsedMembers[idx]?.uid ?? '';
+              for (const dSnap of res.value.docs) {
+                const d = dSnap.data();
+                const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
+                const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
+                const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
+                merged.push({
+                  id: String(d.id ?? dSnap.id),
+                  userId: String(d.userId ?? memberUid),
+                  amount: rawAmount,
+                  fee: feeAmount,
+                  netAmount,
+                  payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
+                  phone: String(d.phone ?? ''),
+                  status: d.status === 'approved' ? 'approved' : 'pending',
+                  createdAt: tsToIso(d.createdAt),
+                });
+              }
+            });
+            merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            setWithdrawals(merged);
+          } else {
+            console.warn('Admin withdrawals read skipped:', wdCode, wdMsg);
+          }
+        }
+
+        if (commissionsRes.status === 'fulfilled') {
+          const list: CommissionRecord[] = commissionsRes.value.docs.map((dSnap) => {
+            const d = dSnap.data();
+            const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
+            return {
+              id: String(d.id ?? dSnap.id),
+              recipientUid: String(d.recipientUid ?? ''),
+              buyerUid: String(d.buyerUid ?? ''),
+              buyerUsername: String(d.buyerUsername ?? ''),
+              packageId: (d.packageId as PackageId) ?? 'starter',
+              level: lvl,
+              amount: typeof d.amount === 'number' ? d.amount : 0,
+              orderId: String(d.orderId ?? ''),
+              status: d.status === 'claimed' ? 'claimed' : 'earned',
+              createdAt: tsToIso(d.createdAt),
+            };
+          });
+          list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          setCommissions(list);
+        } else if (!isFirestoreUnavailableError(commissionsRes.reason)) {
+          const commErr = commissionsRes.reason;
+          const commCode =
+            typeof commErr === 'object' && commErr !== null && 'code' in commErr
+              ? String((commErr as { code?: unknown }).code)
+              : '';
+          const commMsg = commErr instanceof Error ? commErr.message : String(commErr ?? '');
+          if (
+            commCode === 'resource-exhausted' ||
+            /quota exceeded|free daily/i.test(commMsg)
+          ) {
+            setFirestoreQuotaExceeded(true);
+            setFirestoreError((prev) =>
+              prev ??
+              'Kikomo cha matumizi ya bure ya database kwa leo (Firestore Free Daily Read Quota) kimefikiwa. Kikomo hurudi upya kesho (Midnight Pacific / Saa 5:00 Asubuhi EAT).',
+            );
+          } else {
+            console.error('Admin commissions read error:', commErr);
+          }
+        }
+      } finally {
+        setAdminDataLoading(false);
+      }
+    },
+    [adminToken, isOwnerGoogleVerified, firebaseUser?.email, firebaseUser?.emailVerified],
+  );
+
+  useEffect(() => {
+    void loadAdminFirestoreData(false);
+  }, [loadAdminFirestoreData]);
 
   const membersByUid = useMemo(() => {
     const map = new Map<string, MemberProfile>();
@@ -622,7 +674,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const payableCommissionByUid = useMemo(() => {
     const approvedSumByUid = new Map<string, number>();
     for (const w of withdrawals) {
-      if (w.status === 'approved') {
+      if (w.status === 'approved' && w.payoutSource !== 'video_special') {
         approvedSumByUid.set(w.userId, (approvedSumByUid.get(w.userId) ?? 0) + w.amount);
       }
     }
@@ -633,6 +685,16 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     }
     return map;
   }, [members, withdrawals]);
+
+  const isWithdrawalApprovable = useCallback(
+    (w: AdminWithdrawalRow) => {
+      if (w.payoutSource === 'video_special') {
+        return Boolean(membersByUid.get(w.userId)?.videoWithdrawAllowed);
+      }
+      return (payableCommissionByUid.get(w.userId) ?? 0) >= w.amount;
+    },
+    [membersByUid, payableCommissionByUid],
+  );
 
   const stats = useMemo(() => {
     let activeCount = 0;
@@ -652,16 +714,20 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     let totalApprovedFees = 0;
     let totalApprovedNet = 0;
     for (const w of withdrawals) {
+      const isSpecial = w.payoutSource === 'video_special';
       if (w.status === 'approved') {
-        totalApprovedFees += w.fee;
-        totalApprovedNet += w.netAmount;
+        if (!isSpecial) {
+          totalApprovedFees += w.fee;
+          totalApprovedNet += w.netAmount;
+        }
       } else if (w.status === 'pending') {
-        const payableLeft = payableCommissionByUid.get(w.userId) ?? 0;
-        if (payableLeft >= w.amount) {
+        if (isWithdrawalApprovable(w)) {
           pendingWithdrawCount += 1;
           pendingWithdrawSum += w.amount;
-          pendingPayableFees += w.fee;
-          pendingWithdrawNetSum += w.netAmount;
+          if (!isSpecial) {
+            pendingPayableFees += w.fee;
+            pendingWithdrawNetSum += w.netAmount;
+          }
         }
       }
     }
@@ -683,7 +749,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       totalApprovedNet,
       totalCommissionSum,
     };
-  }, [members, withdrawals, commissions, payableCommissionByUid]);
+  }, [members, withdrawals, commissions, isWithdrawalApprovable]);
 
   const filteredMembers = useMemo(() => {
     return members.filter((m) => {
@@ -708,15 +774,13 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         );
       })
       .sort((a, b) => {
-        // Prioritize payable referral-commission withdrawals above non-payable video requests
-        const aPayable =
-          a.status === 'pending' && (payableCommissionByUid.get(a.userId) ?? 0) >= a.amount ? 0 : 1;
-        const bPayable =
-          b.status === 'pending' && (payableCommissionByUid.get(b.userId) ?? 0) >= b.amount ? 0 : 1;
+        // Prioritize payable withdrawals (referral or special video access) above blocked video requests
+        const aPayable = a.status === 'pending' && isWithdrawalApprovable(a) ? 0 : 1;
+        const bPayable = b.status === 'pending' && isWithdrawalApprovable(b) ? 0 : 1;
         if (aPayable !== bPayable) return aPayable - bPayable;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [withdrawals, withdrawalFilter, searchQuery, membersByUid, payableCommissionByUid]);
+  }, [withdrawals, withdrawalFilter, searchQuery, membersByUid, isWithdrawalApprovable]);
 
   const filteredCommissions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -753,6 +817,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     const approvedPaidByUid = new Map<string, number>();
     const pendingByUid = new Map<string, AdminWithdrawalRow[]>();
     for (const w of withdrawals) {
+      if (w.payoutSource === 'video_special') continue;
       if (w.status === 'approved') {
         approvedPaidByUid.set(w.userId, (approvedPaidByUid.get(w.userId) ?? 0) + w.amount);
       } else {
@@ -1036,46 +1101,6 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     },
     [referralBalanceData.rows, referralFilter],
   );
-
-  // Backfill existing approved referral-commission withdrawals into non-PII public_payouts feed
-  useEffect(() => {
-    if (!adminToken || !isOwnerGoogleVerified || withdrawals.length === 0 || members.length === 0) {
-      return;
-    }
-    const candidates = withdrawals
-      .filter((w) => w.status === 'approved' && !syncedPublicPayoutIdsRef.current.has(w.id))
-      .filter((w) => (membersByUid.get(w.userId)?.commissionEarned ?? 0) > 0)
-      .slice(0, 15);
-    if (candidates.length === 0) return;
-
-    let cancelled = false;
-    void (async () => {
-      for (const row of candidates) {
-        if (cancelled) break;
-        syncedPublicPayoutIdsRef.current.add(row.id);
-        try {
-          const pubRef = doc(db, 'public_payouts', row.id);
-          const existingSnap = await getDoc(pubRef);
-          if (!existingSnap.exists() && !cancelled) {
-            const member = membersByUid.get(row.userId);
-            await setDoc(pubRef, {
-              id: row.id,
-              memberName: (member?.fullName || 'Mwanachama AdsCenter').trim().slice(0, 80),
-              maskedPhone: maskPublicPhone(row.phone),
-              amount: row.amount,
-              createdAt: serverTimestamp(),
-            });
-          }
-        } catch {
-          // Non-fatal sync skip
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [adminToken, isOwnerGoogleVerified, withdrawals, members.length, membersByUid]);
 
   const handleAdminAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1409,6 +1434,22 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       }
 
       await batch.commit();
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.uid === member.uid
+            ? {
+                ...item,
+                activationStatus: 'active',
+                packageId: targetPkg,
+                lastOrderId: orderId,
+                updatedAt: new Date().toISOString(),
+              }
+            : item,
+        ),
+      );
+      if (!isDowngrade) {
+        void loadAdminFirestoreData(false);
+      }
       const targetPkgName = getPackageById(targetPkg).name;
       pushToast(
         'ok',
@@ -1448,11 +1489,52 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       }
 
       await batch.commit();
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.uid === member.uid
+            ? { ...item, activationStatus: 'unpaid', updatedAt: new Date().toISOString() }
+            : item,
+        ),
+      );
       pushToast('ok', `@${member.username} amezimwa (Deactivated).`);
       return true;
     } catch (error) {
       console.error('Admin deactivation error:', error);
       pushToast('err', 'Imeshindwa kuzima akaunti. Hakikisha umeunganisha Google ya mmiliki.');
+      return false;
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  const handleAdminToggleVideoAccess = async (
+    member: MemberProfile,
+    allow: boolean,
+  ): Promise<boolean> => {
+    const busyKey = `video-access-${member.uid}`;
+    setActionBusyKey(busyKey);
+    try {
+      await updateDoc(doc(db, 'users', member.uid), {
+        videoWithdrawAllowed: allow,
+        updatedAt: serverTimestamp(),
+      });
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.uid === member.uid
+            ? { ...item, videoWithdrawAllowed: allow, updatedAt: new Date().toISOString() }
+            : item,
+        ),
+      );
+      pushToast(
+        'ok',
+        allow
+          ? `@${member.username} ameruhusiwa kutoa pesa za video (Special Access).`
+          : `Ruhusa maalum ya video ya @${member.username} imezimwa.`,
+      );
+      return true;
+    } catch (error) {
+      console.error('Admin toggle video access error:', error);
+      pushToast('err', 'Imeshindwa kubadili ruhusa maalum ya video.');
       return false;
     } finally {
       setActionBusyKey(null);
@@ -1609,6 +1691,17 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       }
 
       await batch.commit();
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.uid === member.uid
+            ? {
+                ...item,
+                invitedByCode: cleanTarget || undefined,
+                updatedAt: new Date().toISOString(),
+              }
+            : item,
+        ),
+      );
       setReassignMemberUid(null);
       setReassignTargetCode('');
       setReassignSponsorQuery('');
@@ -1674,9 +1767,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         setReassignSponsorQuery('');
       }
       setConfirmDeleteUid(null);
-      if (usePerUserWithdrawalsFallback) {
-        setWithdrawals((prev) => prev.filter((w) => w.userId !== member.uid));
-      }
+      setMembers((prev) => prev.filter((item) => item.uid !== member.uid));
+      setWithdrawals((prev) => prev.filter((w) => w.userId !== member.uid));
+      setCommissions((prev) =>
+        prev.filter((c) => c.buyerUid !== member.uid && c.recipientUid !== member.uid),
+      );
       pushToast(
         'ok',
         `Mtumiaji @${member.username} amefutwa! Sasa unaweza kusajili tena kwa namba hiyohiyo (tumia username mpya kama @${member.username}2).`,
@@ -1718,43 +1813,56 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   };
 
   const handleApproveWithdrawal = async (row: AdminWithdrawalRow) => {
+    const isSpecialVideo = row.payoutSource === 'video_special';
+    const member = membersByUid.get(row.userId);
     const payableRemaining = payableCommissionByUid.get(row.userId) ?? 0;
-    if (row.amount > payableRemaining) {
+
+    if (isSpecialVideo) {
+      if (!member?.videoWithdrawAllowed) {
+        pushToast(
+          'err',
+          'Akaunti hii haina ruhusa maalum ya kutoa salio la video (Special Video Access).',
+        );
+        return;
+      }
+    } else if (row.amount > payableRemaining) {
       pushToast(
         'err',
         `Ombi hili haliwezi kulipwa: kamisheni halali inayoweza kutoka ni ${formatTsh(payableRemaining)} pekee (fedha za video hazitoki).`,
       );
       return;
     }
+
     const busyKey = `wd-${row.id}`;
     setActionBusyKey(busyKey);
     try {
-      const member = membersByUid.get(row.userId);
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', row.userId, 'withdrawals', row.id), {
         status: 'approved',
       });
-      const pubRef = doc(db, 'public_payouts', row.id);
-      const existingPub = await getDoc(pubRef).catch(() => null);
-      if (!existingPub?.exists()) {
-        batch.set(pubRef, {
-          id: row.id,
-          memberName: (member?.fullName || 'Mwanachama AdsCenter').trim().slice(0, 80),
-          maskedPhone: maskPublicPhone(row.phone),
-          amount: row.amount,
-          createdAt: serverTimestamp(),
-        });
+      if (!isSpecialVideo) {
+        const pubRef = doc(db, 'public_payouts', row.id);
+        const existingPub = await getDoc(pubRef).catch(() => null);
+        if (!existingPub?.exists()) {
+          batch.set(pubRef, {
+            id: row.id,
+            memberName: (member?.fullName || 'Mwanachama AdsCenter').trim().slice(0, 80),
+            maskedPhone: maskPublicPhone(row.phone),
+            amount: row.amount,
+            createdAt: serverTimestamp(),
+          });
+        }
       }
       await batch.commit();
       syncedPublicPayoutIdsRef.current.add(row.id);
-      if (usePerUserWithdrawalsFallback) {
-        setWithdrawals((prev) =>
-          prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
-        );
-      }
+      setWithdrawals((prev) =>
+        prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
+      );
       pushToast(
         'ok',
-        `Ombi ${row.id} (Alichoomba: ${formatTsh(row.amount)} · Fee: ${formatTsh(row.fee)} · Net: ${formatTsh(row.netAmount)}) limethibitishwa (Approved).`,
+        isSpecialVideo
+          ? `Ombi maalum la video ${row.id} (Alichoomba: ${formatTsh(row.amount)} · Fee: ${formatTsh(row.fee)} · Net: ${formatTsh(row.netAmount)}) limethibitishwa (Approved). Haijachanganywa kwenye Total Paid za Referral.`
+          : `Ombi ${row.id} (Alichoomba: ${formatTsh(row.amount)} · Fee: ${formatTsh(row.fee)} · Net: ${formatTsh(row.netAmount)}) limethibitishwa (Approved).`,
       );
     } catch (error) {
       console.error('Admin approve withdrawal error:', error);
@@ -1992,6 +2100,25 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
           </div>
 
           <div className="flex items-center gap-2">
+            {isOwnerGoogleVerified && (
+              <motion.button
+                whileTap={OS_TAP}
+                transition={OS_SPRING_CONTROL}
+                type="button"
+                disabled={adminDataLoading}
+                onClick={() => void loadAdminFirestoreData(true)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 py-2 text-xs font-semibold text-blue-100 transition hover:bg-white/[0.14] disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`size-3.5 text-sky-300 ${adminDataLoading ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">
+                  {adminDataLoading ? 'Inapakia...' : 'Sasisha Data'}
+                </span>
+              </motion.button>
+            )}
+
             {!envLocked && (
               <motion.button
                 whileTap={OS_TAP}
@@ -2168,16 +2295,33 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                 role="alert"
                 className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950"
               >
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="size-4 shrink-0 text-amber-700" aria-hidden="true" />
-                  <span>{firestoreError}</span>
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <p>{firestoreError}</p>
+                    {firestoreQuotaExceeded && (
+                      <a
+                        href="https://console.firebase.google.com/project/peta-hub-k3rp2/firestore/databases/ai-studio-tvideotazamavide-aa2d6dcb-9271-4767-bf32-477955fb94ac/data?openUpgradeDialog=true"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-bold text-[#155EEF] underline"
+                      >
+                        <span>Fungua Firebase Console (Angalia Quota / Upgrade)</span>
+                        <ExternalLink className="size-3" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setListenerVersion((v) => v + 1)}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-amber-900 px-3 text-xs font-bold text-white transition hover:bg-amber-950"
+                  disabled={adminDataLoading}
+                  onClick={() => void loadAdminFirestoreData(true)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-amber-900 px-3 text-xs font-bold text-white transition hover:bg-amber-950 disabled:opacity-60"
                 >
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                  <RefreshCw
+                    className={`size-3.5 ${adminDataLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
                   <span>Jaribu Tena</span>
                 </button>
               </div>
@@ -2398,6 +2542,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                     >
                                       {isActive ? `Active · ${pkg.name}` : `Inasubiri · ${pkg.name}`}
                                     </span>
+                                    {m.videoWithdrawAllowed && (
+                                      <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                                        Special Video Access
+                                      </span>
+                                    )}
                                   </div>
 
                                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
@@ -2569,6 +2718,31 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                       </motion.button>
                                     </>
                                   )}
+
+                                  <motion.button
+                                    whileTap={OS_TAP_SUBTLE}
+                                    type="button"
+                                    disabled={actionBusyKey === `video-access-${m.uid}`}
+                                    onClick={() =>
+                                      setPendingConfirm({
+                                        kind: 'video_access',
+                                        member: m,
+                                        allow: !m.videoWithdrawAllowed,
+                                      })
+                                    }
+                                    className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-60 ${
+                                      m.videoWithdrawAllowed
+                                        ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                                        : 'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-600 hover:text-white'
+                                    }`}
+                                  >
+                                    <KeyRound className="size-3.5" aria-hidden="true" />
+                                    <span>
+                                      {m.videoWithdrawAllowed
+                                        ? 'Zima Video (Special)'
+                                        : 'Ruhusu Video (Special)'}
+                                    </span>
+                                  </motion.button>
 
                                   <motion.button
                                     whileTap={OS_TAP_SUBTLE}
@@ -2846,8 +3020,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                         {filteredWithdrawals.map((w) => {
                           const owner = membersByUid.get(w.userId);
                           const isApproved = w.status === 'approved';
+                          const isSpecialVideo = w.payoutSource === 'video_special';
                           const payableRemaining = payableCommissionByUid.get(w.userId) ?? 0;
-                          const isCommissionEligible = payableRemaining >= w.amount;
+                          const isApprovable = isWithdrawalApprovable(w);
                           return (
                             <div
                               key={`${w.userId}-${w.id}`}
@@ -2868,17 +3043,25 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                   <span
                                     className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
                                       isApproved
-                                        ? 'bg-emerald-100 text-emerald-800'
-                                        : isCommissionEligible
-                                          ? 'bg-emerald-100 text-emerald-900'
-                                          : 'bg-rose-100 text-rose-800'
+                                        ? isSpecialVideo
+                                          ? 'bg-sky-100 text-sky-900'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                        : isSpecialVideo && isApprovable
+                                          ? 'bg-sky-100 text-sky-900'
+                                          : isApprovable
+                                            ? 'bg-emerald-100 text-emerald-900'
+                                            : 'bg-rose-100 text-rose-800'
                                     }`}
                                   >
                                     {isApproved
-                                      ? 'Approved'
-                                      : isCommissionEligible
-                                        ? 'Halali · Kamisheni'
-                                        : 'Hela za Video · Hazitoki'}
+                                      ? isSpecialVideo
+                                        ? 'Approved · Video (Special)'
+                                        : 'Approved'
+                                      : isSpecialVideo && isApprovable
+                                        ? 'Special Video Access · Test'
+                                        : isApprovable
+                                          ? 'Halali · Kamisheni'
+                                          : 'Hela za Video · Hazitoki'}
                                   </span>
                                 </div>
                                 <p className="text-xs text-slate-600">
@@ -2888,7 +3071,10 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                 </p>
                                 {!isApproved && (
                                   <p className="text-[11px] font-semibold text-slate-500">
-                                    Kamisheni inayoweza kulipwa: {formatTsh(payableRemaining)} · Cha kumtumia:{' '}
+                                    {isSpecialVideo
+                                      ? 'Ruhusa Maalum ya Video (Haihesabiwi kwenye Total Paid za Referral)'
+                                      : `Kamisheni inayoweza kulipwa: ${formatTsh(payableRemaining)}`}{' '}
+                                    · Cha kumtumia:{' '}
                                     <span className="font-mono font-bold text-emerald-700">
                                       {formatTsh(w.netAmount)}
                                     </span>
@@ -2897,7 +3083,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                               </div>
 
                               {!isApproved &&
-                                (isCommissionEligible ? (
+                                (isApprovable ? (
                                   <motion.button
                                     whileTap={OS_TAP}
                                     type="button"
@@ -4131,7 +4317,9 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
               ? actionBusyKey === `member-${pendingConfirm.member.uid}-${pendingConfirm.targetPkg}`
               : pendingConfirm.kind === 'deactivate'
                 ? actionBusyKey === `deactivate-${pendingConfirm.member.uid}`
-                : actionBusyKey === `wd-${pendingConfirm.row.id}`;
+                : pendingConfirm.kind === 'video_access'
+                  ? actionBusyKey === `video-access-${pendingConfirm.member.uid}`
+                  : actionBusyKey === `wd-${pendingConfirm.row.id}`;
 
           let title = '';
           let subtitle = '';
@@ -4168,13 +4356,28 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
             title = `Unazima Akaunti (@${member.username})?`;
             subtitle = `Thibitisha kuwa unazima (deactivate) akaunti ya @${member.username} (${member.fullName}, ${formatPhone(member.phone)}). Ataacha kuwa Active mpaka umwashe tena.`;
             confirmLabel = 'Ndiyo, Zima Akaunti';
+          } else if (pendingConfirm.kind === 'video_access') {
+            const { member, allow } = pendingConfirm;
+            isWarningTone = !allow;
+            title = allow
+              ? `Unampa @${member.username} Special Video Access?`
+              : `Unazima Special Video Access (@${member.username})?`;
+            subtitle = allow
+              ? `Akaunti hii pekee (@${member.username}, ${formatPhone(member.phone)}) itaruhusiwa kutoa salio la video ili uone makato ya Transaction Fees na risiti yake, bila kuchanganya hesabu kwenye Total Paid za Referral.`
+              : `Thibitisha kuzima ruhusa maalum ya kutoa salio la video kwa @${member.username}.`;
+            confirmLabel = allow ? 'Ndiyo, Ruhusu Video' : 'Ndiyo, Zima Ruhusa';
           } else {
             const { row } = pendingConfirm;
             const owner = membersByUid.get(row.userId);
+            const isSpecialVideo = row.payoutSource === 'video_special';
             title = `Thibitisha Malipo (Tuma ${formatTsh(row.netAmount)})?`;
             subtitle = `Unakubali ombi #${row.id} kwa ${
               owner ? `@${owner.username} (${owner.fullName})` : row.userId
-            } (${formatPhone(row.phone)})? Alichoomba: ${formatTsh(row.amount)} · Transaction Fee: -${formatTsh(row.fee)} · Cha kumtumia (Mteja anapokea): ${formatTsh(row.netAmount)}.`;
+            } (${formatPhone(row.phone)})? Alichoomba: ${formatTsh(row.amount)} · Transaction Fee: -${formatTsh(row.fee)} · Cha kumtumia (Mteja anapokea): ${formatTsh(row.netAmount)}.${
+              isSpecialVideo
+                ? ' (Ombi la Special Video Access — halitahesabiwa kwenye Total Paid za Referral.)'
+                : ''
+            }`;
             confirmLabel = `Ndiyo, Tuma ${formatTsh(row.netAmount)}`;
           }
 
@@ -4184,6 +4387,8 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
               await handleAdminActivateOrUpgrade(pendingConfirm.member, pendingConfirm.targetPkg);
             } else if (pendingConfirm.kind === 'deactivate') {
               await handleAdminDeactivate(pendingConfirm.member);
+            } else if (pendingConfirm.kind === 'video_access') {
+              await handleAdminToggleVideoAccess(pendingConfirm.member, pendingConfirm.allow);
             } else {
               await handleApproveWithdrawal(pendingConfirm.row);
             }

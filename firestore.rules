@@ -104,6 +104,7 @@ service cloud.firestore {
           'profit',
           'balance',
           'watchedIds',
+          'videoWithdrawAllowed',
           'createdAt',
           'updatedAt'
         ])
@@ -122,6 +123,7 @@ service cloud.firestore {
         && data.profit is number && data.profit >= 0 && data.profit <= 500000000
         && data.balance is number && data.balance >= 0 && data.balance <= 500000000
         && isValidWatchedIds(data.watchedIds)
+        && (!('videoWithdrawAllowed' in data) || data.videoWithdrawAllowed is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -138,7 +140,7 @@ service cloud.firestore {
 
     function isValidWithdrawalRecord(data, userId, withdrawalId) {
       return data.keys().hasAll(['id', 'userId', 'amount', 'phone', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userId', 'amount', 'phone', 'status', 'createdAt', 'fee', 'netAmount'])
+        && data.keys().hasOnly(['id', 'userId', 'amount', 'phone', 'status', 'createdAt', 'fee', 'netAmount', 'payoutSource'])
         && data.id == withdrawalId
         && isValidId(data.id)
         && data.userId == userId
@@ -154,6 +156,7 @@ service cloud.firestore {
           && data.netAmount > 0
         ))
         && (!('netAmount' in data) || 'fee' in data)
+        && (!('payoutSource' in data) || data.payoutSource in ['referral', 'video_special'])
         && isValidTzPhone(data.phone)
         && data.status in ['pending', 'approved']
         && data.createdAt is timestamp;
@@ -284,6 +287,7 @@ service cloud.firestore {
         && incoming().activationStatus == 'unpaid'
         && incoming().commissionEarned == 0
         && !('lastClaimedCommissionId' in incoming())
+        && !('videoWithdrawAllowed' in incoming())
         && (!('invitedByCode' in incoming()) || exists(/databases/$(database)/documents/referrals/$(incoming().invitedByCode)))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -298,6 +302,8 @@ service cloud.firestore {
           (isOwner(userId)
             && ((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
               || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))
+            && ((!('videoWithdrawAllowed' in existing()) && !('videoWithdrawAllowed' in incoming()))
+              || ('videoWithdrawAllowed' in existing() && 'videoWithdrawAllowed' in incoming() && incoming().videoWithdrawAllowed == existing().videoWithdrawAllowed))
             && (
               // Action 1a: Edit personal profile & selected package before activation
               (existing().activationStatus != 'active'
@@ -362,7 +368,12 @@ service cloud.firestore {
             ((!('invitedByCode' in incoming())
                 || (incoming().invitedByCode != incoming().username
                   && exists(/databases/$(database)/documents/referrals/$(incoming().invitedByCode))))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['invitedByCode', 'updatedAt']))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['invitedByCode', 'updatedAt'])) ||
+            // Admin Action D: Grant or revoke special video-balance withdrawal access for testing
+            ((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
+                || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))
+              && 'videoWithdrawAllowed' in incoming()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['videoWithdrawAllowed', 'updatedAt'])
           ))
         );
 
@@ -383,7 +394,12 @@ service cloud.firestore {
           && incoming().userId == request.auth.uid
           && incoming().status == 'pending'
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId));
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (!('payoutSource' in incoming())
+            || incoming().payoutSource == 'referral'
+            || (incoming().payoutSource == 'video_special'
+              && 'videoWithdrawAllowed' in get(/databases/$(database)/documents/users/$(userId)).data
+              && get(/databases/$(database)/documents/users/$(userId)).data.videoWithdrawAllowed == true));
 
         allow update: if isAdmin()
           && isValidId(userId)
@@ -398,6 +414,9 @@ service cloud.firestore {
             || ('fee' in existing() && 'fee' in incoming()
               && incoming().fee == existing().fee
               && incoming().netAmount == existing().netAmount))
+          && ((!('payoutSource' in existing()) && !('payoutSource' in incoming()))
+            || ('payoutSource' in existing() && 'payoutSource' in incoming()
+              && incoming().payoutSource == existing().payoutSource))
           && incoming().phone == existing().phone
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['status']);

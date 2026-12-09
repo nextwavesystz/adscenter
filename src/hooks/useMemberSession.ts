@@ -12,6 +12,7 @@ import {
   collection,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -54,6 +55,7 @@ export interface MemberProfile {
   profit: number;
   balance: number;
   watchedIds: number[];
+  videoWithdrawAllowed?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -315,6 +317,7 @@ export function useMemberSession() {
           watchedIds: Array.isArray(data.watchedIds)
             ? data.watchedIds.filter((id): id is number => typeof id === 'number')
             : [],
+          videoWithdrawAllowed: data.videoWithdrawAllowed === true,
           createdAt: timestampToIso(data.createdAt),
           updatedAt: timestampToIso(data.updatedAt ?? data.createdAt),
         });
@@ -330,6 +333,7 @@ export function useMemberSession() {
     const withdrawalsQuery = query(
       collection(db, 'users', firebaseUser.uid, 'withdrawals'),
       where('userId', '==', firebaseUser.uid),
+      limit(200),
     );
 
     const unsubWithdrawals = onSnapshot(
@@ -345,6 +349,7 @@ export function useMemberSession() {
             amount: rawAmount,
             fee: feeAmount,
             netAmount,
+            payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
             date: timestampToIso(d.createdAt),
             status: d.status === 'approved' ? 'approved' : 'pending',
           };
@@ -362,6 +367,7 @@ export function useMemberSession() {
     const commissionsQuery = query(
       collection(db, 'commissions'),
       where('recipientUid', '==', firebaseUser.uid),
+      limit(200),
     );
 
     const unsubCommissions = onSnapshot(
@@ -414,7 +420,7 @@ export function useMemberSession() {
       });
 
     const unsubTeam1 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline1Uid', '==', firebaseUser.uid)),
+      query(collection(db, 'team_members'), where('upline1Uid', '==', firebaseUser.uid), limit(200)),
       (snap) => {
         setTeamByLevel((prev) => ({ ...prev, l1: mapTeamSnap(snap.docs, 1) }));
       },
@@ -425,7 +431,7 @@ export function useMemberSession() {
     );
 
     const unsubTeam2 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline2Uid', '==', firebaseUser.uid)),
+      query(collection(db, 'team_members'), where('upline2Uid', '==', firebaseUser.uid), limit(200)),
       (snap) => {
         setTeamByLevel((prev) => ({ ...prev, l2: mapTeamSnap(snap.docs, 2) }));
       },
@@ -436,7 +442,7 @@ export function useMemberSession() {
     );
 
     const unsubTeam3 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline3Uid', '==', firebaseUser.uid)),
+      query(collection(db, 'team_members'), where('upline3Uid', '==', firebaseUser.uid), limit(200)),
       (snap) => {
         setTeamByLevel((prev) => ({ ...prev, l3: mapTeamSnap(snap.docs, 3) }));
       },
@@ -1040,6 +1046,17 @@ export function useMemberSession() {
       const txId = `AC${Date.now().toString().slice(-7)}${rand}`;
 
       if (auth.currentUser && profile) {
+        const approvedReferralWithdrawalsSum = memberWithdrawals
+          .filter((w) => w.status === 'approved' && w.payoutSource !== 'video_special')
+          .reduce((sum, w) => sum + w.amount, 0);
+        const remainingCommission = Math.max(
+          0,
+          profile.commissionEarned - approvedReferralWithdrawalsSum,
+        );
+        const payoutSource: 'referral' | 'video_special' =
+          profile.videoWithdrawAllowed === true && remainingCommission < safeAmount
+            ? 'video_special'
+            : 'referral';
         const batchPath = `users/${auth.currentUser.uid}/withdrawals/${txId}`;
         try {
           const batch = writeBatch(db);
@@ -1049,6 +1066,7 @@ export function useMemberSession() {
             amount: safeAmount,
             fee: feeAmount,
             netAmount,
+            payoutSource,
             phone: profile.phone,
             status: 'pending',
             createdAt: serverTimestamp(),
@@ -1069,6 +1087,7 @@ export function useMemberSession() {
         amount: safeAmount,
         fee: feeAmount,
         netAmount,
+        payoutSource: 'referral',
         date: new Date().toISOString(),
         status: 'pending',
       };
@@ -1078,7 +1097,7 @@ export function useMemberSession() {
         withdrawHistory: [record, ...prev.withdrawHistory],
       }));
     },
-    [profile],
+    [profile, memberWithdrawals],
   );
 
   const logout = useCallback(async () => {

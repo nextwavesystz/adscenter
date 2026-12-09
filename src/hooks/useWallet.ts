@@ -6,6 +6,7 @@ export interface WithdrawRecord {
   amount: number;
   fee?: number;
   netAmount?: number;
+  payoutSource?: 'referral' | 'video_special';
   date: string;
   status: 'pending' | 'approved';
 }

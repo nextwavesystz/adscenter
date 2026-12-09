@@ -71,6 +71,8 @@ export function WithdrawModal({
   );
 
   const isAccountActive = registeredAccount?.activationStatus === 'active';
+  const isSpecialVideoAccess = registeredAccount?.videoWithdrawAllowed === true;
+  const isWithdrawalUnlocked = isAccountActive || isSpecialVideoAccess;
 
   useEffect(() => {
     if (open) {
@@ -79,7 +81,7 @@ export function WithdrawModal({
       setAmountInput(balance > 0 ? String(balance) : '');
       setSubmittedAmount(0);
       setShowFeeSchedule(false);
-      if (!isAccountActive) {
+      if (!isWithdrawalUnlocked) {
         void loadVoiceTutorialUrl(WITHDRAW_INACTIVE_VOICE).catch(() => {});
       }
     } else {
@@ -95,28 +97,35 @@ export function WithdrawModal({
         window.clearTimeout(timerRef.current);
       }
     };
-  }, [open, balance, isAccountActive, stopVoice]);
+  }, [open, balance, isWithdrawalUnlocked, stopVoice]);
 
   useEffect(() => {
-    if (!open || step !== 'warning' || isAccountActive || dismissedVoiceRef.current) return;
+    if (!open || step !== 'warning' || isWithdrawalUnlocked || dismissedVoiceRef.current) return;
     void playVoice(WITHDRAW_INACTIVE_VOICE);
-  }, [open, step, isAccountActive, playVoice]);
+  }, [open, step, isWithdrawalUnlocked, playVoice]);
 
   const numericAmount = Number(amountInput);
   const isBelowMinimum =
     Number.isFinite(numericAmount) && numericAmount > 0 && numericAmount < MIN_WITHDRAW_TSH;
-  const canSubmit = Number.isFinite(numericAmount) && numericAmount >= MIN_WITHDRAW_TSH;
+  const isExceedingBalance =
+    isSpecialVideoAccess && Number.isFinite(numericAmount) && numericAmount > balance;
+  const canSubmit =
+    Number.isFinite(numericAmount) &&
+    numericAmount >= MIN_WITHDRAW_TSH &&
+    !isExceedingBalance;
   const liveBreakdown = canSubmit ? getWithdrawBreakdown(numericAmount) : null;
   const submittedBreakdown =
     submittedAmount > 0 ? getWithdrawBreakdown(submittedAmount) : null;
   const isCommissionBacked =
     isAccountActive && submittedAmount > 0 && withdrawableCommission >= submittedAmount;
+  const isSpecialVideoBacked =
+    isSpecialVideoAccess && submittedAmount > 0 && !isCommissionBacked;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
     setSubmittedAmount(numericAmount);
-    if (isAccountActive) {
+    if (isWithdrawalUnlocked) {
       onRecordAttempt(numericAmount);
     } else {
       voice.primeForAutoplay();
@@ -176,7 +185,7 @@ export function WithdrawModal({
                   Toa Pesa
                 </h2>
                 <div className="flex items-center gap-2">
-                  {step === 'warning' && !isAccountActive && (
+                  {step === 'warning' && !isWithdrawalUnlocked && (
                     <button
                       type="button"
                       onClick={() => {
@@ -246,12 +255,18 @@ export function WithdrawModal({
                       </div>
                       <p
                         className={`mt-1.5 text-[11px] font-semibold ${
-                          isBelowMinimum ? 'text-amber-700' : 'text-slate-500'
+                          isExceedingBalance
+                            ? 'text-rose-700'
+                            : isBelowMinimum
+                              ? 'text-amber-700'
+                              : 'text-slate-500'
                         }`}
                       >
-                        {isBelowMinimum
-                          ? `Kiwango cha chini cha kutoa pesa ni TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=. Endelea kutazama video au alika marafiki kukamilisha.`
-                          : `Kiwango cha chini cha kutoa pesa: TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=`}
+                        {isExceedingBalance
+                          ? `Kiasi unachoomba kinazidi salio lako (${formatTsh(balance)}).`
+                          : isBelowMinimum
+                            ? `Kiwango cha chini cha kutoa pesa ni TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=. Endelea kutazama video au alika marafiki kukamilisha.`
+                            : `Kiwango cha chini cha kutoa pesa: TSh ${MIN_WITHDRAW_TSH.toLocaleString('en-US')}/=`}
                       </p>
                     </div>
 
@@ -377,7 +392,7 @@ export function WithdrawModal({
                     transition={OS_SPRING_SOFT}
                     className="flex flex-col items-center text-center"
                   >
-                    {!isAccountActive && (
+                    {!isWithdrawalUnlocked && (
                       <div className="mb-3.5 w-full text-left">
                         <VoiceTutorialBanner
                           open={voice.isOpen}
@@ -402,14 +417,14 @@ export function WithdrawModal({
 
                     <div
                       className={`grid size-14 place-items-center rounded-full ${
-                        isCommissionBacked
+                        isCommissionBacked || isSpecialVideoBacked
                           ? 'bg-emerald-100 text-emerald-600'
                           : isAccountActive
                             ? 'bg-blue-100 text-[#155EEF]'
                             : 'bg-amber-100 text-red-600 ring-4 ring-amber-200/70'
                       }`}
                     >
-                      {isCommissionBacked ? (
+                      {isCommissionBacked || isSpecialVideoBacked ? (
                         <CheckCircle2 className="size-8" aria-hidden="true" />
                       ) : isAccountActive ? (
                         <Clock3 className="size-8" aria-hidden="true" />
@@ -419,12 +434,19 @@ export function WithdrawModal({
                     </div>
 
                     {registeredAccount ? (
-                      isAccountActive ? (
+                      isWithdrawalUnlocked ? (
                         <>
-                          <h3 className="mt-4 font-display text-lg font-bold text-[#0A192F]">
-                            {isCommissionBacked
-                              ? 'Ombi la Malipo Limepokelewa!'
-                              : 'Ombi Limewasilishwa Kwa Ukaguzi'}
+                          {isSpecialVideoBacked && (
+                            <span className="mt-3 inline-flex items-center rounded-lg bg-emerald-100 px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide text-emerald-800">
+                              Special Video Access
+                            </span>
+                          )}
+                          <h3 className="mt-3 font-display text-lg font-bold text-[#0A192F]">
+                            {isSpecialVideoBacked
+                              ? 'Ombi la Video Limepokelewa!'
+                              : isCommissionBacked
+                                ? 'Ombi la Malipo Limepokelewa!'
+                                : 'Ombi Limewasilishwa Kwa Ukaguzi'}
                           </h3>
                           <p className="mt-2 text-sm leading-relaxed text-slate-700">
                             Namba iliyosajiliwa:{' '}
@@ -433,9 +455,11 @@ export function WithdrawModal({
                             </strong>{' '}
                             ({getPackageById(registeredAccount.packageId).name} ·{' '}
                             TSh {getPackageById(registeredAccount.packageId).priceTsh.toLocaleString('en-US')}/=).{' '}
-                            {isCommissionBacked
-                              ? 'Malipo yako yanatumwa kwenye namba yako ya simu.'
-                              : 'Ombi lako lipo kwenye uhakiki wa kawaida wa mfumo kabla ya kutumwa.'}
+                            {isSpecialVideoBacked
+                              ? 'Ombi lako la salio la video limewasilishwa kwa Admin ili kuthibitishwa (Approve) na litaonekana kwenye Withdraw History.'
+                              : isCommissionBacked
+                                ? 'Malipo yako yanatumwa kwenye namba yako ya simu.'
+                                : 'Ombi lako lipo kwenye uhakiki wa kawaida wa mfumo kabla ya kutumwa.'}
                           </p>
                           {submittedBreakdown && (
                             <div className="mt-3 w-full rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] p-3.5 text-left text-xs">
@@ -557,7 +581,7 @@ export function WithdrawModal({
                     >
                       <span>
                         {registeredAccount
-                          ? isAccountActive
+                          ? isWithdrawalUnlocked
                             ? 'Angalia Akaunti Yako'
                             : 'Kamilisha Malipo Sasa'
                           : 'Fungua Account & Lipia'}
@@ -727,6 +751,14 @@ export function WithdrawHistoryModal({
                                 {formatTsh(breakdown.netAmount)}
                               </dd>
                             </div>
+                            {rec.payoutSource === 'video_special' && (
+                              <div className="flex justify-between">
+                                <dt className="text-slate-500">Aina ya salio</dt>
+                                <dd className="font-semibold text-[#155EEF]">
+                                  Video (Special Access)
+                                </dd>
+                              </div>
+                            )}
                             <div className="flex justify-between">
                               <dt className="text-slate-500">Tarehe</dt>
                               <dd className="font-medium text-slate-700 tabular-nums">

@@ -85,6 +85,10 @@
           "type": "array",
           "description": "Bounded list of completed video task IDs (max 100)."
         },
+        "videoWithdrawAllowed": {
+          "type": "boolean",
+          "description": "Admin-only special flag allowing video wallet balance withdrawals for testing without affecting referral payout totals."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -153,6 +157,11 @@
           "type": "string",
           "description": "Payout processing status.",
           "enum": ["pending", "approved"]
+        },
+        "payoutSource": {
+          "type": "string",
+          "description": "Origin of withdrawable balance (referral commissions vs admin-authorized special video access).",
+          "enum": ["referral", "video_special"]
         },
         "createdAt": {
           "type": "string",

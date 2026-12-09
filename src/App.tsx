@@ -348,7 +348,7 @@ export default function App() {
   const approvedWithdrawalsSum = useMemo(
     () =>
       withdrawHistory
-        .filter((w) => w.status === 'approved')
+        .filter((w) => w.status === 'approved' && w.payoutSource !== 'video_special')
         .reduce((sum, w) => sum + w.amount, 0),
     [withdrawHistory],
   );
