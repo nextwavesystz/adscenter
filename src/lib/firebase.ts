@@ -89,6 +89,18 @@ export function isFirestoreUnavailableError(error: unknown): boolean {
   );
 }
 
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    code === 'resource-exhausted' ||
+    /quota limit exceeded|quota exceeded|free daily read|free daily write/i.test(msg)
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,

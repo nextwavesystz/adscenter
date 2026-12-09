@@ -286,7 +286,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     const payoutsQuery = query(
       collection(db, 'public_payouts'),
       where('amount', '>', 0),
-      limit(50),
+      limit(20),
     );
 
     const loadPublicPayouts = async () => {
@@ -333,23 +333,17 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
           }
         }
       } catch {
-        // Non-fatal fallback to dynamic payouts stream if offline
+        // Non-fatal fallback to dynamic payouts stream if offline or quota reached
       }
     };
 
     const initialTimer = window.setTimeout(() => {
       void loadPublicPayouts();
     }, 600);
-    const refreshInterval = window.setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void loadPublicPayouts();
-      }
-    }, 90000);
 
     return () => {
       cancelled = true;
       window.clearTimeout(initialTimer);
-      window.clearInterval(refreshInterval);
     };
   }, []);
 

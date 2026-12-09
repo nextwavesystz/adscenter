@@ -358,7 +358,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
       setAuthError(
         host && !host.includes('vercel.app') && !host.includes('localhost') && !host.includes('run.app')
-          ? `Seva ya Admin haipatikani kwenye ${host} (hakikisha domain imeunganishwa na Vercel au tumia link yako ya .vercel.app/admin).`
+          ? `Seva ya Admin haipatikani kwenye ${host}. Hakikisha domain "${host}" imeunganishwa kwenye Vercel (Project → Settings → Domains) ili /admin na /api/* zifanye kazi moja kwa moja.`
           : 'Imeshindwa kuwasiliana na seva ya Admin.',
       );
     } finally {
@@ -1160,7 +1160,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
       setAuthError(
         host && !host.includes('vercel.app') && !host.includes('localhost') && !host.includes('run.app')
-          ? `Hitilafu ya mtandao kwenye ${host}${detail}. Fungua Admin kupitia link yako ya .vercel.app/admin au unganisha DNS ya domain na Vercel.`
+          ? `Hitilafu ya mtandao kwenye ${host}${detail}. Hakikisha "${host}" imeunganishwa kwenye Vercel Domains ili kuingia moja kwa moja.`
           : `Hitilafu ya mtandao wakati wa kuingia${detail}.`,
       );
     } finally {
@@ -2240,7 +2240,20 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     </p>
                   )}
                   {googleAuthError && (
-                    <p className="mt-2 text-xs font-semibold text-rose-600">{googleAuthError}</p>
+                    <div className="mt-2 space-y-1.5">
+                      <p className="text-xs font-semibold text-rose-600">{googleAuthError}</p>
+                      {googleAuthError.includes('auth/unauthorized-domain') && (
+                        <a
+                          href="https://console.firebase.google.com/project/peta-hub-k3rp2/authentication/settings"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-bold text-[#155EEF] underline"
+                        >
+                          <span>Ongeza domain kwenye Firebase Authorized Domains</span>
+                          <ExternalLink className="size-3" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

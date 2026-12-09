@@ -1,5 +1,7 @@
 import {
+  AlertTriangle,
   ArrowUpRight,
+  Bell,
   BookOpen,
   CheckCircle2,
   Clock3,
@@ -7,6 +9,7 @@ import {
   Headset,
   History,
   Play,
+  RefreshCw,
   Search,
   ShoppingBag,
   Sparkles,
@@ -33,6 +36,8 @@ import { getPackageById, type PackageId } from './constants/packages';
 import { DASHBOARD_THEMES, getDashboardTheme } from './constants/themes';
 import { VIDEO_CATEGORIES, VIDEO_TASKS, type VideoCategory, type VideoTask } from './data/videos';
 import {
+  buildTodayTeamNotifications,
+  getEatDateKey,
   normalizeUsername,
   SESSION_HINT_KEY,
   useMemberSession,
@@ -142,10 +147,21 @@ function VideoCoverImage({ task }: { task: VideoTask }) {
 }
 
 export default function App() {
+  const [isAdminRoute, setIsAdminRoute] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.location.pathname.replace(/\/+$/, '') === '/admin' ||
+      window.location.hash === '#admin'
+    );
+  });
+  const [todayEatKey, setTodayEatKey] = useState<string>(() => getEatDateKey());
+  const [activeView, setActiveView] = useState<'videos' | 'team'>('videos');
+
   const {
     firebaseUser,
     authReady,
     profileLoading,
+    quotaExceeded,
     needsProfileSetup,
     profile,
     capturedRef,
@@ -155,6 +171,8 @@ export default function App() {
     withdrawHistory,
     commissions,
     teamMembers,
+    refreshMemberData,
+    refreshWithdrawals,
     signUpWithUsername,
     signInWithUsername,
     signInWithGoogle,
@@ -166,11 +184,9 @@ export default function App() {
     creditReward,
     recordWithdrawAttempt,
     logout,
-  } = useMemberSession();
-
-  const [isAdminRoute, setIsAdminRoute] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return window.location.pathname === '/admin' || window.location.hash === '#admin';
+  } = useMemberSession({
+    enabled: !isAdminRoute,
+    liveTeamSync: activeView === 'team' && !isAdminRoute,
   });
   const [arrivedViaReferral] = useState<boolean>(hasReferralInCurrentUrl);
   const referralSheetOpenedRef = useRef(false);
@@ -178,7 +194,6 @@ export default function App() {
   const [showWelcome, setShowWelcome] = useState(
     () => !isAdminRoute && !hasReferralInCurrentUrl() && !hasStoredSessionHint(),
   );
-  const [activeView, setActiveView] = useState<'videos' | 'team'>('videos');
   const [tourActive, setTourActive] = useState(
     () => !isAdminRoute && !hasReferralInCurrentUrl() && !hasStoredSessionHint(),
   );
@@ -239,6 +254,15 @@ export default function App() {
       setRegisterOpen(true);
     }
   }, [isAdminRoute, arrivedViaReferral, authReady, profileLoading, profile]);
+
+  // Auto-rollover daily EAT date key at midnight without any network reads
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = getEatDateKey();
+      setTodayEatKey((curr) => (curr === next ? curr : next));
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE_COUNT);
@@ -356,6 +380,11 @@ export default function App() {
     ? Math.max(0, profile.commissionEarned - approvedWithdrawalsSum)
     : 0;
 
+  const todayUpdatesCount = useMemo(
+    () => buildTodayTeamNotifications(teamMembers, commissions, todayEatKey).length,
+    [teamMembers, commissions, todayEatKey],
+  );
+
   const resolveOrigin = (
     arg?: ModalOriginPoint | { currentTarget?: EventTarget | null } | null,
   ): ModalOriginPoint | null => {
@@ -381,6 +410,7 @@ export default function App() {
     unlockAudio();
     setWithdrawOrigin(resolveOrigin(arg));
     setWithdrawOpen(true);
+    void refreshWithdrawals();
   };
 
   const handleOpenHistory = (
@@ -388,6 +418,7 @@ export default function App() {
   ) => {
     setHistoryOrigin(resolveOrigin(arg));
     setHistoryOpen(true);
+    void refreshWithdrawals();
   };
 
   const handleOpenInstall = (
@@ -416,7 +447,8 @@ export default function App() {
   useEffect(() => {
     const syncAdminFromUrl = () => {
       const onAdmin =
-        window.location.pathname === '/admin' || window.location.hash === '#admin';
+        window.location.pathname.replace(/\/+$/, '') === '/admin' ||
+        window.location.hash === '#admin';
       setIsAdminRoute(onAdmin);
       if (onAdmin) {
         setTourActive(false);
@@ -434,7 +466,10 @@ export default function App() {
   const exitAdminPage = () => {
     setIsAdminRoute(false);
     if (typeof window !== 'undefined') {
-      if (window.location.pathname === '/admin' || window.location.hash === '#admin') {
+      if (
+        window.location.pathname.replace(/\/+$/, '') === '/admin' ||
+        window.location.hash === '#admin'
+      ) {
         window.history.pushState(null, '', '/');
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -521,12 +556,17 @@ export default function App() {
                         activeView === 'team' ? 'font-bold text-white' : ''
                       }`}
                     >
-                      <span>Timu Yangu</span>
-                      {teamMembers.length > 0 && (
-                        <span className={`font-mono text-xs tabular-nums ${theme.kickerTextClass}`}>
-                          ({teamMembers.length})
-                        </span>
-                      )}
+                      <Bell className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
+                      <span>Updates</span>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-extrabold tabular-nums ${
+                          todayUpdatesCount > 0
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-white/12 text-white/80'
+                        }`}
+                      >
+                        {todayUpdatesCount}
+                      </span>
                       {activeView === 'team' && (
                         <motion.span
                           layoutId="top-nav-underline"
@@ -560,10 +600,22 @@ export default function App() {
                       type="button"
                       data-tour="quick-team"
                       onClick={activeView === 'team' ? openVideosPage : openTeamPage}
+                      aria-label="Updates na Timu Yangu"
                       className="transform-gpu inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-white/[0.15] md:hidden"
                     >
-                      <Users className={`size-3.5 ${theme.kickerTextClass}`} aria-hidden="true" />
-                      <span>{activeView === 'team' ? 'Video' : 'Timu'}</span>
+                      <Bell className={`size-3.5 ${theme.kickerTextClass}`} aria-hidden="true" />
+                      <span>{activeView === 'team' ? 'Video' : 'Updates'}</span>
+                      {activeView !== 'team' && (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-extrabold tabular-nums ${
+                            todayUpdatesCount > 0
+                              ? 'bg-rose-500 text-white'
+                              : 'bg-white/15 text-white/85'
+                          }`}
+                        >
+                          {todayUpdatesCount}
+                        </span>
+                      )}
                     </motion.button>
                   )}
                   <motion.button
@@ -585,6 +637,31 @@ export default function App() {
             </header>
 
             <main id="top">
+              {quotaExceeded && (
+                <div className="border-b border-amber-300/30 bg-amber-950/90 px-4 py-3 text-amber-100">
+                  <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+                      <AlertTriangle
+                        className="mt-0.5 size-4 shrink-0 text-amber-400"
+                        aria-hidden="true"
+                      />
+                      <p>
+                        Kikomo cha matumizi ya bure ya database kwa leo (Firestore Free Daily Read
+                        Quota) kimefikiwa. Huduma ya kusoma taarifa za akaunti itarudi moja kwa moja
+                        kesho (Midnight Pacific / Saa 5:00 Asubuhi EAT).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void refreshMemberData()}
+                      className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border border-amber-300/30 bg-amber-400/15 px-3 py-1.5 text-xs font-bold text-amber-100 transition hover:bg-amber-400/25"
+                    >
+                      <RefreshCw className="size-3.5" aria-hidden="true" />
+                      <span>Jaribu Tena</span>
+                    </button>
+                  </div>
+                </div>
+              )}
               <AnimatePresence mode="wait" initial={false}>
               {activeView === 'team' ? (
                 <motion.div
@@ -599,6 +676,7 @@ export default function App() {
                     profile={profile}
                     teamMembers={teamMembers}
                     commissions={commissions}
+                    todayEatKey={todayEatKey}
                     theme={theme}
                     onBackToVideos={openVideosPage}
                     onOpenRegister={handleOpenRegister}
@@ -892,11 +970,11 @@ export default function App() {
                               onClick={openTeamPage}
                               className="transform-gpu flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-white/[0.12]"
                             >
-                              <Users className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
-                              <span>Timu Yangu</span>
-                              {teamMembers.length > 0 && (
-                                <span className={`font-mono text-xs tabular-nums ${theme.kickerTextClass}`}>
-                                  ({teamMembers.length})
+                              <Bell className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
+                              <span>Updates & Timu</span>
+                              {todayUpdatesCount > 0 && (
+                                <span className="rounded-md bg-rose-500 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-white tabular-nums">
+                                  {todayUpdatesCount}
                                 </span>
                               )}
                             </motion.button>

@@ -12,6 +12,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -36,6 +37,7 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isFirestoreQuotaError,
   isFirestoreUnavailableError,
   OperationType,
 } from '../lib/firebase';
@@ -84,6 +86,73 @@ export interface TeamMemberRecord {
   level: 1 | 2 | 3;
   invitedByCode?: string;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface TodayTeamNotification {
+  id: string;
+  member: TeamMemberRecord;
+  kind: 'activated_today' | 'joined_today';
+  eventIso: string;
+  commissionAmount: number;
+}
+
+export function getEatDateKey(input: string | Date = new Date()): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Dar_es_Salaam',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+export function buildTodayTeamNotifications(
+  teamMembers: TeamMemberRecord[],
+  commissions: CommissionRecord[],
+  todayEatKey: string = getEatDateKey(),
+): TodayTeamNotification[] {
+  const commissionByBuyer = new Map<string, CommissionRecord>();
+  for (const c of commissions) {
+    if (getEatDateKey(c.createdAt) === todayEatKey && !commissionByBuyer.has(c.buyerUid)) {
+      commissionByBuyer.set(c.buyerUid, c);
+    }
+  }
+
+  const items: TodayTeamNotification[] = [];
+  for (const member of teamMembers) {
+    const joinedToday = getEatDateKey(member.createdAt) === todayEatKey;
+    const updatedToday = member.updatedAt ? getEatDateKey(member.updatedAt) === todayEatKey : false;
+    const commToday = commissionByBuyer.get(member.uid);
+    const activeToday =
+      member.activationStatus === 'active' && (updatedToday || joinedToday || Boolean(commToday));
+
+    if (!joinedToday && !activeToday) continue;
+
+    const schedule = PACKAGE_COMMISSIONS[member.packageId];
+    const levelCommission =
+      member.level === 1 ? schedule.level1 : member.level === 2 ? schedule.level2 : schedule.level3;
+
+    const eventIso =
+      activeToday && commToday?.createdAt
+        ? commToday.createdAt
+        : activeToday && member.updatedAt
+          ? member.updatedAt
+          : member.createdAt;
+
+    items.push({
+      id: `${member.level}-${member.uid}`,
+      member,
+      kind: member.activationStatus === 'active' ? 'activated_today' : 'joined_today',
+      eventIso,
+      commissionAmount: member.activationStatus === 'active' ? levelCommission : 0,
+    });
+  }
+
+  return items.sort(
+    (a, b) => new Date(b.eventIso).getTime() - new Date(a.eventIso).getTime(),
+  );
 }
 
 export function formatMemberReferralLink(username: string): string {
@@ -220,11 +289,39 @@ function timestampToIso(value: unknown): string {
   return new Date().toISOString();
 }
 
-export function useMemberSession() {
+function mapUserDocToProfile(uid: string, data: Record<string, unknown>): MemberProfile {
+  return {
+    uid: String(data.uid ?? uid),
+    username: String(data.username ?? ''),
+    email: typeof data.email === 'string' ? data.email : undefined,
+    fullName: String(data.fullName ?? ''),
+    phone: String(data.phone ?? ''),
+    packageId: (data.packageId as PackageId) ?? 'starter',
+    activationStatus: (data.activationStatus as MemberProfile['activationStatus']) ?? 'unpaid',
+    lastOrderId: typeof data.lastOrderId === 'string' ? data.lastOrderId : undefined,
+    invitedByCode: typeof data.invitedByCode === 'string' ? data.invitedByCode : undefined,
+    commissionEarned: typeof data.commissionEarned === 'number' ? data.commissionEarned : 0,
+    lastClaimedCommissionId:
+      typeof data.lastClaimedCommissionId === 'string' ? data.lastClaimedCommissionId : undefined,
+    profit: typeof data.profit === 'number' ? data.profit : 0,
+    balance: typeof data.balance === 'number' ? data.balance : 0,
+    watchedIds: Array.isArray(data.watchedIds)
+      ? data.watchedIds.filter((id): id is number => typeof id === 'number')
+      : [],
+    videoWithdrawAllowed: data.videoWithdrawAllowed === true,
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt ?? data.createdAt),
+  };
+}
+
+export function useMemberSession(options?: { enabled?: boolean; liveTeamSync?: boolean }) {
+  const enabled = options?.enabled !== false;
+  const liveTeamSync = options?.liveTeamSync === true;
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
   const [creatingProfile, setCreatingProfile] = useState(false);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [profile, setProfile] = useState<MemberProfile | null>(null);
   const [memberWithdrawals, setMemberWithdrawals] = useState<WithdrawRecord[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
@@ -236,6 +333,9 @@ export function useMemberSession() {
   const [capturedRef, setCapturedRef] = useState<string>(captureUrlRef);
   const [guestWallet, setGuestWallet] = useState<GuestWalletState>(loadGuestWallet);
   const claimingIdsRef = useRef<Set<string>>(new Set());
+  const teamLoadedForUidRef = useRef<string | null>(null);
+  const lastCommissionSumRef = useRef<number | null>(null);
+  const firebaseUid = firebaseUser?.uid ?? null;
 
   useEffect(() => {
     setCapturedRef(captureUrlRef());
@@ -270,6 +370,8 @@ export function useMemberSession() {
         setMemberWithdrawals([]);
         setCommissions([]);
         setTeamByLevel({ l1: [], l2: [], l3: [] });
+        setQuotaExceeded(false);
+        teamLoadedForUidRef.current = null;
         claimingIdsRef.current.clear();
         setProfileLoading(false);
       } else {
@@ -279,12 +381,144 @@ export function useMemberSession() {
     return unsub;
   }, []);
 
-  // Listen to authenticated user's Firestore profile, withdrawals & commissions
-  useEffect(() => {
-    if (!authReady || !firebaseUser) return;
+  const fetchWithdrawals = useCallback(async (uid: string) => {
+    const withdrawalsPath = `users/${uid}/withdrawals`;
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'users', uid, 'withdrawals'),
+          where('userId', '==', uid),
+          limit(50),
+        ),
+      );
+      const items: WithdrawRecord[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
+        const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
+        const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
+        return {
+          id: String(d.id ?? docSnap.id),
+          amount: rawAmount,
+          fee: feeAmount,
+          netAmount,
+          payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
+          date: timestampToIso(d.createdAt),
+          status: d.status === 'approved' ? 'approved' : 'pending',
+        };
+      });
+      items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      setMemberWithdrawals(items);
+    } catch (error) {
+      if (isFirestoreUnavailableError(error)) return;
+      if (isFirestoreQuotaError(error)) {
+        setQuotaExceeded(true);
+        console.warn('Firestore daily quota exceeded while loading withdrawals.');
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, withdrawalsPath);
+    }
+  }, []);
 
-    const userPath = `users/${firebaseUser.uid}`;
-    const userRef = doc(db, 'users', firebaseUser.uid);
+  const fetchCommissions = useCallback(async (uid: string) => {
+    const commissionsPath = 'commissions';
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'commissions'),
+          where('recipientUid', '==', uid),
+          limit(50),
+        ),
+      );
+      const items: CommissionRecord[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
+        return {
+          id: String(d.id ?? docSnap.id),
+          recipientUid: String(d.recipientUid ?? ''),
+          buyerUid: String(d.buyerUid ?? ''),
+          buyerUsername: String(d.buyerUsername ?? ''),
+          packageId: (d.packageId as PackageId) ?? 'starter',
+          level: lvl,
+          amount: typeof d.amount === 'number' ? d.amount : 0,
+          orderId: String(d.orderId ?? ''),
+          status: d.status === 'claimed' ? 'claimed' : 'earned',
+          createdAt: timestampToIso(d.createdAt),
+        };
+      });
+      items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      setCommissions(items);
+    } catch (error) {
+      if (isFirestoreUnavailableError(error)) return;
+      if (isFirestoreQuotaError(error)) {
+        setQuotaExceeded(true);
+        console.warn('Firestore daily quota exceeded while loading commissions.');
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, commissionsPath);
+    }
+  }, []);
+
+  const fetchTeamData = useCallback(async (uid: string) => {
+    const mapTeamSnap = (
+      docs: Array<{ id: string; data: () => Record<string, unknown> }>,
+      level: 1 | 2 | 3,
+    ): TeamMemberRecord[] =>
+      docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          uid: String(d.uid ?? docSnap.id),
+          username: String(d.username ?? ''),
+          fullName: String(d.fullName ?? ''),
+          phone: String(d.phone ?? ''),
+          email: String(d.email ?? `${String(d.username ?? 'member')}@adscentertz.site`),
+          packageId: (d.packageId as PackageId) ?? 'starter',
+          activationStatus:
+            (d.activationStatus as TeamMemberRecord['activationStatus']) ?? 'unpaid',
+          level,
+          invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
+          createdAt: timestampToIso(d.createdAt),
+          updatedAt: timestampToIso(d.updatedAt ?? d.createdAt),
+        };
+      });
+
+    const [r1, r2, r3] = await Promise.allSettled([
+      getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', uid), limit(100))),
+      getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', uid), limit(100))),
+      getDocs(query(collection(db, 'team_members'), where('upline3Uid', '==', uid), limit(100))),
+    ]);
+
+    const results = [r1, r2, r3];
+    for (const res of results) {
+      if (res.status === 'rejected') {
+        if (isFirestoreQuotaError(res.reason)) {
+          setQuotaExceeded(true);
+          console.warn('Firestore daily quota exceeded while loading team_members.');
+          return;
+        }
+        if (!isFirestoreUnavailableError(res.reason)) {
+          handleFirestoreError(res.reason, OperationType.LIST, 'team_members');
+        }
+      }
+    }
+
+    setTeamByLevel({
+      l1: r1.status === 'fulfilled' ? mapTeamSnap(r1.value.docs, 1) : [],
+      l2: r2.status === 'fulfilled' ? mapTeamSnap(r2.value.docs, 2) : [],
+      l3: r3.status === 'fulfilled' ? mapTeamSnap(r3.value.docs, 3) : [],
+    });
+  }, []);
+
+  // Single lightweight live profile listener + bounded one-time reads for withdrawals/commissions
+  useEffect(() => {
+    if (!enabled || !authReady || !firebaseUid || quotaExceeded) {
+      if (!enabled) {
+        setProfileLoading(false);
+      }
+      return;
+    }
+
+    const userPath = `users/${firebaseUid}`;
+    const userRef = doc(db, 'users', firebaseUid);
 
     const unsubProfile = onSnapshot(
       userRef,
@@ -294,84 +528,145 @@ export function useMemberSession() {
           setProfile(null);
           return;
         }
-        const data = snap.data();
-        setProfile({
-          uid: String(data.uid ?? firebaseUser.uid),
-          username: String(data.username ?? ''),
-          email: typeof data.email === 'string' ? data.email : undefined,
-          fullName: String(data.fullName ?? ''),
-          phone: String(data.phone ?? ''),
-          packageId: (data.packageId as PackageId) ?? 'starter',
-          activationStatus:
-            (data.activationStatus as MemberProfile['activationStatus']) ?? 'unpaid',
-          lastOrderId: typeof data.lastOrderId === 'string' ? data.lastOrderId : undefined,
-          invitedByCode: typeof data.invitedByCode === 'string' ? data.invitedByCode : undefined,
-          commissionEarned:
-            typeof data.commissionEarned === 'number' ? data.commissionEarned : 0,
-          lastClaimedCommissionId:
-            typeof data.lastClaimedCommissionId === 'string'
-              ? data.lastClaimedCommissionId
-              : undefined,
-          profit: typeof data.profit === 'number' ? data.profit : 0,
-          balance: typeof data.balance === 'number' ? data.balance : 0,
-          watchedIds: Array.isArray(data.watchedIds)
-            ? data.watchedIds.filter((id): id is number => typeof id === 'number')
-            : [],
-          videoWithdrawAllowed: data.videoWithdrawAllowed === true,
-          createdAt: timestampToIso(data.createdAt),
-          updatedAt: timestampToIso(data.updatedAt ?? data.createdAt),
-        });
+        setProfile(mapUserDocToProfile(firebaseUid, snap.data() as Record<string, unknown>));
       },
       (error) => {
         setProfileLoading(false);
         if (isFirestoreUnavailableError(error)) return;
+        if (isFirestoreQuotaError(error)) {
+          setQuotaExceeded(true);
+          console.warn('Firestore daily quota exceeded on profile listener.');
+          return;
+        }
         handleFirestoreError(error, OperationType.GET, userPath);
       },
     );
 
-    const withdrawalsPath = `users/${firebaseUser.uid}/withdrawals`;
-    const withdrawalsQuery = query(
-      collection(db, 'users', firebaseUser.uid, 'withdrawals'),
-      where('userId', '==', firebaseUser.uid),
-      limit(200),
-    );
+    void fetchWithdrawals(firebaseUid).catch((err) => {
+      console.error(err);
+    });
+    void fetchCommissions(firebaseUid).catch((err) => {
+      console.error(err);
+    });
 
-    const unsubWithdrawals = onSnapshot(
-      withdrawalsQuery,
-      (snap) => {
-        const items: WithdrawRecord[] = snap.docs.map((docSnap) => {
-          const d = docSnap.data();
-          const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
-          const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
-          const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
-          return {
-            id: String(d.id ?? docSnap.id),
-            amount: rawAmount,
-            fee: feeAmount,
-            netAmount,
-            payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
-            date: timestampToIso(d.createdAt),
-            status: d.status === 'approved' ? 'approved' : 'pending',
-          };
-        });
-        items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        setMemberWithdrawals(items);
-      },
-      (error) => {
-        if (isFirestoreUnavailableError(error)) return;
-        handleFirestoreError(error, OperationType.LIST, withdrawalsPath);
-      },
-    );
+    return () => {
+      unsubProfile();
+    };
+  }, [enabled, authReady, firebaseUid, quotaExceeded, fetchWithdrawals, fetchCommissions]);
 
-    const commissionsPath = 'commissions';
-    const commissionsQuery = query(
-      collection(db, 'commissions'),
-      where('recipientUid', '==', firebaseUser.uid),
-      limit(200),
-    );
+  // Only load team_members once on login for active members (keeps Updates bell badge accurate)
+  const profileActivationStatus = profile?.activationStatus;
+  useEffect(() => {
+    if (
+      !enabled ||
+      !authReady ||
+      !firebaseUid ||
+      quotaExceeded ||
+      profileActivationStatus !== 'active'
+    ) {
+      return;
+    }
+    if (teamLoadedForUidRef.current === firebaseUid) return;
+    teamLoadedForUidRef.current = firebaseUid;
+    void fetchTeamData(firebaseUid).catch((err) => {
+      console.error(err);
+    });
+  }, [enabled, authReady, firebaseUid, quotaExceeded, profileActivationStatus, fetchTeamData]);
 
-    const unsubCommissions = onSnapshot(
-      commissionsQuery,
+  // Auto-refresh team & commissions whenever commissionEarned changes on profile
+  const profileCommissionEarned = profile?.commissionEarned;
+  useEffect(() => {
+    if (
+      !enabled ||
+      !authReady ||
+      !firebaseUid ||
+      quotaExceeded ||
+      profileActivationStatus !== 'active' ||
+      typeof profileCommissionEarned !== 'number'
+    ) {
+      return;
+    }
+    if (lastCommissionSumRef.current === null) {
+      lastCommissionSumRef.current = profileCommissionEarned;
+      return;
+    }
+    if (lastCommissionSumRef.current !== profileCommissionEarned) {
+      lastCommissionSumRef.current = profileCommissionEarned;
+      void Promise.allSettled([fetchTeamData(firebaseUid), fetchCommissions(firebaseUid)]);
+    }
+  }, [
+    enabled,
+    authReady,
+    firebaseUid,
+    quotaExceeded,
+    profileActivationStatus,
+    profileCommissionEarned,
+    fetchTeamData,
+    fetchCommissions,
+  ]);
+
+  // Automatic live sync ONLY while user is viewing Updates & Timu Yangu (unsubscribes on exit)
+  useEffect(() => {
+    if (
+      !enabled ||
+      !liveTeamSync ||
+      !authReady ||
+      !firebaseUid ||
+      quotaExceeded ||
+      profileActivationStatus !== 'active'
+    ) {
+      return;
+    }
+
+    const mapLiveTeam = (
+      docs: Array<{ id: string; data: () => Record<string, unknown> }>,
+      level: 1 | 2 | 3,
+    ): TeamMemberRecord[] =>
+      docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          uid: String(d.uid ?? docSnap.id),
+          username: String(d.username ?? ''),
+          fullName: String(d.fullName ?? ''),
+          phone: String(d.phone ?? ''),
+          email: String(d.email ?? `${String(d.username ?? 'member')}@adscentertz.site`),
+          packageId: (d.packageId as PackageId) ?? 'starter',
+          activationStatus:
+            (d.activationStatus as TeamMemberRecord['activationStatus']) ?? 'unpaid',
+          level,
+          invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
+          createdAt: timestampToIso(d.createdAt),
+          updatedAt: timestampToIso(d.updatedAt ?? d.createdAt),
+        };
+      });
+
+    const handleLiveError = (error: unknown, path: string) => {
+      if (isFirestoreUnavailableError(error)) return;
+      if (isFirestoreQuotaError(error)) {
+        setQuotaExceeded(true);
+        console.warn(`Firestore daily quota exceeded on live ${path} listener.`);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, path);
+    };
+
+    const unsub1 = onSnapshot(
+      query(collection(db, 'team_members'), where('upline1Uid', '==', firebaseUid), limit(100)),
+      (snap) => setTeamByLevel((prev) => ({ ...prev, l1: mapLiveTeam(snap.docs, 1) })),
+      (err) => handleLiveError(err, 'team_members'),
+    );
+    const unsub2 = onSnapshot(
+      query(collection(db, 'team_members'), where('upline2Uid', '==', firebaseUid), limit(100)),
+      (snap) => setTeamByLevel((prev) => ({ ...prev, l2: mapLiveTeam(snap.docs, 2) })),
+      (err) => handleLiveError(err, 'team_members'),
+    );
+    const unsub3 = onSnapshot(
+      query(collection(db, 'team_members'), where('upline3Uid', '==', firebaseUid), limit(100)),
+      (snap) => setTeamByLevel((prev) => ({ ...prev, l3: mapLiveTeam(snap.docs, 3) })),
+      (err) => handleLiveError(err, 'team_members'),
+    );
+    const unsubComms = onSnapshot(
+      query(collection(db, 'commissions'), where('recipientUid', '==', firebaseUid), limit(50)),
       (snap) => {
         const items: CommissionRecord[] = snap.docs.map((docSnap) => {
           const d = docSnap.data();
@@ -392,80 +687,21 @@ export function useMemberSession() {
         items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setCommissions(items);
       },
-      (error) => {
-        if (isFirestoreUnavailableError(error)) return;
-        handleFirestoreError(error, OperationType.LIST, commissionsPath);
-      },
-    );
-
-    const mapTeamSnap = (
-      docs: Array<{ id: string; data: () => Record<string, unknown> }>,
-      level: 1 | 2 | 3,
-    ): TeamMemberRecord[] =>
-      docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          uid: String(d.uid ?? docSnap.id),
-          username: String(d.username ?? ''),
-          fullName: String(d.fullName ?? ''),
-          phone: String(d.phone ?? ''),
-          email: String(d.email ?? `${String(d.username ?? 'member')}@adscentertz.site`),
-          packageId: (d.packageId as PackageId) ?? 'starter',
-          activationStatus:
-            (d.activationStatus as TeamMemberRecord['activationStatus']) ?? 'unpaid',
-          level,
-          invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
-          createdAt: timestampToIso(d.createdAt),
-        };
-      });
-
-    const unsubTeam1 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline1Uid', '==', firebaseUser.uid), limit(200)),
-      (snap) => {
-        setTeamByLevel((prev) => ({ ...prev, l1: mapTeamSnap(snap.docs, 1) }));
-      },
-      (error) => {
-        if (isFirestoreUnavailableError(error)) return;
-        handleFirestoreError(error, OperationType.LIST, 'team_members');
-      },
-    );
-
-    const unsubTeam2 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline2Uid', '==', firebaseUser.uid), limit(200)),
-      (snap) => {
-        setTeamByLevel((prev) => ({ ...prev, l2: mapTeamSnap(snap.docs, 2) }));
-      },
-      (error) => {
-        if (isFirestoreUnavailableError(error)) return;
-        handleFirestoreError(error, OperationType.LIST, 'team_members');
-      },
-    );
-
-    const unsubTeam3 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline3Uid', '==', firebaseUser.uid), limit(200)),
-      (snap) => {
-        setTeamByLevel((prev) => ({ ...prev, l3: mapTeamSnap(snap.docs, 3) }));
-      },
-      (error) => {
-        if (isFirestoreUnavailableError(error)) return;
-        handleFirestoreError(error, OperationType.LIST, 'team_members');
-      },
+      (err) => handleLiveError(err, 'commissions'),
     );
 
     return () => {
-      unsubProfile();
-      unsubWithdrawals();
-      unsubCommissions();
-      unsubTeam1();
-      unsubTeam2();
-      unsubTeam3();
+      unsub1();
+      unsub2();
+      unsub3();
+      unsubComms();
     };
-  }, [authReady, firebaseUser]);
+  }, [enabled, liveTeamSync, authReady, firebaseUid, quotaExceeded, profileActivationStatus]);
 
   // Lightweight once-per-day activity touch (Tanzania EAT) so Today Active Users reflects logins/visits too
   const activityPingedDayRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!auth.currentUser || !profile) return;
+    if (!enabled || quotaExceeded || !auth.currentUser || !profile) return;
     const eatFormatter = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Dar_es_Salaam',
       year: 'numeric',
@@ -493,11 +729,11 @@ export function useMemberSession() {
     }).catch(() => {
       // Non-blocking activity ping
     });
-  }, [profile]);
+  }, [enabled, quotaExceeded, profile]);
 
   // Atomically claim any earned referral commissions into user's wallet
   useEffect(() => {
-    if (!auth.currentUser || !profile) return;
+    if (!enabled || quotaExceeded || !auth.currentUser || !profile) return;
     const pending = commissions.find(
       (c) => c.status === 'earned' && !claimingIdsRef.current.has(c.id),
     );
@@ -522,13 +758,21 @@ export function useMemberSession() {
           updatedAt: serverTimestamp(),
         });
         await batch.commit();
+        setCommissions((prev) =>
+          prev.map((c) => (c.id === pending.id ? { ...c, status: 'claimed' } : c)),
+        );
       } catch (error) {
         claimingIdsRef.current.delete(pending.id);
         if (isFirestoreUnavailableError(error)) return;
+        if (isFirestoreQuotaError(error)) {
+          setQuotaExceeded(true);
+          console.warn('Firestore daily quota exceeded while claiming commission.');
+          return;
+        }
         handleFirestoreError(error, OperationType.UPDATE, claimPath);
       }
     })();
-  }, [commissions, profile]);
+  }, [enabled, quotaExceeded, commissions, profile]);
 
   const createProfileDoc = useCallback(
     async (
@@ -1076,7 +1320,25 @@ export function useMemberSession() {
             updatedAt: serverTimestamp(),
           });
           await batch.commit();
+          setMemberWithdrawals((prev) => [
+            {
+              id: txId,
+              amount: safeAmount,
+              fee: feeAmount,
+              netAmount,
+              payoutSource,
+              date: new Date().toISOString(),
+              status: 'pending',
+            },
+            ...prev,
+          ]);
         } catch (error) {
+          if (isFirestoreQuotaError(error)) {
+            setQuotaExceeded(true);
+            throw new Error(
+              'Kikomo cha matumizi ya database kwa leo kimefikiwa. Tafadhali jaribu tena baadaye.',
+            );
+          }
           handleFirestoreError(error, OperationType.WRITE, batchPath);
         }
         return;
@@ -1100,6 +1362,45 @@ export function useMemberSession() {
     [profile, memberWithdrawals],
   );
 
+  const refreshMemberData = useCallback(async () => {
+    setQuotaExceeded(false);
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    teamLoadedForUidRef.current = null;
+    try {
+      const snap = await getDoc(doc(db, 'users', uid));
+      if (snap.exists()) {
+        const mapped = mapUserDocToProfile(uid, snap.data() as Record<string, unknown>);
+        setProfile(mapped);
+        if (mapped.activationStatus === 'active') {
+          teamLoadedForUidRef.current = uid;
+          await fetchTeamData(uid);
+        }
+      }
+    } catch (error) {
+      if (isFirestoreQuotaError(error)) {
+        setQuotaExceeded(true);
+        return;
+      }
+      if (!isFirestoreUnavailableError(error)) {
+        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+      }
+    }
+    await Promise.allSettled([fetchWithdrawals(uid), fetchCommissions(uid)]);
+  }, [fetchWithdrawals, fetchCommissions, fetchTeamData]);
+
+  const refreshWithdrawals = useCallback(async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || quotaExceeded) return;
+    await fetchWithdrawals(uid);
+  }, [quotaExceeded, fetchWithdrawals]);
+
+  const refreshTeamData = useCallback(async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || quotaExceeded || profile?.activationStatus !== 'active') return;
+    await fetchTeamData(uid);
+  }, [quotaExceeded, profile?.activationStatus, fetchTeamData]);
+
   const logout = useCallback(async () => {
     await signOut(auth);
   }, []);
@@ -1112,10 +1413,16 @@ export function useMemberSession() {
     firebaseUser,
     authReady,
     profileLoading,
+    quotaExceeded,
     profile,
     capturedRef,
     needsProfileSetup: Boolean(
-      authReady && firebaseUser && !profileLoading && !creatingProfile && !profile,
+      authReady &&
+        firebaseUser &&
+        !profileLoading &&
+        !creatingProfile &&
+        !profile &&
+        !quotaExceeded,
     ),
     profit: profile ? profile.profit : guestWallet.profit,
     balance: profile ? profile.balance : guestWallet.balance,
@@ -1123,6 +1430,9 @@ export function useMemberSession() {
     withdrawHistory: profile ? memberWithdrawals : guestWallet.withdrawHistory,
     commissions,
     teamMembers,
+    refreshMemberData,
+    refreshWithdrawals,
+    refreshTeamData,
     signUpWithUsername,
     signInWithUsername,
     signInWithGoogle,
