@@ -63,9 +63,13 @@ interface TeamPageProps {
   teamMembers: TeamMemberRecord[];
   commissions: CommissionRecord[];
   todayEatKey?: string;
+  unreadDirectCount?: number;
+  preferredSection?: 'team' | 'notifications';
+  sectionTrigger?: number;
   theme: DashboardTierTheme;
   onBackToVideos: () => void;
   onOpenRegister: () => void;
+  onNotificationsViewed?: () => void;
 }
 
 const SWAHILI_DAYS = [
@@ -108,17 +112,36 @@ export function TeamPage({
   teamMembers,
   commissions,
   todayEatKey: propTodayEatKey,
+  unreadDirectCount = 0,
+  preferredSection = 'team',
+  sectionTrigger = 0,
   theme,
   onBackToVideos,
   onOpenRegister,
+  onNotificationsViewed,
 }: TeamPageProps) {
-  const [activeSection, setActiveSection] = useState<'team' | 'notifications'>('team');
+  const [activeSection, setActiveSection] = useState<'team' | 'notifications'>(preferredSection);
   const [selectedLevel, setSelectedLevel] = useState<'all' | 1 | 2 | 3 | 'active_today'>('all');
-  const [notifFilter, setNotifFilter] = useState<'all' | 'active' | 'pending'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'unpaid'>('all');
+  const [notifFilter, setNotifFilter] = useState<'all' | 'direct' | 'active' | 'pending'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleTeamCount, setVisibleTeamCount] = useState(INITIAL_TEAM_VISIBLE);
   const [visibleNotifCount, setVisibleNotifCount] = useState(INITIAL_NOTIF_VISIBLE);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    setActiveSection(preferredSection);
+    if (preferredSection === 'notifications') {
+      setNotifFilter('direct');
+      onNotificationsViewed?.();
+    }
+  }, [preferredSection, sectionTrigger, onNotificationsViewed]);
+
+  useEffect(() => {
+    if (activeSection === 'notifications') {
+      onNotificationsViewed?.();
+    }
+  }, [activeSection, onNotificationsViewed]);
 
   const todayEatKey = propTodayEatKey || getEatDateKey();
 
@@ -153,7 +176,7 @@ export function TeamPage({
 
   useEffect(() => {
     setVisibleTeamCount(INITIAL_TEAM_VISIBLE);
-  }, [selectedLevel, searchQuery]);
+  }, [selectedLevel, statusFilter, searchQuery]);
 
   useEffect(() => {
     setVisibleNotifCount(INITIAL_NOTIF_VISIBLE);
@@ -182,40 +205,84 @@ export function TeamPage({
   }, [todayNotifications]);
 
   const notifCounts = useMemo(() => {
+    let direct = 0;
     let active = 0;
     let pending = 0;
     for (const item of todayNotifications) {
+      if (item.member.level === 1) direct += 1;
       if (item.kind === 'activated_today') active += 1;
       else pending += 1;
     }
-    return { all: todayNotifications.length, active, pending };
+    return { all: todayNotifications.length, direct, active, pending };
   }, [todayNotifications]);
 
   const counts = useMemo(() => {
     let l1 = 0;
+    let l1Active = 0;
     let l2 = 0;
+    let l2Active = 0;
     let l3 = 0;
+    let l3Active = 0;
     let activeToday = 0;
     for (const m of teamMembers) {
-      if (m.level === 1) l1++;
-      else if (m.level === 2) l2++;
-      else l3++;
+      const paid = m.activationStatus === 'active';
+      if (m.level === 1) {
+        l1++;
+        if (paid) l1Active++;
+      } else if (m.level === 2) {
+        l2++;
+        if (paid) l2Active++;
+      } else {
+        l3++;
+        if (paid) l3Active++;
+      }
       if (activeTodayUidSet.has(m.uid)) activeToday++;
     }
-    return { all: teamMembers.length, l1, l2, l3, activeToday };
+    return {
+      all: teamMembers.length,
+      l1,
+      l1Active,
+      l1Unpaid: l1 - l1Active,
+      l2,
+      l2Active,
+      l2Unpaid: l2 - l2Active,
+      l3,
+      l3Active,
+      l3Unpaid: l3 - l3Active,
+      activeToday,
+    };
   }, [teamMembers, activeTodayUidSet]);
+
+  const levelScopedMembers = useMemo(() => {
+    return teamMembers.filter((m) => {
+      if (selectedLevel === 'active_today') {
+        return activeTodayUidSet.has(m.uid);
+      }
+      if (selectedLevel !== 'all' && m.level !== selectedLevel) {
+        return false;
+      }
+      return true;
+    });
+  }, [teamMembers, selectedLevel, activeTodayUidSet]);
+
+  const statusCountsInLevel = useMemo(() => {
+    let active = 0;
+    let unpaid = 0;
+    for (const m of levelScopedMembers) {
+      if (m.activationStatus === 'active') active += 1;
+      else unpaid += 1;
+    }
+    return { all: levelScopedMembers.length, active, unpaid };
+  }, [levelScopedMembers]);
 
   const filteredMembers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return teamMembers.filter((m) => {
-      if (selectedLevel === 'active_today') {
-        if (!activeTodayUidSet.has(m.uid)) return false;
-      } else if (selectedLevel !== 'all' && m.level !== selectedLevel) {
-        return false;
-      }
+    return levelScopedMembers.filter((m) => {
+      if (statusFilter === 'active' && m.activationStatus !== 'active') return false;
+      if (statusFilter === 'unpaid' && m.activationStatus === 'active') return false;
       if (!q) return true;
       const pkgName = getPackageById(m.packageId).name.toLowerCase();
-      const statusText = m.activationStatus === 'active' ? 'active' : 'inactive';
+      const statusText = m.activationStatus === 'active' ? 'active' : 'inactive hawajalipia';
       return (
         m.username.toLowerCase().includes(q) ||
         m.fullName.toLowerCase().includes(q) ||
@@ -225,7 +292,7 @@ export function TeamPage({
         `team level ${m.level}`.includes(q)
       );
     });
-  }, [teamMembers, selectedLevel, activeTodayUidSet, searchQuery]);
+  }, [levelScopedMembers, statusFilter, searchQuery]);
 
   const displayedMembers = useMemo(
     () => filteredMembers.slice(0, visibleTeamCount),
@@ -235,6 +302,7 @@ export function TeamPage({
   const filteredNotifications = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return todayNotifications.filter((item) => {
+      if (notifFilter === 'direct' && item.member.level !== 1) return false;
       if (notifFilter === 'active' && item.kind !== 'activated_today') return false;
       if (notifFilter === 'pending' && item.kind !== 'joined_today') return false;
       if (!q) return true;
@@ -473,7 +541,9 @@ export function TeamPage({
               <p className="mt-2 font-mono text-2xl font-extrabold text-white tabular-nums sm:text-3xl">
                 {counts.l1}
               </p>
-              <p className="mt-1 text-[11px] text-white/70">Waliojiunga moja kwa moja</p>
+              <p className="mt-1 text-[11px] text-white/75">
+                {counts.l1Active} Active · {counts.l1Unpaid} Hawajalipia
+              </p>
             </OneUITabButton>
 
             <OneUITabButton
@@ -495,7 +565,9 @@ export function TeamPage({
               <p className="mt-2 font-mono text-2xl font-extrabold text-white tabular-nums sm:text-3xl">
                 {counts.l2}
               </p>
-              <p className="mt-1 text-[11px] text-white/70">Kizazi cha pili cha timu</p>
+              <p className="mt-1 text-[11px] text-white/75">
+                {counts.l2Active} Active · {counts.l2Unpaid} Hawajalipia
+              </p>
             </OneUITabButton>
 
             <OneUITabButton
@@ -517,7 +589,9 @@ export function TeamPage({
               <p className="mt-2 font-mono text-2xl font-extrabold text-white tabular-nums sm:text-3xl">
                 {counts.l3}
               </p>
-              <p className="mt-1 text-[11px] text-white/70">Kizazi cha tatu cha timu</p>
+              <p className="mt-1 text-[11px] text-white/75">
+                {counts.l3Active} Active · {counts.l3Unpaid} Hawajalipia
+              </p>
             </OneUITabButton>
 
             <LiveSpringCard
@@ -588,17 +662,11 @@ export function TeamPage({
               )}
               <Bell className="relative z-10 size-4" aria-hidden="true" />
               <span className="relative z-10">Notifications za Leo</span>
-              <span
-                className={`relative z-10 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-[11px] font-bold leading-none tabular-nums ${
-                  activeSection === 'notifications'
-                    ? 'bg-white/25 text-white'
-                    : notifCounts.all > 0
-                      ? 'bg-[#FF4D2A] text-white'
-                      : 'bg-slate-200/80 text-slate-600'
-                }`}
-              >
-                {notifCounts.all > 999 ? '999+' : notifCounts.all}
-              </span>
+              {activeSection !== 'notifications' && unreadDirectCount > 0 && (
+                <span className="relative z-10 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#FF4D2A] px-1.5 font-sans text-[11px] font-bold leading-none text-white tabular-nums">
+                  {unreadDirectCount > 999 ? '999+' : unreadDirectCount}
+                </span>
+              )}
             </OneUITabButton>
           </div>
 
@@ -645,6 +713,7 @@ export function TeamPage({
                   <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-slate-200 bg-slate-50 p-1">
                     {(
                       [
+                        { id: 'direct', label: `Link Yangu (${notifCounts.direct})` },
                         { id: 'all', label: `Zote za Leo (${notifCounts.all})` },
                         { id: 'active', label: `Active Today (${notifCounts.active})` },
                         { id: 'pending', label: `Wanasubiri (${notifCounts.pending})` },
@@ -875,6 +944,43 @@ export function TeamPage({
                     className="min-h-11 w-full rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] pl-10 pr-3.5 text-xs font-medium text-[#0A192F] outline-none transition focus:border-[#155EEF] focus:bg-white focus:ring-4 focus:ring-blue-500/10 sm:text-sm"
                   />
                 </div>
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `Hali Zote (${statusCountsInLevel.all})` },
+                      { id: 'active', label: `Active (${statusCountsInLevel.active})` },
+                      { id: 'unpaid', label: `Hawajalipia (${statusCountsInLevel.unpaid})` },
+                    ] as const
+                  ).map((st) => (
+                    <OneUITabButton
+                      key={st.id}
+                      hapticMs={5}
+                      pressScale={0.935}
+                      swellScale={1.045}
+                      type="button"
+                      onClick={() => setStatusFilter(st.id)}
+                      className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-colors ${
+                        statusFilter === st.id
+                          ? st.id === 'unpaid'
+                            ? 'bg-amber-600 text-white'
+                            : st.id === 'active'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#0A192F] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {st.label}
+                    </OneUITabButton>
+                  ))}
+                </div>
+                <p className="text-[11px] font-medium text-slate-500">
+                  L1 Hawajalipia: <strong className="font-mono text-[#0A192F]">{counts.l1Unpaid}</strong> ·
+                  L2 Hawajalipia: <strong className="font-mono text-[#0A192F]">{counts.l2Unpaid}</strong> ·
+                  L3 Hawajalipia: <strong className="font-mono text-[#0A192F]">{counts.l3Unpaid}</strong>
+                </p>
               </div>
 
               {/* Roster Table (Latest on top + View more) */}

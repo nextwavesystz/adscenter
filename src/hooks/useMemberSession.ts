@@ -627,7 +627,59 @@ export function useMemberSession(options?: {
     fetchCommissions,
   ]);
 
-  // Automatic live sync ONLY while user is viewing Updates & Timu Yangu (unsubscribes on exit)
+  // Keep direct Level 1 referrals live-synced so the top Bell badge updates immediately when someone registers via your direct link
+  useEffect(() => {
+    if (
+      !enabled ||
+      !authReady ||
+      !effectiveUid ||
+      quotaExceeded ||
+      profileActivationStatus !== 'active'
+    ) {
+      return;
+    }
+
+    const mapLiveL1 = (
+      docs: Array<{ id: string; data: () => Record<string, unknown> }>,
+    ): TeamMemberRecord[] =>
+      docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          uid: String(d.uid ?? docSnap.id),
+          username: String(d.username ?? ''),
+          fullName: String(d.fullName ?? ''),
+          phone: String(d.phone ?? ''),
+          email: String(d.email ?? `${String(d.username ?? 'member')}@adscentertz.site`),
+          packageId: (d.packageId as PackageId) ?? 'starter',
+          activationStatus:
+            (d.activationStatus as TeamMemberRecord['activationStatus']) ?? 'unpaid',
+          level: 1,
+          invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
+          createdAt: timestampToIso(d.createdAt),
+          updatedAt: timestampToIso(d.updatedAt ?? d.createdAt),
+        };
+      });
+
+    const unsub1 = onSnapshot(
+      query(collection(db, 'team_members'), where('upline1Uid', '==', effectiveUid), limit(100)),
+      (snap) => setTeamByLevel((prev) => ({ ...prev, l1: mapLiveL1(snap.docs) })),
+      (err) => {
+        if (isFirestoreUnavailableError(err)) return;
+        if (isFirestoreQuotaError(err)) {
+          setQuotaExceeded(true);
+          console.warn('Firestore daily quota exceeded on live L1 listener.');
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, 'team_members');
+      },
+    );
+
+    return () => {
+      unsub1();
+    };
+  }, [enabled, authReady, effectiveUid, quotaExceeded, profileActivationStatus]);
+
+  // Automatic live sync for L2/L3 & commissions ONLY while user is viewing Updates & Timu Yangu (unsubscribes on exit)
   useEffect(() => {
     if (
       !enabled ||
@@ -672,11 +724,6 @@ export function useMemberSession(options?: {
       handleFirestoreError(error, OperationType.LIST, path);
     };
 
-    const unsub1 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline1Uid', '==', effectiveUid), limit(100)),
-      (snap) => setTeamByLevel((prev) => ({ ...prev, l1: mapLiveTeam(snap.docs, 1) })),
-      (err) => handleLiveError(err, 'team_members'),
-    );
     const unsub2 = onSnapshot(
       query(collection(db, 'team_members'), where('upline2Uid', '==', effectiveUid), limit(100)),
       (snap) => setTeamByLevel((prev) => ({ ...prev, l2: mapLiveTeam(snap.docs, 2) })),
@@ -713,7 +760,6 @@ export function useMemberSession(options?: {
     );
 
     return () => {
-      unsub1();
       unsub2();
       unsub3();
       unsubComms();

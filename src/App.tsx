@@ -21,7 +21,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminPage } from './components/AdminPage';
 import { InstallAppModal } from './components/InstallAppModal';
 import { LiveSpringCard } from './components/LiveSpringCard';
@@ -229,6 +229,9 @@ export default function App() {
   const [supportProductTitle, setSupportProductTitle] = useState<string | null>(null);
   const [heroImageError, setHeroImageError] = useState(false);
   const [lastEarnedTsh, setLastEarnedTsh] = useState<number | null>(null);
+  const [seenDirectIds, setSeenDirectIds] = useState<string[]>([]);
+  const [teamPreferredSection, setTeamPreferredSection] = useState<'team' | 'notifications'>('team');
+  const [teamSectionTrigger, setTeamSectionTrigger] = useState(0);
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isOnline = useOnlineStatus();
@@ -393,11 +396,85 @@ export default function App() {
     ? Math.max(0, profile.commissionEarned - approvedWithdrawalsSum)
     : 0;
 
-  const todayUpdatesCount = useMemo(
-    () => buildTodayTeamNotifications(teamMembers, commissions, todayEatKey).length,
+  const directTodayNotifications = useMemo(
+    () =>
+      buildTodayTeamNotifications(teamMembers, commissions, todayEatKey).filter(
+        (item) => item.member.level === 1,
+      ),
     [teamMembers, commissions, todayEatKey],
   );
-  const todayUpdatesBadge = todayUpdatesCount > 999 ? '999+' : String(todayUpdatesCount);
+
+  useEffect(() => {
+    if (!profile?.uid || isImpersonating || typeof window === 'undefined') {
+      setSeenDirectIds([]);
+      return;
+    }
+    const storageKey = `adscenter_seen_direct_updates_v1_${profile.uid}_${todayEatKey}`;
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) {
+        setSeenDirectIds([]);
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      setSeenDirectIds(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []);
+    } catch {
+      setSeenDirectIds([]);
+    }
+  }, [profile?.uid, todayEatKey, isImpersonating]);
+
+  const seenDirectSet = useMemo(() => new Set(seenDirectIds), [seenDirectIds]);
+  const unreadDirectUpdatesCount = useMemo(
+    () => directTodayNotifications.filter((item) => !seenDirectSet.has(item.id)).length,
+    [directTodayNotifications, seenDirectSet],
+  );
+  const unreadDirectUpdatesBadge =
+    unreadDirectUpdatesCount > 999 ? '999+' : String(unreadDirectUpdatesCount);
+
+  const directIdsRef = useRef<string[]>([]);
+  const profileUidRef = useRef<string | null>(null);
+  const isImpersonatingRef = useRef(false);
+
+  useEffect(() => {
+    directIdsRef.current = directTodayNotifications.map((item) => item.id);
+  }, [directTodayNotifications]);
+
+  useEffect(() => {
+    profileUidRef.current = profile?.uid ?? null;
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    isImpersonatingRef.current = isImpersonating;
+  }, [isImpersonating]);
+
+  const markDirectNotificationsSeen = useCallback(() => {
+    const idsToMark = directIdsRef.current;
+    if (idsToMark.length === 0) return;
+    setSeenDirectIds((prev) => {
+      const nextSet = new Set(prev);
+      let changed = false;
+      for (const id of idsToMark) {
+        if (!nextSet.has(id)) {
+          nextSet.add(id);
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      const next = Array.from(nextSet);
+      const uid = profileUidRef.current;
+      if (uid && !isImpersonatingRef.current && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            `adscenter_seen_direct_updates_v1_${uid}_${todayEatKey}`,
+            JSON.stringify(next),
+          );
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
+      return next;
+    });
+  }, [todayEatKey]);
 
   const resolveOrigin = (
     arg?: ModalOriginPoint | { currentTarget?: EventTarget | null } | null,
@@ -445,6 +522,13 @@ export default function App() {
   const openTeamPage = () => {
     unlockAudio();
     setTourActive(false);
+    if (unreadDirectUpdatesCount > 0) {
+      setTeamPreferredSection('notifications');
+      markDirectNotificationsSeen();
+    } else {
+      setTeamPreferredSection('team');
+    }
+    setTeamSectionTrigger((n) => n + 1);
     setActiveView('team');
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -628,9 +712,9 @@ export default function App() {
                     >
                       <Bell className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
                       <span>Updates</span>
-                      {todayUpdatesCount > 0 && (
+                      {activeView !== 'team' && unreadDirectUpdatesCount > 0 && (
                         <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#FF4D2A] px-1.5 font-sans text-[11px] font-bold leading-none text-white shadow-xs tabular-nums">
-                          {todayUpdatesBadge}
+                          {unreadDirectUpdatesBadge}
                         </span>
                       )}
                       {activeView === 'team' && (
@@ -671,9 +755,9 @@ export default function App() {
                     >
                       <Bell className={`size-3.5 shrink-0 ${theme.kickerTextClass}`} aria-hidden="true" />
                       <span>{activeView === 'team' ? 'Video' : 'Updates'}</span>
-                      {activeView !== 'team' && todayUpdatesCount > 0 && (
+                      {activeView !== 'team' && unreadDirectUpdatesCount > 0 && (
                         <span className="absolute -top-1.5 -right-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#FF4D2A] px-1 font-sans text-[10px] font-bold leading-none text-white shadow-[0_2px_6px_rgba(255,77,42,0.45)] ring-[1.5px] ring-[#071923]/85 tabular-nums">
-                          {todayUpdatesBadge}
+                          {unreadDirectUpdatesBadge}
                         </span>
                       )}
                     </motion.button>
@@ -763,9 +847,13 @@ export default function App() {
                     teamMembers={teamMembers}
                     commissions={commissions}
                     todayEatKey={todayEatKey}
+                    unreadDirectCount={unreadDirectUpdatesCount}
+                    preferredSection={teamPreferredSection}
+                    sectionTrigger={teamSectionTrigger}
                     theme={theme}
                     onBackToVideos={openVideosPage}
                     onOpenRegister={handleOpenRegister}
+                    onNotificationsViewed={markDirectNotificationsSeen}
                   />
                 </motion.div>
               ) : (
@@ -1077,9 +1165,9 @@ export default function App() {
                             >
                               <Bell className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
                               <span>Updates & Timu</span>
-                              {todayUpdatesCount > 0 && (
+                              {unreadDirectUpdatesCount > 0 && (
                                 <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#FF4D2A] px-1.5 font-sans text-[11px] font-bold leading-none text-white shadow-xs tabular-nums">
-                                  {todayUpdatesBadge}
+                                  {unreadDirectUpdatesBadge}
                                 </span>
                               )}
                             </OneUITabButton>
