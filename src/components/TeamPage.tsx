@@ -420,7 +420,7 @@ export function TeamPage({
                   readOnly
                   aria-label="Link yako ya kualika"
                   value={referralUrl}
-                  className="min-h-9 flex-1 rounded-xl border border-white/10 bg-black/25 px-3 font-mono text-xs text-white outline-none"
+                  className="min-h-9 min-w-0 flex-1 rounded-xl border border-white/10 bg-black/25 px-3 font-mono text-xs text-white outline-none"
                 />
                 <motion.button
                   whileTap={OS_TAP}
@@ -564,15 +564,15 @@ export function TeamPage({
               <Bell className="relative z-10 size-4" aria-hidden="true" />
               <span className="relative z-10">Notifications za Leo</span>
               <span
-                className={`relative z-10 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-extrabold tabular-nums ${
+                className={`relative z-10 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 font-sans text-[11px] font-bold leading-none tabular-nums ${
                   activeSection === 'notifications'
-                    ? 'bg-white/20 text-white'
+                    ? 'bg-white/25 text-white'
                     : notifCounts.all > 0
-                      ? 'bg-[#EEF3FC] text-[#155EEF]'
-                      : 'bg-slate-100 text-slate-500'
+                      ? 'bg-[#FF4D2A] text-white'
+                      : 'bg-slate-200/80 text-slate-600'
                 }`}
               >
-                {notifCounts.all}
+                {notifCounts.all > 999 ? '999+' : notifCounts.all}
               </span>
             </button>
           </div>

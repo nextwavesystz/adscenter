@@ -2,7 +2,6 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Bell,
-  BookOpen,
   CheckCircle2,
   Clock3,
   Download,
@@ -14,7 +13,7 @@ import {
   ShoppingBag,
   Sparkles,
   TrendingUp,
-  Users,
+  User,
   Volume2,
   Wallet,
   WifiOff,
@@ -384,6 +383,7 @@ export default function App() {
     () => buildTodayTeamNotifications(teamMembers, commissions, todayEatKey).length,
     [teamMembers, commissions, todayEatKey],
   );
+  const todayUpdatesBadge = todayUpdatesCount > 999 ? '999+' : String(todayUpdatesCount);
 
   const resolveOrigin = (
     arg?: ModalOriginPoint | { currentTarget?: EventTarget | null } | null,
@@ -509,20 +509,20 @@ export default function App() {
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={OS_SPRING_PAGE}
-            className={`transform-gpu min-h-screen transition-colors duration-500 ${theme.pageCanvasClass}`}
+            className={`transform-gpu min-h-screen w-full overflow-x-clip transition-colors duration-500 ${theme.pageCanvasClass}`}
           >
             {/* Top Bar Contract: 3 zones (Brand wordmark — 4 single-line links — 1 primary CTA) */}
             <header className={`sticky top-0 z-30 border-b backdrop-blur-xl transition-colors duration-500 ${theme.headerClass}`}>
-              <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-6 px-4 sm:px-6">
+              <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6">
                 <motion.button
                   whileTap={OS_TAP}
                   transition={OS_SPRING_CONTROL}
                   type="button"
                   onClick={openVideosPage}
-                  className="transform-gpu flex items-center gap-2.5 font-display text-xl font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+                  className="transform-gpu flex items-center gap-1.5 font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 sm:gap-2.5 sm:text-xl"
                 >
-                  <span className={`grid size-8 place-items-center rounded-[10px] bg-white/10 ring-1 ring-white/20 ${theme.kickerTextClass}`}>
-                    <Play className="size-4 fill-current" aria-hidden="true" />
+                  <span className={`grid size-7 place-items-center rounded-[10px] bg-white/10 ring-1 ring-white/20 sm:size-8 ${theme.kickerTextClass}`}>
+                    <Play className="size-3.5 fill-current sm:size-4" aria-hidden="true" />
                   </span>
                   <span>AdsCenter</span>
                 </motion.button>
@@ -558,15 +558,11 @@ export default function App() {
                     >
                       <Bell className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
                       <span>Updates</span>
-                      <span
-                        className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-extrabold tabular-nums ${
-                          todayUpdatesCount > 0
-                            ? 'bg-rose-500 text-white'
-                            : 'bg-white/12 text-white/80'
-                        }`}
-                      >
-                        {todayUpdatesCount}
-                      </span>
+                      {todayUpdatesCount > 0 && (
+                        <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#FF4D2A] px-1.5 font-sans text-[11px] font-bold leading-none text-white shadow-xs tabular-nums">
+                          {todayUpdatesBadge}
+                        </span>
+                      )}
                       {activeView === 'team' && (
                         <motion.span
                           layoutId="top-nav-underline"
@@ -592,7 +588,7 @@ export default function App() {
                   </button>
                 </nav>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex min-w-0 items-center gap-2">
                   {hasActivatedAccount && (
                     <motion.button
                       whileTap={OS_TAP}
@@ -601,19 +597,13 @@ export default function App() {
                       data-tour="quick-team"
                       onClick={activeView === 'team' ? openVideosPage : openTeamPage}
                       aria-label="Updates na Timu Yangu"
-                      className="transform-gpu inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-white/[0.15] md:hidden"
+                      className="transform-gpu relative inline-flex min-h-9 shrink-0 items-center gap-1 rounded-xl border border-white/15 bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-white/[0.15] sm:min-h-10 sm:gap-1.5 sm:px-3 sm:py-2 sm:text-xs md:hidden"
                     >
-                      <Bell className={`size-3.5 ${theme.kickerTextClass}`} aria-hidden="true" />
+                      <Bell className={`size-3.5 shrink-0 ${theme.kickerTextClass}`} aria-hidden="true" />
                       <span>{activeView === 'team' ? 'Video' : 'Updates'}</span>
-                      {activeView !== 'team' && (
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-extrabold tabular-nums ${
-                            todayUpdatesCount > 0
-                              ? 'bg-rose-500 text-white'
-                              : 'bg-white/15 text-white/85'
-                          }`}
-                        >
-                          {todayUpdatesCount}
+                      {activeView !== 'team' && todayUpdatesCount > 0 && (
+                        <span className="absolute -top-1.5 -right-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#FF4D2A] px-1 font-sans text-[10px] font-bold leading-none text-white shadow-[0_2px_6px_rgba(255,77,42,0.45)] ring-[1.5px] ring-[#071923]/85 tabular-nums">
+                          {todayUpdatesBadge}
                         </span>
                       )}
                     </motion.button>
@@ -624,13 +614,13 @@ export default function App() {
                     type="button"
                     data-tour="header-account"
                     onClick={handleOpenRegister}
-                    className={`transform-gpu inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold shadow-lg ring-1 transition-colors whitespace-nowrap shrink-0 sm:text-sm ${theme.primaryCtaClass}`}
+                    className={`transform-gpu inline-flex min-h-9 min-w-0 max-w-[144px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold shadow-lg ring-1 transition-colors whitespace-nowrap sm:min-h-10 sm:max-w-none sm:shrink-0 sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm ${theme.primaryCtaClass}`}
                   >
-                    {profile && <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />}
-                    <span>
+                    {profile && <User className="size-3.5 shrink-0 sm:size-4" aria-hidden="true" />}
+                    <span className="truncate">
                       {profile ? `@${profile.username}` : firebaseUser ? 'Kamilisha Wasifu' : 'Fungua / Ingia'}
                     </span>
-                    <ArrowUpRight className="size-4" aria-hidden="true" />
+                    <ArrowUpRight className="size-3.5 shrink-0 sm:size-4" aria-hidden="true" />
                   </motion.button>
                 </div>
               </div>
@@ -746,10 +736,10 @@ export default function App() {
                         type="button"
                         onClick={handleOpenRegister}
                         aria-label="Fungua kitabu cha taarifa za akaunti"
-                        className="transform-gpu flex items-center gap-3.5 rounded-2xl border border-white/15 bg-white/[0.07] px-4 py-2.5 text-left backdrop-blur-md transition-colors hover:bg-white/[0.12]"
+                        className="transform-gpu flex max-w-full items-center gap-3.5 rounded-2xl border border-white/15 bg-white/[0.07] px-4 py-2.5 text-left backdrop-blur-md transition-colors hover:bg-white/[0.12]"
                       >
                         <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white/12 text-white">
-                          <BookOpen className="size-4" aria-hidden="true" />
+                          <User className="size-4" aria-hidden="true" />
                         </span>
                         <div className="flex items-center gap-4">
                           <div>
@@ -786,7 +776,7 @@ export default function App() {
                   {/* Primary Bento Grid */}
                   <div className="grid items-stretch gap-5 lg:grid-cols-12">
                     {/* Left: Glassmorphic Wallet & Actions Bento */}
-                    <div className="flex flex-col justify-between gap-4 lg:col-span-7">
+                    <div className="flex min-w-0 flex-col justify-between gap-4 lg:col-span-7">
                       {/* Digital Account Pass Card right at the top for ALL logged-in accounts */}
                       {profile && (
                         <article
@@ -973,8 +963,8 @@ export default function App() {
                               <Bell className={`size-4 ${theme.kickerTextClass}`} aria-hidden="true" />
                               <span>Updates & Timu</span>
                               {todayUpdatesCount > 0 && (
-                                <span className="rounded-md bg-rose-500 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-white tabular-nums">
-                                  {todayUpdatesCount}
+                                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#FF4D2A] px-1.5 font-sans text-[11px] font-bold leading-none text-white shadow-xs tabular-nums">
+                                  {todayUpdatesBadge}
                                 </span>
                               )}
                             </motion.button>
@@ -1021,7 +1011,7 @@ export default function App() {
                     </div>
 
                     {/* Right: Editorial Hero Showcase */}
-                    <div className="lg:col-span-5">
+                    <div className="min-w-0 lg:col-span-5">
                       <div className="relative h-full min-h-[320px] overflow-hidden rounded-[26px] border border-white/12 bg-[#0A1931] shadow-2xl shadow-blue-950/50 lg:min-h-[440px]">
                         {!heroImageError ? (
                           <img
@@ -1170,7 +1160,7 @@ export default function App() {
                   data-tour="dashboard-tasks"
                   role="tablist"
                   aria-label="Chuja kwa aina ya bidhaa"
-                  className={`no-scrollbar mt-5 flex items-center gap-1.5 overflow-x-auto rounded-2xl border p-1.5 shadow-xs ${theme.tabContainerClass}`}
+                  className={`no-scrollbar mt-5 flex w-full min-w-0 items-center gap-1.5 overflow-x-auto rounded-2xl border p-1.5 shadow-xs ${theme.tabContainerClass}`}
                 >
                   {VIDEO_CATEGORIES.map((cat) => {
                     const active = selectedCategory === cat.id;
