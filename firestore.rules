@@ -126,14 +126,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function expectedWithdrawFee(amount) {
+      return amount < 50000 ? 3000
+        : (amount < 100000 ? 5000
+          : (amount < 250000 ? 8000
+            : (amount < 500000 ? 15000
+              : (amount < 1000000 ? 25000
+                : (amount < 2500000 ? 40000
+                  : (amount < 5000000 ? 70000 : 100000))))));
+    }
+
     function isValidWithdrawalRecord(data, userId, withdrawalId) {
       return data.keys().hasAll(['id', 'userId', 'amount', 'phone', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userId', 'amount', 'phone', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'amount', 'phone', 'status', 'createdAt', 'fee', 'netAmount'])
         && data.id == withdrawalId
         && isValidId(data.id)
         && data.userId == userId
         && isValidId(data.userId)
         && data.amount is number && data.amount > 0 && data.amount <= 500000000
+        && (!('fee' in data) || (
+          'netAmount' in data
+          && data.amount >= 20000
+          && data.fee is int
+          && data.fee == expectedWithdrawFee(data.amount)
+          && data.netAmount is number
+          && data.netAmount == (data.amount - data.fee)
+          && data.netAmount > 0
+        ))
+        && (!('netAmount' in data) || 'fee' in data)
         && isValidTzPhone(data.phone)
         && data.status in ['pending', 'approved']
         && data.createdAt is timestamp;
@@ -357,6 +377,9 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(withdrawalId)
           && isValidWithdrawalRecord(incoming(), userId, withdrawalId)
+          && 'fee' in incoming()
+          && 'netAmount' in incoming()
+          && incoming().amount >= 20000
           && incoming().userId == request.auth.uid
           && incoming().status == 'pending'
           && incoming().createdAt == request.time
@@ -371,6 +394,10 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().userId == existing().userId
           && incoming().amount == existing().amount
+          && ((!('fee' in existing()) && !('fee' in incoming()))
+            || ('fee' in existing() && 'fee' in incoming()
+              && incoming().fee == existing().fee
+              && incoming().netAmount == existing().netAmount))
           && incoming().phone == existing().phone
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['status']);

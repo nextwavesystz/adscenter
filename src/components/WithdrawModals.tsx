@@ -1,8 +1,9 @@
-import { AlertCircle, ArrowUpRight, CheckCircle2, Clock3, Loader2, Receipt, Volume2, X } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, CheckCircle2, ChevronDown, Clock3, Loader2, Receipt, Volume2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { formatTsh, MIN_WITHDRAW_TSH } from '../constants/config';
 import { getPackageById } from '../constants/packages';
+import { getWithdrawBreakdown, WITHDRAW_FEE_TIERS } from '../constants/withdrawFees';
 import type { MemberProfile } from '../hooks/useMemberSession';
 import { useOriginSheet } from '../hooks/useOriginSheet';
 import {
@@ -55,6 +56,7 @@ export function WithdrawModal({
   const [step, setStep] = useState<'input' | 'processing' | 'warning'>('input');
   const [amountInput, setAmountInput] = useState('');
   const [submittedAmount, setSubmittedAmount] = useState(0);
+  const [showFeeSchedule, setShowFeeSchedule] = useState(false);
   const timerRef = useRef<number | null>(null);
   const dismissedVoiceRef = useRef(false);
 
@@ -76,6 +78,7 @@ export function WithdrawModal({
       setStep('input');
       setAmountInput(balance > 0 ? String(balance) : '');
       setSubmittedAmount(0);
+      setShowFeeSchedule(false);
       if (!isAccountActive) {
         void loadVoiceTutorialUrl(WITHDRAW_INACTIVE_VOICE).catch(() => {});
       }
@@ -103,6 +106,9 @@ export function WithdrawModal({
   const isBelowMinimum =
     Number.isFinite(numericAmount) && numericAmount > 0 && numericAmount < MIN_WITHDRAW_TSH;
   const canSubmit = Number.isFinite(numericAmount) && numericAmount >= MIN_WITHDRAW_TSH;
+  const liveBreakdown = canSubmit ? getWithdrawBreakdown(numericAmount) : null;
+  const submittedBreakdown =
+    submittedAmount > 0 ? getWithdrawBreakdown(submittedAmount) : null;
   const isCommissionBacked =
     isAccountActive && submittedAmount > 0 && withdrawableCommission >= submittedAmount;
 
@@ -274,6 +280,65 @@ export function WithdrawModal({
                       </motion.button>
                     </div>
 
+                    {liveBreakdown && (
+                      <div className="rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] p-3.5 text-xs">
+                        <div className="flex items-center justify-between text-slate-600">
+                          <span>Kiasi unachotoa</span>
+                          <span className="font-mono font-bold text-[#0A192F] tabular-nums">
+                            {formatTsh(liveBreakdown.grossAmount)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between text-amber-800">
+                          <span>Transaction Fee (Makato)</span>
+                          <span className="font-mono font-bold tabular-nums">
+                            - {formatTsh(liveBreakdown.feeAmount)}
+                          </span>
+                        </div>
+                        <div className="mt-2 flex items-center justify-between border-t border-[#D5E0F0] pt-2">
+                          <span className="font-bold text-[#0A192F]">Utakachopokea (Mkononi)</span>
+                          <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
+                            {formatTsh(liveBreakdown.netAmount)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rounded-2xl border border-[#E5ECF6] bg-white">
+                      <button
+                        type="button"
+                        onClick={() => setShowFeeSchedule((prev) => !prev)}
+                        className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold text-slate-600 transition hover:text-[#0A192F]"
+                        aria-expanded={showFeeSchedule}
+                      >
+                        <span>Ona Viwango vya Transaction Fees (kuanzia 3,000/=)</span>
+                        <ChevronDown
+                          className={`size-4 transition-transform ${showFeeSchedule ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                      {showFeeSchedule && (
+                        <div className="border-t border-[#E5ECF6] px-3.5 py-2.5">
+                          <div className="mb-1.5 flex justify-between text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                            <span>Kiwango cha Kutoa (TSh)</span>
+                            <span>Transaction Fee</span>
+                          </div>
+                          <ul className="space-y-1 text-xs">
+                            {WITHDRAW_FEE_TIERS.map((tier) => (
+                              <li
+                                key={tier.label}
+                                className="flex items-center justify-between font-mono text-[11px] tabular-nums"
+                              >
+                                <span className="text-slate-600">{tier.label}</span>
+                                <span className="font-bold text-[#0A192F]">
+                                  {formatTsh(tier.feeTsh)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+
                     <motion.button
                       whileTap={OS_TAP}
                       transition={OS_SPRING_CONTROL}
@@ -281,7 +346,9 @@ export function WithdrawModal({
                       disabled={!canSubmit}
                       className="transform-gpu flex min-h-12 w-full items-center justify-center rounded-2xl bg-[#155EEF] px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1049C5] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      Toa Pesa Sasa
+                      {liveBreakdown
+                        ? `Toa ${formatTsh(liveBreakdown.grossAmount)} (Pokee ${formatTsh(liveBreakdown.netAmount)})`
+                        : 'Toa Pesa Sasa'}
                     </motion.button>
                   </form>
                 )}
@@ -370,6 +437,28 @@ export function WithdrawModal({
                               ? 'Malipo yako yanatumwa kwenye namba yako ya simu.'
                               : 'Ombi lako lipo kwenye uhakiki wa kawaida wa mfumo kabla ya kutumwa.'}
                           </p>
+                          {submittedBreakdown && (
+                            <div className="mt-3 w-full rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] p-3.5 text-left text-xs">
+                              <div className="flex items-center justify-between text-slate-600">
+                                <span>Kiasi ulichoomba</span>
+                                <span className="font-mono font-bold text-[#0A192F] tabular-nums">
+                                  {formatTsh(submittedBreakdown.grossAmount)}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 flex items-center justify-between text-amber-800">
+                                <span>Transaction Fee</span>
+                                <span className="font-mono font-bold tabular-nums">
+                                  - {formatTsh(submittedBreakdown.feeAmount)}
+                                </span>
+                              </div>
+                              <div className="mt-2 flex items-center justify-between border-t border-[#D5E0F0] pt-2">
+                                <span className="font-bold text-[#0A192F]">Utakachopokea (Mkononi)</span>
+                                <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
+                                  {formatTsh(submittedBreakdown.netAmount)}
+                                </span>
+                              </div>
+                            </div>
+                          )}
                         </>
                       ) : (
                         <>
@@ -401,7 +490,14 @@ export function WithdrawModal({
                               </strong>{' '}
                               uweze kupokea pesa ulizokusanya kwa kuangalia video za matangazo.
                             </p>
-                            <p className="mt-2 text-[11px] font-semibold text-emerald-800">
+                            {submittedBreakdown && (
+                              <p className="mt-2 text-[11px] font-semibold text-amber-900">
+                                Ombi: {formatTsh(submittedBreakdown.grossAmount)} · Transaction Fee:{' '}
+                                {formatTsh(submittedBreakdown.feeAmount)} · Utapokea:{' '}
+                                {formatTsh(submittedBreakdown.netAmount)}
+                              </p>
+                            )}
+                            <p className="mt-1.5 text-[11px] font-semibold text-emerald-800">
                               Salio lako ({formatTsh(balance)}) limehifadhiwa salama.
                             </p>
                           </div>
@@ -581,90 +677,109 @@ export function WithdrawHistoryModal({
                   </div>
                 ) : (
                   <ul className="space-y-3">
-                    {records.map((rec) => (
-                      <li
-                        key={rec.id}
-                        className="rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] p-4"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="flex items-center gap-2 font-display text-sm font-bold text-[#0A192F]">
-                            <Receipt className="size-4 text-[#155EEF]" aria-hidden="true" />
-                            <span>Risiti ya Muamala</span>
-                          </span>
-                          {rec.status === 'approved' ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
-                              <CheckCircle2 className="size-3.5" aria-hidden="true" />
-                              <span>Approved</span>
+                    {records.map((rec) => {
+                      const breakdown = getWithdrawBreakdown(rec.amount, rec.fee);
+                      return (
+                        <li
+                          key={rec.id}
+                          className="rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] p-4"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="flex items-center gap-2 font-display text-sm font-bold text-[#0A192F]">
+                              <Receipt className="size-4 text-[#155EEF]" aria-hidden="true" />
+                              <span>Risiti ya Muamala</span>
                             </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700">
-                              <Clock3 className="size-3.5" aria-hidden="true" />
-                              <span>Pending</span>
-                            </span>
-                          )}
-                        </div>
-
-                        <dl className="mt-3 space-y-1.5 text-xs">
-                          <div className="flex justify-between">
-                            <dt className="text-slate-500">Namba ya muamala</dt>
-                            <dd className="font-mono font-bold text-[#0A192F] tabular-nums">
-                              {rec.id}
-                            </dd>
-                          </div>
-                          <div className="flex justify-between">
-                            <dt className="text-slate-500">Kiasi</dt>
-                            <dd className="font-mono font-bold text-[#0A192F] tabular-nums">
-                              {formatTsh(rec.amount)}
-                            </dd>
-                          </div>
-                          <div className="flex justify-between">
-                            <dt className="text-slate-500">Tarehe</dt>
-                            <dd className="font-medium text-slate-700 tabular-nums">
-                              {new Date(rec.date).toLocaleString('sw-TZ')}
-                            </dd>
-                          </div>
-                          <div className="flex justify-between">
-                            <dt className="text-slate-500">Hali</dt>
-                            <dd className="font-bold text-amber-700">
-                              {rec.status === 'approved' ? 'Imekamilika' : 'Inasubiri (Pending)'}
-                            </dd>
-                          </div>
-                        </dl>
-
-                        {rec.status !== 'approved' && (
-                          <div className="mt-3 border-t border-[#D5E0F0] pt-2.5">
-                            <p className="text-xs leading-relaxed text-slate-600">
-                              {registeredAccount?.activationStatus === 'active'
-                                ? 'Ombi lako lipo kwenye uhakiki wa kawaida wa mfumo kabla ya kutumwa kwenye namba yako.'
-                                : registeredAccount
-                                  ? 'Kamilisha malipo ya package yako kwenye akaunti ili kupokea pesa zako.'
-                                  : 'Malipo yatakamilika baada ya kufungua account na kuweka namba yako ya kupokelea.'}
-                            </p>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                onClose();
-                                onOpenRegister({
-                                  x: Math.round(rect.left + rect.width / 2),
-                                  y: Math.round(rect.top + rect.height / 2),
-                                });
-                              }}
-                              className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-[#155EEF] hover:underline"
-                            >
-                              <span>
-                                {registeredAccount?.activationStatus === 'active'
-                                  ? 'Angalia akaunti yako'
-                                  : registeredAccount
-                                    ? 'Kamilisha malipo sasa'
-                                    : 'Fungua account sasa'}
+                            {rec.status === 'approved' ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                                <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                                <span>Approved</span>
                               </span>
-                              <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                            </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700">
+                                <Clock3 className="size-3.5" aria-hidden="true" />
+                                <span>Pending</span>
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </li>
-                    ))}
+
+                          <dl className="mt-3 space-y-1.5 text-xs">
+                            <div className="flex justify-between">
+                              <dt className="text-slate-500">Namba ya muamala</dt>
+                              <dd className="font-mono font-bold text-[#0A192F] tabular-nums">
+                                {rec.id}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-slate-500">Kiasi ulichoomba</dt>
+                              <dd className="font-mono font-bold text-[#0A192F] tabular-nums">
+                                {formatTsh(breakdown.grossAmount)}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-slate-500">Transaction Fee</dt>
+                              <dd className="font-mono font-bold text-amber-800 tabular-nums">
+                                - {formatTsh(breakdown.feeAmount)}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between border-t border-[#DCE5F4] pt-1.5">
+                              <dt className="font-bold text-[#0A192F]">Utakachopokea (Net)</dt>
+                              <dd className="font-mono font-extrabold text-emerald-700 tabular-nums">
+                                {formatTsh(breakdown.netAmount)}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-slate-500">Tarehe</dt>
+                              <dd className="font-medium text-slate-700 tabular-nums">
+                                {new Date(rec.date).toLocaleString('sw-TZ')}
+                              </dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="text-slate-500">Hali</dt>
+                              <dd
+                                className={`font-bold ${
+                                  rec.status === 'approved' ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {rec.status === 'approved' ? 'Imekamilika' : 'Inasubiri (Pending)'}
+                              </dd>
+                            </div>
+                          </dl>
+
+                          {rec.status !== 'approved' && (
+                            <div className="mt-3 border-t border-[#D5E0F0] pt-2.5">
+                              <p className="text-xs leading-relaxed text-slate-600">
+                                {registeredAccount?.activationStatus === 'active'
+                                  ? 'Ombi lako lipo kwenye uhakiki wa kawaida wa mfumo kabla ya kutumwa kwenye namba yako.'
+                                  : registeredAccount
+                                    ? 'Kamilisha malipo ya package yako kwenye akaunti ili kupokea pesa zako.'
+                                    : 'Malipo yatakamilika baada ya kufungua account na kuweka namba yako ya kupokelea.'}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  onClose();
+                                  onOpenRegister({
+                                    x: Math.round(rect.left + rect.width / 2),
+                                    y: Math.round(rect.top + rect.height / 2),
+                                  });
+                                }}
+                                className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-[#155EEF] hover:underline"
+                              >
+                                <span>
+                                  {registeredAccount?.activationStatus === 'active'
+                                    ? 'Angalia akaunti yako'
+                                    : registeredAccount
+                                      ? 'Kamilisha malipo sasa'
+                                      : 'Fungua account sasa'}
+                                </span>
+                                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>

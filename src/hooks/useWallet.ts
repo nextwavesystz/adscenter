@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import { getWithdrawBreakdown } from '../constants/withdrawFees';
 
 export interface WithdrawRecord {
   id: string;
   amount: number;
+  fee?: number;
+  netAmount?: number;
   date: string;
   status: 'pending' | 'approved';
 }
@@ -67,16 +70,19 @@ export function useWallet() {
 
   const recordWithdrawAttempt = useCallback((amount: number) => {
     if (!amount || amount <= 0) return;
+    const { grossAmount, feeAmount, netAmount } = getWithdrawBreakdown(amount);
     const txId = `AC${Date.now().toString().slice(-8)}`;
     const record: WithdrawRecord = {
       id: txId,
-      amount,
+      amount: grossAmount,
+      fee: feeAmount,
+      netAmount,
       date: new Date().toISOString(),
       status: 'pending',
     };
     setWallet((prev) => ({
       ...prev,
-      balance: Math.max(0, prev.balance - amount),
+      balance: Math.max(0, prev.balance - grossAmount),
       withdrawHistory: [record, ...prev.withdrawHistory],
     }));
   }, []);

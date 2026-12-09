@@ -1,8 +1,10 @@
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -20,6 +22,7 @@ import {
 } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MIN_WITHDRAW_TSH } from '../constants/config';
+import { getWithdrawBreakdown } from '../constants/withdrawFees';
 import {
   canUpgradePackage,
   PACKAGE_COMMISSIONS,
@@ -245,8 +248,9 @@ export function useMemberSession() {
     }
   }, [guestWallet]);
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state (and finish any pending redirect flow cleanly)
   useEffect(() => {
+    void getRedirectResult(auth).catch(() => {});
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
@@ -333,9 +337,14 @@ export function useMemberSession() {
       (snap) => {
         const items: WithdrawRecord[] = snap.docs.map((docSnap) => {
           const d = docSnap.data();
+          const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
+          const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
+          const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
           return {
             id: String(d.id ?? docSnap.id),
-            amount: typeof d.amount === 'number' ? d.amount : 0,
+            amount: rawAmount,
+            fee: feeAmount,
+            netAmount,
             date: timestampToIso(d.createdAt),
             status: d.status === 'approved' ? 'approved' : 'pending',
           };
@@ -757,7 +766,25 @@ export function useMemberSession() {
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
-    await signInWithPopup(auth, googleProvider);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
+      if (
+        isTopWindow &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/web-storage-unsupported')
+      ) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+      throw err;
+    }
   }, []);
 
   const completeGoogleProfile = useCallback(
@@ -1008,6 +1035,7 @@ export function useMemberSession() {
     async (amount: number) => {
       const safeAmount = Math.round(amount);
       if (!safeAmount || safeAmount < MIN_WITHDRAW_TSH) return;
+      const { feeAmount, netAmount } = getWithdrawBreakdown(safeAmount);
       const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
       const txId = `AC${Date.now().toString().slice(-7)}${rand}`;
 
@@ -1019,6 +1047,8 @@ export function useMemberSession() {
             id: txId,
             userId: auth.currentUser.uid,
             amount: safeAmount,
+            fee: feeAmount,
+            netAmount,
             phone: profile.phone,
             status: 'pending',
             createdAt: serverTimestamp(),
@@ -1037,6 +1067,8 @@ export function useMemberSession() {
       const record: WithdrawRecord = {
         id: txId,
         amount: safeAmount,
+        fee: feeAmount,
+        netAmount,
         date: new Date().toISOString(),
         status: 'pending',
       };

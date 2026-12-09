@@ -132,7 +132,15 @@
         },
         "amount": {
           "type": "number",
-          "description": "Requested withdrawal amount in TSh."
+          "description": "Gross requested withdrawal amount in TSh deducted from wallet."
+        },
+        "fee": {
+          "type": "number",
+          "description": "Progressive transaction fee in TSh starting from 3,000."
+        },
+        "netAmount": {
+          "type": "number",
+          "description": "Net payout sent to member mobile money (amount minus fee)."
         },
         "phone": {
           "type": "string",

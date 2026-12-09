@@ -1,4 +1,9 @@
-import { signInWithPopup, type User as FirebaseUser } from 'firebase/auth';
+import {
+  getRedirectResult,
+  signInWithPopup,
+  signInWithRedirect,
+  type User as FirebaseUser,
+} from 'firebase/auth';
 import {
   collection,
   collectionGroup,
@@ -52,6 +57,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatTsh } from '../constants/config';
+import { getWithdrawBreakdown } from '../constants/withdrawFees';
 import {
   getPackageById,
   PACKAGE_COMMISSIONS,
@@ -84,6 +90,8 @@ interface AdminWithdrawalRow {
   id: string;
   userId: string;
   amount: number;
+  fee: number;
+  netAmount: number;
   phone: string;
   status: 'pending' | 'approved';
   createdAt: string;
@@ -306,6 +314,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   const [initialSharedSms, setInitialSharedSms] = useState<string>('');
   const syncedPublicPayoutIdsRef = useRef<Set<string>>(new Set());
 
+  const isEmbeddedIframe = typeof window !== 'undefined' && window.self !== window.top;
   const isOwnerGoogleVerified =
     Boolean(firebaseUser?.email) &&
     firebaseUser?.email?.toLowerCase() === OWNER_ADMIN_EMAIL &&
@@ -353,6 +362,40 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
   useEffect(() => {
     void loadAdminStatus();
   }, [loadAdminStatus]);
+
+  // Handle pending Google sign-in redirect result (e.g. mobile browsers on custom domains)
+  useEffect(() => {
+    let active = true;
+    void getRedirectResult(auth)
+      .then((cred) => {
+        if (!active || !cred?.user) return;
+        if (cred.user.email?.toLowerCase() !== OWNER_ADMIN_EMAIL) {
+          setGoogleAuthError(
+            `Akaunti iliyochaguliwa (${cred.user.email || 'haijulikani'}) si akaunti ya mmiliki (${OWNER_ADMIN_EMAIL}).`,
+          );
+        } else {
+          setGoogleAuthError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        if (code === 'auth/unauthorized-domain') {
+          setGoogleAuthError(
+            `Domain hii (${host}) haijaidhinishwa kwenye Firebase (${code}). Ongeza "${host}" kwenye Firebase Console → Authentication → Settings → Authorized domains.`,
+          );
+        } else if (code) {
+          setGoogleAuthError(`Imeshindwa kuthibitisha Google (${code}).`);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Capture SMS shared via Android PWA Share Target (/admin?share_text=...)
   useEffect(() => {
@@ -466,10 +509,15 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         setUsePerUserWithdrawalsFallback(false);
         const list: AdminWithdrawalRow[] = snap.docs.map((dSnap) => {
           const d = dSnap.data();
+          const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
+          const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
+          const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
           return {
             id: String(d.id ?? dSnap.id),
             userId: String(d.userId ?? dSnap.ref.parent.parent?.id ?? ''),
-            amount: typeof d.amount === 'number' ? d.amount : 0,
+            amount: rawAmount,
+            fee: feeAmount,
+            netAmount,
             phone: String(d.phone ?? ''),
             status: d.status === 'approved' ? 'approved' : 'pending',
             createdAt: tsToIso(d.createdAt),
@@ -538,10 +586,15 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
         const memberUid = members[idx]?.uid ?? '';
         for (const dSnap of res.value.docs) {
           const d = dSnap.data();
+          const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
+          const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
+          const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee);
           merged.push({
             id: String(d.id ?? dSnap.id),
             userId: String(d.userId ?? memberUid),
-            amount: typeof d.amount === 'number' ? d.amount : 0,
+            amount: rawAmount,
+            fee: feeAmount,
+            netAmount,
             phone: String(d.phone ?? ''),
             status: d.status === 'approved' ? 'approved' : 'pending',
             createdAt: tsToIso(d.createdAt),
@@ -594,12 +647,21 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     }
     let pendingWithdrawCount = 0;
     let pendingWithdrawSum = 0;
+    let pendingPayableFees = 0;
+    let pendingWithdrawNetSum = 0;
+    let totalApprovedFees = 0;
+    let totalApprovedNet = 0;
     for (const w of withdrawals) {
-      if (w.status === 'pending') {
+      if (w.status === 'approved') {
+        totalApprovedFees += w.fee;
+        totalApprovedNet += w.netAmount;
+      } else if (w.status === 'pending') {
         const payableLeft = payableCommissionByUid.get(w.userId) ?? 0;
         if (payableLeft >= w.amount) {
           pendingWithdrawCount += 1;
           pendingWithdrawSum += w.amount;
+          pendingPayableFees += w.fee;
+          pendingWithdrawNetSum += w.netAmount;
         }
       }
     }
@@ -615,6 +677,10 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
       totalPackageRevenue,
       pendingWithdrawCount,
       pendingWithdrawSum,
+      pendingPayableFees,
+      pendingWithdrawNetSum,
+      totalApprovedFees,
+      totalApprovedNet,
       totalCommissionSum,
     };
   }, [members, withdrawals, commissions, payableCommissionByUid]);
@@ -1188,18 +1254,75 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
     }
   };
 
-  const handleGoogleOwnerVerify = async () => {
+  const formatGoogleAuthFailure = (err: unknown): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    const msg = err instanceof Error ? err.message : '';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'domain hii';
+
+    if (code === 'auth/unauthorized-domain') {
+      return `Domain hii (${host}) bado haijaidhinishwa kwenye Firebase (${code}). Fungua Firebase Console → Authentication → Settings → Authorized domains kisha uongeze "${host}".`;
+    }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported'
+    ) {
+      return `Pop-up imezuiwa kwenye kivinjari (${code}). ${
+        !isEmbeddedIframe
+          ? 'Bonyeza "Google Redirect (Simu)" hapa chini.'
+          : 'Bonyeza "Tab Mpya" au ruhusu pop-ups.'
+      }`;
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return `Dirisha la Google lilifungwa kabla ya kukamilika (${code}). Jaribu tena${
+        !isEmbeddedIframe ? ' au tumia "Google Redirect (Simu)"' : ''
+      }.`;
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Hitilafu ya mtandao wakati wa kuwasiliana na Google (auth/network-request-failed).';
+    }
+    return `Imeshindwa kuthibitisha Google (${code || msg || 'hitilafu isiyojulikana'}).`;
+  };
+
+  const handleGoogleOwnerVerify = async (preferRedirect = false) => {
     setGoogleAuthError(null);
     setGoogleAuthLoading(true);
     try {
+      if (preferRedirect && !isEmbeddedIframe) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+
       const cred = await signInWithPopup(auth, googleProvider);
       if (cred.user.email?.toLowerCase() !== OWNER_ADMIN_EMAIL) {
         setGoogleAuthError(
           `Akaunti iliyochaguliwa (${cred.user.email || 'haijulikani'}) si akaunti ya mmiliki (${OWNER_ADMIN_EMAIL}).`,
         );
       }
-    } catch {
-      setGoogleAuthError('Dirisha la Google halikukamilika. Hakikisha pop-up imeruhusiwa.');
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        !preferRedirect &&
+        !isEmbeddedIframe &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/web-storage-unsupported')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setGoogleAuthError(formatGoogleAuthFailure(redirectErr));
+          return;
+        }
+      }
+      setGoogleAuthError(formatGoogleAuthFailure(err));
     } finally {
       setGoogleAuthLoading(false);
     }
@@ -1629,7 +1752,10 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
           prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
         );
       }
-      pushToast('ok', `Ombi ${row.id} (${formatTsh(row.amount)}) limethibitishwa (Approved).`);
+      pushToast(
+        'ok',
+        `Ombi ${row.id} (Alichoomba: ${formatTsh(row.amount)} · Fee: ${formatTsh(row.fee)} · Net: ${formatTsh(row.netAmount)}) limethibitishwa (Approved).`,
+      );
     } catch (error) {
       console.error('Admin approve withdrawal error:', error);
       pushToast('err', 'Imeshindwa kuthibitisha ombi la kutoa pesa.');
@@ -1998,7 +2124,7 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   transition={OS_SPRING_CONTROL}
                   type="button"
                   disabled={googleAuthLoading}
-                  onClick={() => void handleGoogleOwnerVerify()}
+                  onClick={() => void handleGoogleOwnerVerify(false)}
                   className="inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-6 py-3 text-xs font-extrabold text-white shadow-md transition hover:bg-[#1049C5] disabled:opacity-60"
                 >
                   {googleAuthLoading ? (
@@ -2009,15 +2135,29 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                   <span>Thibitisha na Google</span>
                 </motion.button>
 
-                <a
-                  href="/admin"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 py-3 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100"
-                >
-                  <ExternalLink className="size-3.5 text-[#155EEF]" aria-hidden="true" />
-                  <span>Tab Mpya</span>
-                </a>
+                {!isEmbeddedIframe ? (
+                  <motion.button
+                    whileTap={OS_TAP}
+                    transition={OS_SPRING_CONTROL}
+                    type="button"
+                    disabled={googleAuthLoading}
+                    onClick={() => void handleGoogleOwnerVerify(true)}
+                    className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 py-3 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100 disabled:opacity-60"
+                  >
+                    <ExternalLink className="size-3.5 text-[#155EEF]" aria-hidden="true" />
+                    <span>Google Redirect (Simu)</span>
+                  </motion.button>
+                ) : (
+                  <a
+                    href="/admin"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-2xl border border-[#D5E0F0] bg-[#F8FAFD] px-4 py-3 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100"
+                  >
+                    <ExternalLink className="size-3.5 text-[#155EEF]" aria-hidden="true" />
+                    <span>Tab Mpya</span>
+                  </a>
+                )}
               </div>
             </div>
           </section>
@@ -2718,6 +2858,12 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                   <span className="font-mono text-sm font-extrabold text-[#0A192F]">
                                     {formatTsh(w.amount)}
                                   </span>
+                                  <span className="rounded-md bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900">
+                                    Fee: -{formatTsh(w.fee)}
+                                  </span>
+                                  <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-mono text-[11px] font-extrabold text-emerald-900">
+                                    Anapokea: {formatTsh(w.netAmount)}
+                                  </span>
                                   <span className="font-mono text-xs text-slate-500">#{w.id}</span>
                                   <span
                                     className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
@@ -2742,7 +2888,10 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                                 </p>
                                 {!isApproved && (
                                   <p className="text-[11px] font-semibold text-slate-500">
-                                    Kamisheni inayoweza kulipwa: {formatTsh(payableRemaining)}
+                                    Kamisheni inayoweza kulipwa: {formatTsh(payableRemaining)} · Cha kumtumia:{' '}
+                                    <span className="font-mono font-bold text-emerald-700">
+                                      {formatTsh(w.netAmount)}
+                                    </span>
                                   </p>
                                 )}
                               </div>
@@ -3815,6 +3964,44 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
                     </div>
                   </div>
 
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                      <p className="text-[11px] font-semibold text-amber-900">
+                        Transaction Fees (Approved)
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-extrabold text-amber-900 tabular-nums">
+                        {formatTsh(stats.totalApprovedFees)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-amber-900/80">
+                        Makato ya Toa Pesa zilizoidhinishwa
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        Transaction Fees (Pending)
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-extrabold text-[#0A192F] tabular-nums">
+                        {formatTsh(stats.pendingPayableFees)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        Kutoka maombi {stats.pendingWithdrawCount} halali yanayosubiri
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-3.5">
+                      <p className="text-[11px] font-semibold text-emerald-900">
+                        Mapato Yote (Packages + Fees)
+                      </p>
+                      <p className="mt-1 font-mono text-lg font-extrabold text-emerald-700 tabular-nums">
+                        {formatTsh(systemEarningsData.totalSystemEarnings + stats.totalApprovedFees)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-emerald-900/80">
+                        Packages + Transaction Fees zilizothibitishwa
+                      </p>
+                    </div>
+                  </div>
+
                   <div className="grid gap-3 md:grid-cols-3">
                     {systemEarningsData.tiers.map((tier) => (
                       <div
@@ -3984,11 +4171,11 @@ export function AdminPage({ firebaseUser, onExit }: AdminPageProps) {
           } else {
             const { row } = pendingConfirm;
             const owner = membersByUid.get(row.userId);
-            title = `Thibitisha Malipo (${formatTsh(row.amount)})?`;
-            subtitle = `Unakubali ombi #${row.id} la kutoa ${formatTsh(row.amount)} kwa ${
+            title = `Thibitisha Malipo (Tuma ${formatTsh(row.netAmount)})?`;
+            subtitle = `Unakubali ombi #${row.id} kwa ${
               owner ? `@${owner.username} (${owner.fullName})` : row.userId
-            } (${formatPhone(row.phone)})?`;
-            confirmLabel = 'Ndiyo, Thibitisha Malipo';
+            } (${formatPhone(row.phone)})? Alichoomba: ${formatTsh(row.amount)} · Transaction Fee: -${formatTsh(row.fee)} · Cha kumtumia (Mteja anapokea): ${formatTsh(row.netAmount)}.`;
+            confirmLabel = `Ndiyo, Tuma ${formatTsh(row.netAmount)}`;
           }
 
           const handleConfirmYes = async () => {
