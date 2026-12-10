@@ -1,7 +1,10 @@
 import crypto from 'crypto';
 import net from 'net';
+import { kvGetJson, kvSetJson } from './_kv.js';
 
 export const DEFAULT_SELCOM_BASE_URL = 'https://apigw.selcommobile.com/v1';
+const SELCOM_LAST_CHECKOUT_KV_KEY = 'adscenter:selcom_last_checkout';
+let lastSelcomCheckoutMem = null;
 
 export const PACKAGE_PRICES = {
   starter: 20000,
@@ -151,6 +154,36 @@ export function getSelcomUrlIssue() {
   }
 }
 
+export function resolvePublicHttpsOrigin(req) {
+  const candidates = [
+    process.env.APP_URL?.trim(),
+    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`
+      : '',
+    process.env.VERCEL_URL?.trim() ? `https://${process.env.VERCEL_URL.trim()}` : '',
+  ];
+  const fwdHost = req?.headers?.['x-forwarded-host'];
+  const host =
+    typeof fwdHost === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(fwdHost.split(',')[0].trim())
+      ? fwdHost.split(',')[0].trim()
+      : '';
+  if (host) {
+    candidates.push(`https://${host}`);
+  }
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Try next origin candidate
+    }
+  }
+  return '';
+}
+
 export function extractGatewayErrorText(payload) {
   if (!payload || typeof payload !== 'object') return undefined;
   const obj = payload;
@@ -171,6 +204,310 @@ export function extractGatewayErrorText(payload) {
     }
   }
   return undefined;
+}
+
+export function isSelcomApiSuccess(res, json) {
+  if (!res?.ok || !json || typeof json !== 'object') return false;
+  const resultUpper = typeof json.result === 'string' ? json.result.trim().toUpperCase() : '';
+  const codeRaw =
+    json.resultcode !== undefined && json.resultcode !== null
+      ? String(json.resultcode).trim()
+      : '';
+
+  if (resultUpper === 'FAIL' || resultUpper === 'ERROR') {
+    return false;
+  }
+  if (codeRaw && codeRaw !== '000' && codeRaw !== '0') {
+    return false;
+  }
+  return resultUpper === 'SUCCESS' || codeRaw === '000' || codeRaw === '0';
+}
+
+function maskSelcomMsisdn(msisdn) {
+  const s = String(msisdn || '');
+  if (s.length < 7) return '***';
+  return `${s.slice(0, 6)}***${s.slice(-3)}`;
+}
+
+function decodeSafeHttpsGatewayUrl(encoded) {
+  if (typeof encoded !== 'string' || !encoded.trim()) return undefined;
+  try {
+    const decoded = Buffer.from(encoded.trim(), 'base64').toString('utf8').trim();
+    const parsed = new URL(decoded);
+    if (parsed.protocol === 'https:' && !isBlockedPrivateHost(parsed.hostname)) {
+      return parsed.toString();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function recordLastSelcomCheckoutAsync(entry) {
+  const safe = { ...entry, at: new Date().toISOString() };
+  lastSelcomCheckoutMem = safe;
+  await kvSetJson(SELCOM_LAST_CHECKOUT_KV_KEY, safe).catch(() => false);
+}
+
+export async function getLastSelcomCheckoutAsync() {
+  const fromKv = await kvGetJson(SELCOM_LAST_CHECKOUT_KV_KEY);
+  if (fromKv && typeof fromKv === 'object') return fromKv;
+  return lastSelcomCheckoutMem;
+}
+
+export async function parseSelcomResponse(res) {
+  const rawText = await res.text().catch(() => '');
+  let json = {};
+  try {
+    json = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    json = {};
+  }
+  const textSnippet = rawText
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+  const errorText =
+    extractGatewayErrorText(json) ||
+    (!res.ok ? `HTTP ${res.status}${textSnippet ? ` — ${textSnippet}` : ''}` : undefined);
+  return { rawText, json, textSnippet, errorText };
+}
+
+export async function executeSelcomCheckoutPush({
+  creds,
+  fullName,
+  msisdn,
+  amount,
+  publicOrigin,
+  orderPrefix = 'AC',
+}) {
+  const viaRelay = isSelcomRelayEnabled();
+  const phoneMasked = maskSelcomMsisdn(msisdn);
+  const cleanPrefix = String(orderPrefix || 'AC')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase() || 'AC';
+  const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const ts = Date.now();
+  const orderId = `${cleanPrefix}${ts}${suffix}`;
+  const transId = `TX${ts}${suffix}`;
+  const buyerEmail = `user.${msisdn}@adscentertz.site`;
+
+  const safeBuyerName =
+    String(fullName || '')
+      .replace(/[&=\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60) || 'AdsCenter Member';
+
+  const createOrderPayload = {
+    vendor: creds.vendor,
+    order_id: orderId,
+    buyer_email: buyerEmail,
+    buyer_name: safeBuyerName,
+    buyer_phone: msisdn,
+    amount,
+    currency: 'TZS',
+    buyer_remarks: 'AdsCenter',
+    merchant_remarks: 'AdsCenter',
+    no_of_items: 1,
+  };
+
+  if (publicOrigin) {
+    createOrderPayload.webhook = Buffer.from(
+      `${publicOrigin}/api/selcom/webhook`,
+    ).toString('base64');
+  }
+
+  let createOrderRes;
+  let parsedOrder;
+  try {
+    createOrderRes = await fetch(buildSelcomEndpoint('/checkout/create-order-minimal'), {
+      method: 'POST',
+      headers: buildSelcomHeaders(creds, createOrderPayload),
+      body: JSON.stringify(createOrderPayload),
+      signal: AbortSignal.timeout(5000),
+    });
+    parsedOrder = await parseSelcomResponse(createOrderRes);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Timeout/Hitilafu ya mtandao';
+    await recordLastSelcomCheckoutAsync({
+      ok: false,
+      step: 'create_order',
+      orderId,
+      phoneMasked,
+      viaRelay,
+      error: errMsg,
+    });
+    return {
+      ok: false,
+      httpStatus: 502,
+      configured: true,
+      orderId,
+      step: 'create_order',
+      viaRelay,
+      error: `Imeshindwa kuwasiliana na Selcom kuanzisha oda (${errMsg}). Tumia Lipa Namba 61251618.`,
+    };
+  }
+
+  const createOrderJson = parsedOrder.json;
+  const gatewayUrl = decodeSafeHttpsGatewayUrl(createOrderJson?.data?.[0]?.payment_gateway_url);
+
+  if (!isSelcomApiSuccess(createOrderRes, createOrderJson)) {
+    const rawMsg =
+      parsedOrder.errorText ||
+      (createOrderJson?.result ? `result=${createOrderJson.result}` : '') ||
+      parsedOrder.textSnippet ||
+      `HTTP ${createOrderRes.status}`;
+    const resultcode =
+      createOrderJson?.resultcode !== undefined && createOrderJson?.resultcode !== null
+        ? String(createOrderJson.resultcode)
+        : undefined;
+    const isIpBlocked =
+      resultcode === '4032' || /not whitelisted|4032/i.test(rawMsg);
+
+    await recordLastSelcomCheckoutAsync({
+      ok: false,
+      step: 'create_order',
+      orderId,
+      phoneMasked,
+      viaRelay,
+      httpStatus: createOrderRes.status,
+      result: createOrderJson?.result || null,
+      resultcode: resultcode || null,
+      error: rawMsg,
+    });
+
+    return {
+      ok: false,
+      httpStatus: 502,
+      configured: true,
+      orderId,
+      step: 'create_order',
+      viaRelay,
+      result: createOrderJson?.result,
+      resultcode,
+      code: isIpBlocked ? 'IP_NOT_WHITELISTED' : resultcode,
+      error: isIpBlocked
+        ? 'IP ya seva hii bado haijaruhusiwa (4032) upande wa Selcom. Tumia Lipa Namba 61251618 (USSD) pembeni au subiri Selcom waruhusu IP.'
+        : `Imeshindwa kuanzisha oda ya malipo (${rawMsg}${resultcode ? ` · code ${resultcode}` : ''}). Jaribu USSD 61251618.`,
+    };
+  }
+
+  const walletPushPayload = {
+    transid: transId,
+    order_id: orderId,
+    msisdn,
+  };
+
+  let walletPushRes;
+  let parsedPush;
+  try {
+    walletPushRes = await fetch(buildSelcomEndpoint('/checkout/wallet-payment'), {
+      method: 'POST',
+      headers: buildSelcomHeaders(creds, walletPushPayload),
+      body: JSON.stringify(walletPushPayload),
+      signal: AbortSignal.timeout(6500),
+    });
+    parsedPush = await parseSelcomResponse(walletPushRes);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Timeout/Hitilafu ya mtandao';
+    await recordLastSelcomCheckoutAsync({
+      ok: false,
+      step: 'wallet_push',
+      orderId,
+      phoneMasked,
+      viaRelay,
+      paymentGatewayUrl: gatewayUrl || null,
+      error: errMsg,
+    });
+    return {
+      ok: false,
+      httpStatus: 502,
+      configured: true,
+      orderId,
+      status: 'PENDING',
+      step: 'wallet_push',
+      viaRelay,
+      paymentGatewayUrl: gatewayUrl,
+      error: `Oda imeundwa lakini ombi la PIN limechelewa kujibu (${errMsg}). Jaribu tena au tumia Lipa Namba 61251618.`,
+    };
+  }
+
+  const walletPushJson = parsedPush.json;
+  const pushResultCode =
+    walletPushJson?.resultcode !== undefined && walletPushJson?.resultcode !== null
+      ? String(walletPushJson.resultcode)
+      : undefined;
+
+  if (!isSelcomApiSuccess(walletPushRes, walletPushJson)) {
+    const pushMsg =
+      parsedPush.errorText ||
+      (walletPushJson?.result ? `result=${walletPushJson.result}` : '') ||
+      parsedPush.textSnippet ||
+      `HTTP ${walletPushRes.status}`;
+    const isIpBlocked =
+      pushResultCode === '4032' || /not whitelisted|4032/i.test(pushMsg);
+
+    await recordLastSelcomCheckoutAsync({
+      ok: false,
+      step: 'wallet_push',
+      orderId,
+      phoneMasked,
+      viaRelay,
+      httpStatus: walletPushRes.status,
+      result: walletPushJson?.result || null,
+      resultcode: pushResultCode || null,
+      paymentGatewayUrl: gatewayUrl || null,
+      error: pushMsg,
+    });
+
+    return {
+      ok: false,
+      httpStatus: 502,
+      configured: true,
+      orderId,
+      status: 'PENDING',
+      step: 'wallet_push',
+      viaRelay,
+      result: walletPushJson?.result,
+      resultcode: pushResultCode,
+      code: isIpBlocked ? 'IP_NOT_WHITELISTED' : pushResultCode,
+      paymentGatewayUrl: gatewayUrl,
+      error: isIpBlocked
+        ? 'IP ya seva hii bado haijaruhusiwa (4032) upande wa Selcom. Tumia Lipa Namba 61251618 (USSD).'
+        : `Imeshindwa kutuma ombi la PIN (${pushMsg}${pushResultCode ? ` · code ${pushResultCode}` : ''}). Hakikisha namba iko hewani au tumia Lipa Namba 61251618.`,
+    };
+  }
+
+  const successMsg = `Ombi la malipo (TSh ${amount.toLocaleString('en-US')}/=) limetumwa kwenye namba ${msisdn}. Angalia simu yako na uweke namba yako ya siri (PIN) kukamilisha malipo.`;
+  await recordLastSelcomCheckoutAsync({
+    ok: true,
+    step: 'ok',
+    orderId,
+    phoneMasked,
+    viaRelay,
+    httpStatus: walletPushRes.status,
+    result: walletPushJson?.result || 'SUCCESS',
+    resultcode: pushResultCode || '000',
+    message: typeof walletPushJson?.message === 'string' ? walletPushJson.message : 'Wallet push accepted',
+    paymentGatewayUrl: gatewayUrl || null,
+  });
+
+  return {
+    ok: true,
+    httpStatus: 200,
+    configured: true,
+    orderId,
+    status: 'PENDING',
+    step: 'ok',
+    viaRelay,
+    result: walletPushJson?.result || 'SUCCESS',
+    resultcode: pushResultCode || '000',
+    gatewayMessage: typeof walletPushJson?.message === 'string' ? walletPushJson.message : undefined,
+    paymentGatewayUrl: gatewayUrl,
+    message: successMsg,
+  };
 }
 
 export async function fetchSelcomOrderStatus(creds, orderId) {
@@ -210,25 +547,6 @@ export async function fetchSelcomOrderStatus(creds, orderId) {
     httpStatus: statusRes.status,
     hasSelcomPayload,
   };
-}
-
-export async function parseSelcomResponse(res) {
-  const rawText = await res.text().catch(() => '');
-  let json = {};
-  try {
-    json = rawText ? JSON.parse(rawText) : {};
-  } catch {
-    json = {};
-  }
-  const textSnippet = rawText
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 140);
-  const errorText =
-    extractGatewayErrorText(json) ||
-    (!res.ok ? `HTTP ${res.status}${textSnippet ? ` — ${textSnippet}` : ''}` : undefined);
-  return { rawText, json, errorText };
 }
 
 export async function readJsonBody(req) {

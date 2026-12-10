@@ -11,11 +11,16 @@ import {
 } from './_adminAuth.js';
 import { isServerlessRuntime, isSharedKvConfigured } from './_kv.js';
 import {
+  executeSelcomCheckoutPush,
   fetchSelcomOrderStatus,
+  getLastSelcomCheckoutAsync,
+  getSelcomBaseUrl,
   getSelcomCredentials,
   getSelcomUrlIssue,
   isSelcomRelayEnabled,
+  normalizeTzMsisdn,
   readJsonBody,
+  resolvePublicHttpsOrigin,
 } from './_selcom.js';
 import {
   getTillWebhookSecretAsync,
@@ -215,12 +220,16 @@ export async function handleAdminOverview(req, res) {
   }
 
   const creds = getSelcomCredentials();
-  const lastNuntioStatus = await getLastNuntioStatusAsync();
+  const [lastNuntioStatus, lastSelcomStatus] = await Promise.all([
+    getLastNuntioStatusAsync(),
+    getLastSelcomCheckoutAsync(),
+  ]);
   res.status(200).json({
     username: adminSession.username,
     selcomConfigured: Boolean(creds),
     selcomVendor: creds?.vendor || null,
     relayConfigured: isSelcomRelayEnabled(),
+    lastSelcomStatus,
     nuntioConfigured: isNuntioConfigured(),
     nuntioSenderId: getNuntioSenderId(),
     lastNuntioStatus,
@@ -298,6 +307,24 @@ export async function handleAdminSelcomCheck(req, res) {
     return;
   }
 
+  const lastSelcomStatus = await getLastSelcomCheckoutAsync();
+  let relayPingOk = null;
+  let relayNuntioReady = null;
+  if (isSelcomRelayEnabled() && !getSelcomUrlIssue()) {
+    try {
+      const pingRes = await fetch(`${getSelcomBaseUrl()}?ping=1`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(5000),
+      });
+      const pingJson = await pingRes.json().catch(() => null);
+      relayPingOk = Boolean(pingRes.ok && pingJson?.ok);
+      relayNuntioReady = typeof pingJson?.nuntio === 'boolean' ? pingJson.nuntio : false;
+    } catch {
+      relayPingOk = false;
+      relayNuntioReady = false;
+    }
+  }
+
   try {
     const statusCheck = await fetchSelcomOrderStatus(creds, 'ADMINCHECK12345');
     const rawMsg = statusCheck.message || '';
@@ -314,6 +341,9 @@ export async function handleAdminSelcomCheck(req, res) {
       configured: true,
       egressIp,
       ipWhitelisted: isGatewayReady,
+      relayPingOk,
+      relayNuntioReady,
+      lastSelcomStatus,
       gatewayResponse: rawMsg || (statusCheck.ok ? 'OK' : `HTTP ${statusCheck.httpStatus ?? 502}`),
       message: isIpBlocked
         ? `Selcom bado inazuia IP inayotuma maombi (${egressIp}) kwa kosa la 4032.`
@@ -329,8 +359,90 @@ export async function handleAdminSelcomCheck(req, res) {
       configured: true,
       egressIp,
       ipWhitelisted: false,
+      relayPingOk,
+      relayNuntioReady,
+      lastSelcomStatus,
       gatewayResponse: errDetail,
       message: `Imeshindwa kuwasiliana na Relay/Selcom: ${errDetail}`,
+    });
+  }
+}
+
+export async function handleAdminSelcomTestPush(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+
+  try {
+    const creds = getSelcomCredentials();
+    if (!creds) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'Vitambulisho vya Selcom bado havijawekwa kwenye Vercel Environment Variables.',
+      });
+      return;
+    }
+
+    const urlIssue = getSelcomUrlIssue();
+    if (urlIssue) {
+      res.status(502).json({ ok: false, configured: true, error: urlIssue });
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const rawPhone = typeof body?.phone === 'string' ? body.phone.trim() : '';
+    const msisdn = normalizeTzMsisdn(rawPhone);
+    if (!msisdn) {
+      res.status(400).json({
+        ok: false,
+        error: 'Weka namba sahihi ya simu ya Tanzania kujaribu PIN Push (mfano 07XXXXXXXX).',
+      });
+      return;
+    }
+
+    const parsedAmount = Number(body?.amount);
+    const testAmount =
+      Number.isFinite(parsedAmount) && parsedAmount >= 100 && parsedAmount <= 50000
+        ? Math.round(parsedAmount)
+        : 1000;
+
+    const result = await executeSelcomCheckoutPush({
+      creds,
+      fullName: 'Admin Selcom Test',
+      msisdn,
+      amount: testAmount,
+      publicOrigin: resolvePublicHttpsOrigin(req),
+      orderPrefix: 'ADMINTST',
+    });
+    const lastSelcomStatus = await getLastSelcomCheckoutAsync();
+
+    res.status(200).json({
+      ok: result.ok,
+      configured: true,
+      orderId: result.orderId,
+      step: result.step,
+      result: result.result,
+      resultcode: result.resultcode,
+      viaRelay: result.viaRelay,
+      gatewayMessage: result.gatewayMessage,
+      paymentGatewayUrl: result.paymentGatewayUrl,
+      message: result.ok ? result.message : result.error,
+      error: result.ok ? undefined : result.error,
+      lastSelcomStatus,
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Hitilafu ya mtandao';
+    res.status(500).json({
+      ok: false,
+      error: `Hitilafu wakati wa kujaribu Selcom PIN Push: ${detail}`,
     });
   }
 }

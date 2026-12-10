@@ -103,7 +103,8 @@ function getFirebaseProjectId() {
   const envProj = process.env.FIREBASE_PROJECT_ID?.trim();
   if (envProj) return envProj;
   const cfg = readFirebaseConfig();
-  return typeof cfg?.projectId === 'string' ? cfg.projectId.trim() : '';
+  const fromFile = typeof cfg?.projectId === 'string' ? cfg.projectId.trim() : '';
+  return fromFile || 'peta-hub-k3rp2';
 }
 
 function getFirebaseWebApiKey() {
@@ -158,7 +159,7 @@ async function fetchGoogleSecureTokenCerts() {
     return cachedCerts;
   }
   const res = await fetch(GOOGLE_SECURETOKEN_CERTS_URL, {
-    signal: AbortSignal.timeout(3500),
+    signal: AbortSignal.timeout(3000),
   });
   if (!res.ok) return null;
   const certs = await res.json().catch(() => null);
@@ -359,7 +360,7 @@ async function sendNuntioRequest(creds, { to, message, from, targetUrl = NUNTIO_
       'X-API-Secret': creds.apiSecret,
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(9000),
+    signal: AbortSignal.timeout(6000),
   });
 
   const rawText = await res.text().catch(() => '');
@@ -422,21 +423,12 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
   const dedicatedRelay = getDedicatedNuntioGatewayUrl();
   const sharedRelay = getSharedSelcomNuntioRelayUrl();
 
-  let useSharedRelayFirst = false;
-  if (!dedicatedRelay && sharedRelay) {
-    if (preferSharedRelayMem) {
-      useSharedRelayFirst = true;
-    } else {
-      const lastStatus = await getLastNuntioStatusAsync().catch(() => null);
-      if (lastStatus?.viaRelay === true) {
-        preferSharedRelayMem = true;
-        useSharedRelayFirst = true;
-      }
-    }
-  }
-
-  const primaryUrl = dedicatedRelay || (useSharedRelayFirst ? sharedRelay : NUNTIO_SEND_URL);
-  let viaRelay = Boolean(dedicatedRelay || useSharedRelayFirst);
+  // Whenever a PHP relay is configured, send through it FIRST so cold serverless functions
+  // (like /api/till/welcome-sms) never waste 2 Cloudflare-blocked hops and hit Vercel's 10s limit.
+  const configuredRelay = dedicatedRelay || sharedRelay;
+  const useRelayFirst = Boolean(configuredRelay);
+  const primaryUrl = configuredRelay || NUNTIO_SEND_URL;
+  let viaRelay = useRelayFirst;
   let relayOutdated = false;
 
   let attempt = await sendNuntioRequest(creds, {
@@ -447,7 +439,8 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
   });
 
   if (
-    useSharedRelayFirst &&
+    useRelayFirst &&
+    !dedicatedRelay &&
     attempt.httpStatus === 400 &&
     /invalid endpoint path/i.test(String(attempt.data?.error || ''))
   ) {
@@ -462,8 +455,8 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
     });
   }
 
-  // If Cloudflare/WAF returned an HTML 403 challenge to direct request, retry with alternate UA then PHP relay
-  if (!attempt.ok && !dedicatedRelay && !useSharedRelayFirst && attempt.isWafChallenge) {
+  // If no relay was configured and Cloudflare/WAF returned an HTML 403 challenge, retry with alternate UA
+  if (!attempt.ok && !useRelayFirst && attempt.isWafChallenge) {
     const uaRetry = await sendNuntioRequest(creds, {
       to: msisdn,
       message,
@@ -473,25 +466,6 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
     });
     if (uaRetry.ok || uaRetry.parsedJson) {
       attempt = uaRetry;
-    } else if (sharedRelay) {
-      const relayAttempt = await sendNuntioRequest(creds, {
-        to: msisdn,
-        message,
-        from: cleanSender,
-        targetUrl: sharedRelay,
-      });
-      if (
-        relayAttempt.httpStatus === 400 &&
-        /invalid endpoint path/i.test(String(relayAttempt.data?.error || ''))
-      ) {
-        relayOutdated = true;
-      } else {
-        attempt = relayAttempt;
-        viaRelay = true;
-        if (relayAttempt.ok) {
-          preferSharedRelayMem = true;
-        }
-      }
     }
   }
 
@@ -580,16 +554,39 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
 export async function dispatchWelcomeSignupSms({ idToken, phone }) {
   const creds = getNuntioCredentials();
   if (!creds) {
+    await recordLastNuntioStatusAsync({
+      ok: false,
+      at: new Date().toISOString(),
+      phoneMasked: maskPhoneForStatus(normalizeTzMsisdn(phone) || ''),
+      senderId: getNuntioSenderId(),
+      error: 'NUNTIO_API_KEY au NUNTIO_API_SECRET hazijawekwa kwenye seva.',
+    });
     return { statusCode: 200, body: { ok: false, configured: false, skipped: true } };
   }
 
   const uid = await verifyFirebaseIdToken(idToken);
   if (!uid) {
+    await recordLastNuntioStatusAsync({
+      ok: false,
+      at: new Date().toISOString(),
+      phoneMasked: maskPhoneForStatus(normalizeTzMsisdn(phone) || ''),
+      senderId: getNuntioSenderId(),
+      httpStatus: 401,
+      error: 'Uthibitisho wa akaunti (Firebase ID Token) haukupita wakati wa kutuma SMS ya karibu.',
+    });
     return { statusCode: 401, body: { ok: false, error: 'Uthibitisho wa akaunti unahitajika.' } };
   }
 
   const msisdn = normalizeTzMsisdn(phone);
   if (!msisdn) {
+    await recordLastNuntioStatusAsync({
+      ok: false,
+      at: new Date().toISOString(),
+      phoneMasked: '---',
+      senderId: getNuntioSenderId(),
+      httpStatus: 400,
+      error: 'Namba ya simu si sahihi kwa SMS ya karibu.',
+    });
     return { statusCode: 400, body: { ok: false, error: 'Namba ya simu si sahihi.' } };
   }
 

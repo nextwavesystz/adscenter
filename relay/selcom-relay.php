@@ -48,6 +48,7 @@ if ($path === '/nuntio/sms/send') {
     $rawBody = file_get_contents('php://input');
     $ch = curl_init('https://nuntio.africa/api/v1/sms/send');
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
     curl_setopt($ch, CURLOPT_TIMEOUT, 20);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_POSTFIELDS, $rawBody ?: '{}');
@@ -115,6 +116,7 @@ $forwardHeaders = [
 ];
 
 curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
 curl_setopt($ch, CURLOPT_TIMEOUT, 25);
 curl_setopt($ch, CURLOPT_HTTPHEADER, $forwardHeaders);
 curl_setopt($ch, CURLOPT_USERAGENT, 'AdsCenter-Selcom-Relay/1.0');

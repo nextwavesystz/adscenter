@@ -8,15 +8,16 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
-  buildSelcomEndpoint,
-  buildSelcomHeaders,
+  executeSelcomCheckoutPush,
   fetchSelcomOrderStatus,
+  getLastSelcomCheckoutAsync,
+  getSelcomBaseUrl,
   getSelcomCredentials,
   getSelcomUrlIssue,
   isSelcomRelayEnabled,
   normalizeTzMsisdn,
   PACKAGE_PRICES,
-  parseSelcomResponse,
+  resolvePublicHttpsOrigin,
 } from './api/_selcom.js';
 import {
   getTillWebhookSecret,
@@ -393,108 +394,16 @@ async function startServer() {
         return;
       }
 
-      const orderId = `AC-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      const transId = `TX-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-      const buyerEmail = `user.${msisdn}@adscentertz.site`;
-
-      const createOrderPayload: Record<string, string | number> = {
-        vendor: creds.vendor,
-        order_id: orderId,
-        buyer_email: buyerEmail,
-        buyer_name: fullName,
-        buyer_phone: msisdn,
-        amount,
-        currency: 'TZS',
-        buyer_remarks: 'AdsCenter',
-        merchant_remarks: 'AdsCenter',
-        no_of_items: 1,
-      };
-
-      const publicCandidates = [
-        process.env.APP_URL?.trim(),
-        process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
-          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`
-          : '',
-        process.env.VERCEL_URL?.trim() ? `https://${process.env.VERCEL_URL.trim()}` : '',
-      ];
-      const fwdHostHeader = req.headers['x-forwarded-host'];
-      const fwdHost =
-        typeof fwdHostHeader === 'string' &&
-        /^[a-z0-9.-]+(:\d+)?$/i.test(fwdHostHeader.split(',')[0].trim())
-          ? fwdHostHeader.split(',')[0].trim()
-          : '';
-      if (fwdHost) {
-        publicCandidates.push(`https://${fwdHost}`);
-      }
-      for (const candidate of publicCandidates) {
-        if (!candidate) continue;
-        try {
-          const parsedUrl = new URL(candidate);
-          if (parsedUrl.protocol === 'https:') {
-            createOrderPayload.webhook = Buffer.from(
-              `${parsedUrl.origin}/api/selcom/webhook`,
-            ).toString('base64');
-            break;
-          }
-        } catch {
-          // Try next origin candidate
-        }
-      }
-
-      const createOrderRes = await fetch(buildSelcomEndpoint('/checkout/create-order-minimal'), {
-        method: 'POST',
-        headers: buildSelcomHeaders(creds, createOrderPayload),
-        body: JSON.stringify(createOrderPayload),
-        signal: AbortSignal.timeout(15000),
-      });
-      const parsedOrder = await parseSelcomResponse(createOrderRes);
-      const createOrderJson = parsedOrder.json as {
-        result?: string;
-        resultcode?: string;
-        message?: string;
-        error?: unknown;
-        detail?: string;
-        data?: Array<{ payment_gateway_url?: string }>;
-      };
-
-      if (!createOrderRes.ok || createOrderJson.result === 'FAIL') {
-        const rawMsg = parsedOrder.errorText || '';
-        const isIpBlocked =
-          String(createOrderJson.resultcode) === '4032' || /not whitelisted|4032/i.test(rawMsg);
-        res.status(502).json({
-          configured: true,
-          code: isIpBlocked ? 'IP_NOT_WHITELISTED' : createOrderJson.resultcode,
-          error: isIpBlocked
-            ? 'IP ya seva hii bado haijaruhusiwa (4032) upande wa Selcom. Tumia Lipa Namba 61251618 (USSD) pembeni au subiri Selcom waruhusu IP.'
-            : rawMsg
-              ? `Imeshindwa kuanzisha oda ya malipo (${rawMsg}). Jaribu USSD 61251618.`
-              : 'Imeshindwa kuanzisha oda ya malipo. Jaribu tena au tumia Lipa Namba 61251618.',
-        });
-        return;
-      }
-
-      const walletPushPayload: Record<string, string | number> = {
-        transid: transId,
-        order_id: orderId,
+      const checkoutResult = await executeSelcomCheckoutPush({
+        creds,
+        fullName,
         msisdn,
-      };
-
-      const walletPushRes = await fetch(buildSelcomEndpoint('/checkout/wallet-payment'), {
-        method: 'POST',
-        headers: buildSelcomHeaders(creds, walletPushPayload),
-        body: JSON.stringify(walletPushPayload),
-        signal: AbortSignal.timeout(15000),
+        amount,
+        publicOrigin: resolvePublicHttpsOrigin(req),
+        orderPrefix: 'AC',
       });
-      const parsedPush = await parseSelcomResponse(walletPushRes);
-      const walletPushJson = parsedPush.json as {
-        result?: string;
-        resultcode?: string;
-        message?: string;
-        error?: unknown;
-        detail?: string;
-      };
 
-      selcomOrders.set(orderId, {
+      selcomOrders.set(checkoutResult.orderId, {
         status: 'PENDING',
         amount,
         phone: msisdn,
@@ -502,34 +411,26 @@ async function startServer() {
         updatedAt: new Date().toISOString(),
       });
 
-      const gatewayUrl = createOrderJson.data?.[0]?.payment_gateway_url
-        ? Buffer.from(createOrderJson.data[0].payment_gateway_url, 'base64').toString('utf8')
-        : undefined;
-
-      if (!walletPushRes.ok || walletPushJson.result === 'FAIL') {
-        const pushMsg = parsedPush.errorText || '';
-        const isIpBlocked =
-          String(walletPushJson.resultcode) === '4032' || /not whitelisted|4032/i.test(pushMsg);
-        res.status(502).json({
+      if (!checkoutResult.ok) {
+        res.status(checkoutResult.httpStatus || 502).json({
           configured: true,
-          orderId,
-          status: 'PENDING',
-          paymentGatewayUrl: gatewayUrl,
-          error: isIpBlocked
-            ? 'IP ya seva hii bado haijaruhusiwa (4032) upande wa Selcom. Tumia Lipa Namba 61251618 (USSD).'
-            : pushMsg
-              ? `Imeshindwa kutuma ombi la PIN (${pushMsg}). Hakikisha namba iko hewani au tumia Lipa Namba 61251618.`
-              : 'Imeshindwa kutuma ombi la PIN kwenye simu yako. Hakikisha namba iko hewani au tumia Lipa Namba 61251618.',
+          orderId: checkoutResult.orderId,
+          status: checkoutResult.status,
+          step: checkoutResult.step,
+          code: checkoutResult.code,
+          resultcode: checkoutResult.resultcode,
+          paymentGatewayUrl: checkoutResult.paymentGatewayUrl,
+          error: checkoutResult.error,
         });
         return;
       }
 
       res.json({
         configured: true,
-        orderId,
-        status: 'PENDING',
-        paymentGatewayUrl: gatewayUrl,
-        message: `Ombi la malipo (TSh ${amount.toLocaleString('en-US')}/=) limetumwa kwenye namba ${msisdn}. Angalia simu yako na uweke namba yako ya siri (PIN) kukamilisha malipo.`,
+        orderId: checkoutResult.orderId,
+        status: checkoutResult.status,
+        paymentGatewayUrl: checkoutResult.paymentGatewayUrl,
+        message: checkoutResult.message,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Hitilafu ya kuwasiliana na seva ya malipo.';
@@ -890,13 +791,17 @@ async function startServer() {
     const orders = Array.from(selcomOrders.entries())
       .map(([orderId, data]) => ({ orderId, ...data }))
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    const lastNuntioStatus = await getLastNuntioStatusAsync();
+    const [lastNuntioStatus, lastSelcomStatus] = await Promise.all([
+      getLastNuntioStatusAsync(),
+      getLastSelcomCheckoutAsync(),
+    ]);
 
     res.json({
       username: adminSession.username,
       selcomConfigured: Boolean(creds),
       selcomVendor: creds?.vendor || null,
       relayConfigured: isSelcomRelayEnabled(),
+      lastSelcomStatus,
       nuntioConfigured: isNuntioConfigured(),
       nuntioSenderId: getNuntioSenderId(),
       lastNuntioStatus,
@@ -958,6 +863,24 @@ async function startServer() {
       return;
     }
 
+    const lastSelcomStatus = await getLastSelcomCheckoutAsync();
+    let relayPingOk: boolean | null = null;
+    let relayNuntioReady: boolean | null = null;
+    if (isSelcomRelayEnabled() && !getSelcomUrlIssue()) {
+      try {
+        const pingRes = await fetch(`${getSelcomBaseUrl()}?ping=1`, {
+          method: 'GET',
+          signal: AbortSignal.timeout(5000),
+        });
+        const pingJson = (await pingRes.json().catch(() => null)) as { ok?: boolean; nuntio?: boolean } | null;
+        relayPingOk = Boolean(pingRes.ok && pingJson?.ok);
+        relayNuntioReady = typeof pingJson?.nuntio === 'boolean' ? pingJson.nuntio : false;
+      } catch {
+        relayPingOk = false;
+        relayNuntioReady = false;
+      }
+    }
+
     try {
       const statusCheck = await fetchSelcomOrderStatus(creds, 'ADMINCHECK12345');
       const rawMsg = statusCheck.message || '';
@@ -974,6 +897,9 @@ async function startServer() {
         configured: true,
         egressIp,
         ipWhitelisted: isGatewayReady,
+        relayPingOk,
+        relayNuntioReady,
+        lastSelcomStatus,
         gatewayResponse: rawMsg || (statusCheck.ok ? 'OK' : `HTTP ${statusCheck.httpStatus ?? 502}`),
         message: isIpBlocked
           ? `Selcom bado inazuia IP inayotuma maombi (${egressIp}) kwa kosa la 4032.`
@@ -989,10 +915,73 @@ async function startServer() {
         configured: true,
         egressIp,
         ipWhitelisted: false,
+        relayPingOk,
+        relayNuntioReady,
+        lastSelcomStatus,
         gatewayResponse: errDetail,
         message: `Imeshindwa kuwasiliana na Relay/Selcom: ${errDetail}`,
       });
     }
+  });
+
+  app.post('/api/admin/selcom-test-push', async (req: Request, res: Response) => {
+    const adminSession = requireAdminAuth(req);
+    if (!adminSession) {
+      res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+      return;
+    }
+    const creds = getSelcomCredentials();
+    if (!creds) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'Vitambulisho vya Selcom bado havijawekwa kwenye Settings > Secrets.',
+      });
+      return;
+    }
+    const urlIssue = getSelcomUrlIssue();
+    if (urlIssue) {
+      res.status(502).json({ ok: false, configured: true, error: urlIssue });
+      return;
+    }
+    const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+    const msisdn = normalizeTzMsisdn(rawPhone);
+    if (!msisdn) {
+      res.status(400).json({
+        ok: false,
+        error: 'Weka namba sahihi ya simu ya Tanzania kujaribu PIN Push (mfano 07XXXXXXXX).',
+      });
+      return;
+    }
+    const parsedAmount = Number(req.body?.amount);
+    const testAmount =
+      Number.isFinite(parsedAmount) && parsedAmount >= 100 && parsedAmount <= 50000
+        ? Math.round(parsedAmount)
+        : 1000;
+
+    const result = await executeSelcomCheckoutPush({
+      creds,
+      fullName: 'Admin Selcom Test',
+      msisdn,
+      amount: testAmount,
+      publicOrigin: resolvePublicHttpsOrigin(req),
+      orderPrefix: 'ADMINTST',
+    });
+    const lastSelcomStatus = await getLastSelcomCheckoutAsync();
+    res.json({
+      ok: result.ok,
+      configured: true,
+      orderId: result.orderId,
+      step: result.step,
+      result: result.result,
+      resultcode: result.resultcode,
+      viaRelay: result.viaRelay,
+      gatewayMessage: result.gatewayMessage,
+      paymentGatewayUrl: result.paymentGatewayUrl,
+      message: result.ok ? result.message : result.error,
+      error: result.ok ? undefined : result.error,
+      lastSelcomStatus,
+    });
   });
 
   app.get('/api/admin/till-sms', (req: Request, res: Response) => {

@@ -6,6 +6,7 @@ import {
   handleAdminNuntioTest,
   handleAdminOverview,
   handleAdminSelcomCheck,
+  handleAdminSelcomTestPush,
   handleAdminSetup,
   handleAdminStatus,
   handleAdminTillSmsClaim,
@@ -61,6 +62,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await handleAdminNuntioTest(req, res);
       case 'selcom-check':
         return await handleAdminSelcomCheck(req, res);
+      case 'selcom-test-push':
+        return await handleAdminSelcomTestPush(req, res);
       case 'till-sms':
         return await handleAdminTillSmsList(req, res);
       case 'till-sms/rotate-secret':

@@ -135,10 +135,29 @@ type AdminConfirmAction =
       row: AdminWithdrawalRow;
     };
 
+interface SelcomCheckoutDiagnostic {
+  ok: boolean;
+  at?: string;
+  step?: string;
+  orderId?: string;
+  phoneMasked?: string;
+  viaRelay?: boolean;
+  httpStatus?: number;
+  result?: string | null;
+  resultcode?: string | null;
+  gatewayMessage?: string | null;
+  paymentGatewayUrl?: string | null;
+  message?: string;
+  error?: string;
+}
+
 interface SelcomDiagnosticResult {
   configured: boolean;
   egressIp: string;
   ipWhitelisted: boolean;
+  relayPingOk?: boolean | null;
+  relayNuntioReady?: boolean | null;
+  lastSelcomStatus?: SelcomCheckoutDiagnostic | null;
   gatewayResponse?: string;
   message: string;
 }
@@ -324,6 +343,10 @@ export function AdminPage({
   const [nuntioTestLoading, setNuntioTestLoading] = useState(false);
   const [nuntioTestResult, setNuntioTestResult] = useState<NuntioStatusEntry | null>(null);
   const [serverOrders, setServerOrders] = useState<AdminOrderRow[]>([]);
+  const [lastSelcomStatus, setLastSelcomStatus] = useState<SelcomCheckoutDiagnostic | null>(null);
+  const [selcomTestPhone, setSelcomTestPhone] = useState('');
+  const [selcomTestLoading, setSelcomTestLoading] = useState(false);
+  const [selcomTestResult, setSelcomTestResult] = useState<SelcomCheckoutDiagnostic | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
   const [diagResult, setDiagResult] = useState<SelcomDiagnosticResult | null>(null);
 
@@ -527,6 +550,7 @@ export function AdminPage({
         selcomConfigured?: boolean;
         selcomVendor?: string | null;
         relayConfigured?: boolean;
+        lastSelcomStatus?: SelcomCheckoutDiagnostic | null;
         nuntioConfigured?: boolean;
         nuntioSenderId?: string;
         lastNuntioStatus?: NuntioStatusEntry | null;
@@ -537,6 +561,7 @@ export function AdminPage({
       setSelcomConfigured(Boolean(data.selcomConfigured));
       setSelcomVendor(data.selcomVendor ?? null);
       setRelayConfigured(Boolean(data.relayConfigured));
+      setLastSelcomStatus(data.lastSelcomStatus ?? null);
       setNuntioConfigured(Boolean(data.nuntioConfigured));
       if (data.nuntioSenderId) setNuntioSenderId(data.nuntioSenderId);
       setLastNuntioStatus(data.lastNuntioStatus ?? null);
@@ -1397,10 +1422,56 @@ export function AdminPage({
         return;
       }
       setDiagResult(data);
+      if (data.lastSelcomStatus !== undefined) {
+        setLastSelcomStatus(data.lastSelcomStatus);
+      }
     } catch {
       pushToast('err', 'Imeshindwa kuwasiliana na seva.');
     } finally {
       setDiagLoading(false);
+    }
+  };
+
+  const handleRunSelcomTestPush = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    if (!selcomTestPhone.trim()) {
+      pushToast('err', 'Weka namba yako ya simu kupokea ombi la PIN la jaribio.');
+      return;
+    }
+    setSelcomTestLoading(true);
+    setSelcomTestResult(null);
+    try {
+      const res = await fetch('/api/admin/selcom-test-push', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          phone: selcomTestPhone.trim(),
+          amount: 1000,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as SelcomCheckoutDiagnostic & {
+        lastSelcomStatus?: SelcomCheckoutDiagnostic | null;
+      };
+      setSelcomTestResult(data);
+      if (data.lastSelcomStatus) {
+        setLastSelcomStatus(data.lastSelcomStatus);
+      }
+      if (data.ok) {
+        pushToast(
+          'ok',
+          `PIN Push ya jaribio imekubaliwa na Selcom (${data.resultcode || '000'})! Angalia simu yako.`,
+        );
+      } else {
+        pushToast('err', data.error || data.message || 'Selcom imekataa kutuma PIN Push.');
+      }
+    } catch {
+      pushToast('err', 'Hitilafu ya mtandao wakati wa kujaribu Selcom PIN Push.');
+    } finally {
+      setSelcomTestLoading(false);
     }
   };
 
@@ -4214,6 +4285,12 @@ export function AdminPage({
                 <p className="mt-1 font-display text-sm font-bold text-white">
                   {relayConfigured ? 'Imeunganishwa' : 'Moja kwa moja'}
                 </p>
+                {diagResult?.relayPingOk !== undefined && diagResult?.relayPingOk !== null && (
+                  <p className="mt-0.5 font-mono text-[10px] text-sky-200/80">
+                    Ping: {diagResult.relayPingOk ? 'OK' : 'Haifikiki'} · SMS Relay:{' '}
+                    {diagResult.relayNuntioReady ? 'Tayari' : 'Sasisha PHP'}
+                  </p>
+                )}
               </LiveSpringCard>
               <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
                 <p className="text-[11px] font-medium text-blue-200/70">Server Egress IP</p>
@@ -4242,6 +4319,81 @@ export function AdminPage({
                 </div>
               </div>
             )}
+
+            <form
+              onSubmit={(e) => void handleRunSelcomTestPush(e)}
+              className="mt-4 flex flex-col gap-2 rounded-2xl border border-white/10 bg-white/[0.05] p-3.5 sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-white">Jaribu Kutuma PIN Kwenye Simu (Live Push)</p>
+                <p className="text-[11px] text-blue-200/75">
+                  Hujaribu oda halisi ya TSh 1,000/= na kuonyesha kama Selcom inarusha PIN au inarudisha kosa.
+                </p>
+              </div>
+              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={selcomTestPhone}
+                  onChange={(e) => setSelcomTestPhone(e.target.value)}
+                  placeholder="07XXXXXXXX"
+                  className="min-h-10 w-full rounded-xl border border-white/15 bg-white/10 px-3 font-mono text-xs font-bold text-white outline-none placeholder:text-blue-200/50 focus:border-sky-400 sm:w-40"
+                />
+                <OneUITabButton
+                  pressScale={0.935}
+                  swellScale={1.045}
+                  type="submit"
+                  disabled={selcomTestLoading}
+                  className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-[#041226] transition-colors hover:bg-emerald-400 disabled:opacity-60"
+                >
+                  {selcomTestLoading ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Phone className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>Jaribu PIN Push</span>
+                </OneUITabButton>
+              </div>
+            </form>
+
+            {(selcomTestResult || lastSelcomStatus) && (() => {
+              const shown = selcomTestResult || lastSelcomStatus;
+              if (!shown) return null;
+              return (
+                <div
+                  className={`mt-3 rounded-2xl border px-4 py-3 text-xs ${
+                    shown.ok
+                      ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100'
+                      : 'border-rose-400/35 bg-rose-500/15 text-rose-100'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                    <span>
+                      {shown.ok
+                        ? `PIN Push Imekubaliwa (${shown.result || 'SUCCESS'} · Code ${shown.resultcode || '000'})`
+                        : `PIN Push Imekwama (${shown.step || 'checkout'}${shown.resultcode ? ` · Code ${shown.resultcode}` : ''})`}
+                    </span>
+                    {shown.orderId && (
+                      <span className="font-mono text-[11px] opacity-85">{shown.orderId}</span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed opacity-90">
+                    {shown.error || shown.message || shown.gatewayMessage || 'Imejaribiwa.'}
+                  </p>
+                  {shown.paymentGatewayUrl && /^https:\/\//i.test(shown.paymentGatewayUrl) && (
+                    <a
+                      href={shown.paymentGatewayUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-sky-300 hover:underline"
+                    >
+                      <span>Link ya Selcom Checkout imetengenezwa</span>
+                      <ExternalLink className="size-3" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs lg:col-span-5">

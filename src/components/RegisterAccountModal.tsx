@@ -951,6 +951,14 @@ export function RegisterAccountModal({
   // Synchronize visible payment tab & network card with the spoken voice tutorial cues
   useEffect(() => {
     if (!open || !voice.isOpen || voice.status !== 'playing') return;
+    if (
+      userPickedPayModeRef.current ||
+      payLoading ||
+      autoPollingSelcom ||
+      Boolean(profile?.lastOrderId)
+    ) {
+      return;
+    }
     if (activeCueTarget === 'pay-push-tab') {
       setPaymentMode('push');
       return;
@@ -966,7 +974,16 @@ export function RegisterAccountModal({
         setTillNetwork(voiceHighlightedNetwork);
       }
     }
-  }, [open, voice.isOpen, voice.status, activeCueTarget, voiceHighlightedNetwork]);
+  }, [
+    open,
+    voice.isOpen,
+    voice.status,
+    activeCueTarget,
+    voiceHighlightedNetwork,
+    payLoading,
+    autoPollingSelcom,
+    profile?.lastOrderId,
+  ]);
 
   const handleToggleHeaderVoice = () => {
     if (isVoiceOpen && (voiceStatus === 'playing' || voiceStatus === 'loading')) {
@@ -1268,27 +1285,35 @@ export function RegisterAccountModal({
 
                   {profile.activationStatus !== 'active' ? (
                     <>
-                      {welcomeSmsNotice && (welcomeSmsNotice.status === 'sending' || welcomeSmsNotice.status === 'sent') && (
-                        <div
-                          role="status"
-                          className={`flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-semibold ${
-                            welcomeSmsNotice.status === 'sent'
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                              : 'border-sky-200 bg-sky-50 text-sky-950'
-                          }`}
-                        >
-                          {welcomeSmsNotice.status === 'sending' ? (
-                            <Loader2 className="size-4 shrink-0 animate-spin text-sky-600" aria-hidden="true" />
-                          ) : (
-                            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
-                          )}
-                          <span>
-                            {welcomeSmsNotice.status === 'sending'
-                              ? `Inatuma SMS ya karibu kwenye ${formatDisplayPhone(welcomeSmsNotice.phone || profile.phone)}...`
-                              : `SMS ya karibu imetumwa papo hapo kwenda ${formatDisplayPhone(welcomeSmsNotice.phone || profile.phone)}.`}
-                          </span>
-                        </div>
-                      )}
+                      {welcomeSmsNotice &&
+                        (welcomeSmsNotice.status === 'sending' ||
+                          welcomeSmsNotice.status === 'sent') && (
+                          <div
+                            role="status"
+                            className={`flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-semibold ${
+                              welcomeSmsNotice.status === 'sent'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                                : 'border-sky-200 bg-sky-50 text-sky-950'
+                            }`}
+                          >
+                            {welcomeSmsNotice.status === 'sending' ? (
+                              <Loader2
+                                className="size-4 shrink-0 animate-spin text-sky-600"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <CheckCircle2
+                                className="size-4 shrink-0 text-emerald-600"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {welcomeSmsNotice.status === 'sending'
+                                ? `Inatuma SMS ya karibu kwenye ${formatDisplayPhone(welcomeSmsNotice.phone || profile.phone)}...`
+                                : `SMS ya karibu imetumwa papo hapo kwenda ${formatDisplayPhone(welcomeSmsNotice.phone || profile.phone)}.`}
+                            </span>
+                          </div>
+                        )}
                       {/* iOS 18 / One UI Segmented Package Switcher */}
                       <div>
                         <p className="mb-2 px-1 text-xs font-semibold text-slate-500">
