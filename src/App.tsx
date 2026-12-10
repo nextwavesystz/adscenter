@@ -184,7 +184,6 @@ export default function App() {
     teamMembers,
     refreshMemberData,
     refreshWithdrawals,
-    welcomeSmsNotice,
     signUpWithUsername,
     signInWithUsername,
     signInWithGoogle,
@@ -1730,7 +1729,6 @@ export default function App() {
         defaultEmail={firebaseUser?.email}
         capturedRef={capturedRef}
         profile={profile}
-        welcomeSmsNotice={welcomeSmsNotice}
         onClose={() => setRegisterOpen(false)}
         onSignUp={async (payload) => {
           await signUpWithUsername(payload);

@@ -82,12 +82,12 @@ export function SelcomTillCard({
         </motion.button>
       </div>
 
-      {/* 4 Branded Tanzanian Network Selector Tiles with Official Authentic Logos */}
+      {/* 4 Centered Branded Tanzanian Network Selector Tiles */}
       <div>
         <div
           role="tablist"
           aria-label="Chagua mtandao wa kulipia"
-          className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+          className="grid grid-cols-2 gap-2 sm:grid-cols-4"
         >
           {TILL_NETWORK_PROCEDURES.map((net) => {
             const isSelected = net.id === selectedNetwork;
@@ -100,8 +100,9 @@ export function SelcomTillCard({
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
+                aria-label={net.label}
                 onClick={() => onSelectNetwork(net.id)}
-                className={`transform-gpu relative flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-2xl p-1.5 transition-[background-color,box-shadow,color] ${
+                className={`transform-gpu relative flex min-h-[58px] flex-col items-center justify-center gap-1 rounded-xl p-1.5 transition-[background-color,box-shadow,color] ${
                   isVoiceHighlighted
                     ? 'z-10 scale-[1.03] bg-white text-[#0A192F] ring-2 ring-[#155EEF] shadow-[0_8px_22px_rgba(21,94,239,0.28)]'
                     : isSelected
@@ -111,11 +112,11 @@ export function SelcomTillCard({
               >
                 {isVoiceHighlighted && (
                   <span className="absolute -top-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#155EEF] px-1.5 py-0.5 text-[9px] font-extrabold text-white shadow-xs">
-                    Bonyeza hapa
+                    Bonyeza Hapa
                   </span>
                 )}
-                <NetworkBrandLogo network={net.id} variant="tile" className="h-9 w-full" />
-                <span className="max-w-full truncate text-[10px] font-bold leading-none text-slate-600">
+                <NetworkBrandLogo network={net.id} variant="tile" className="h-8 w-full px-1 py-1" />
+                <span className="max-w-full truncate font-mono text-[10px] font-bold leading-none text-slate-600">
                   {net.ussd}
                 </span>
               </motion.button>
@@ -129,11 +130,11 @@ export function SelcomTillCard({
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={OS_SPRING_SOFT}
-          className={`mt-2.5 rounded-r-xl bg-[#F9FBFE] py-2.5 pl-3 pr-2.5 ${activeProcedure.ringClass}`}
+          className={`mt-2.5 rounded-2xl bg-[#F9FBFE] p-3 ${activeProcedure.ringClass}`}
         >
           <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-200/60 pb-1.5">
             <div className="flex items-center gap-2">
-              <NetworkBrandLogo network={activeProcedure.id} variant="badge" className="h-6 w-16 px-1.5 py-0.5" />
+              <NetworkBrandLogo network={activeProcedure.id} variant="badge" className="h-6 w-14 px-1.5 py-0.5" />
               <span className="text-xs font-extrabold text-[#0A192F]">
                 {activeProcedure.label}
               </span>
@@ -165,13 +166,13 @@ export function SelcomTillCard({
       <div className="space-y-1 border-t border-slate-100 pt-2.5">
         <label
           htmlFor="till-ref-input"
-          className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold text-[#0A192F]"
+          className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-600"
         >
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 text-[#0A192F]">
             <Receipt className="size-3.5 text-[#155EEF]" aria-hidden="true" />
-            Jina la Mlipaji, Simu, au Ref
+            Jina au Namba ya Simu Iliyolipia
           </span>
-          <span className="font-normal text-slate-400">Hiari ukilipa kwa {memberPhoneFormatted}</span>
+          <span className="font-normal text-slate-400">Hiari ({memberPhoneFormatted})</span>
         </label>
         <input
           id="till-ref-input"
@@ -179,7 +180,7 @@ export function SelcomTillCard({
           maxLength={120}
           value={referenceValue}
           onChange={(e) => onReferenceChange(e.target.value)}
-          placeholder="Mfano: NOAH MBARUKU au 0698XXXXXX"
+          placeholder="Jina au 07XXXXXXXX"
           className="min-h-10 w-full rounded-xl border border-[#DCE5F4] bg-[#F8FAFD] px-3 text-xs font-semibold text-[#0A192F] outline-none transition focus:border-[#155EEF] focus:bg-white"
         />
       </div>

@@ -4226,17 +4226,17 @@ export function AdminPage({
 
         {/* Selcom Payment Gateway & Live IP Diagnostics */}
         <section className="grid gap-5 lg:grid-cols-12">
-          <div className="rounded-[26px] border border-[#DCE5F4] bg-[#0A1931] p-5 text-white shadow-sm lg:col-span-7">
+          <div className="rounded-[26px] border border-[#17356B] bg-gradient-to-br from-[#040D1E] via-[#071836] to-[#0A2250] p-5 text-white shadow-xl shadow-blue-950/25 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="grid size-9 place-items-center rounded-xl bg-sky-400/15 text-sky-300">
+                <span className="grid size-9 place-items-center rounded-xl bg-[#155EEF]/30 text-sky-300 ring-1 ring-sky-400/30">
                   <Activity className="size-4" aria-hidden="true" />
                 </span>
                 <div>
-                  <h2 className="font-display text-base font-bold">
+                  <h2 className="font-display text-base font-bold text-white">
                     Hali ya Mfumo wa Malipo (Selcom)
                   </h2>
-                  <p className="text-xs text-blue-200/75">
+                  <p className="text-xs text-sky-200/85">
                     Kagua muunganisho wa API na IP whitelist moja kwa moja
                   </p>
                 </div>
@@ -4246,7 +4246,7 @@ export function AdminPage({
                 <a
                   href="/api/selcom/relay-download"
                   download="selcom-relay.php"
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.08] px-3.5 py-2 text-xs font-bold text-sky-200 transition hover:bg-white/[0.15]"
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[#244A8D] bg-[#0C2147] px-3.5 py-2 text-xs font-bold text-sky-100 transition hover:bg-[#133166]"
                 >
                   <Download className="size-3.5" aria-hidden="true" />
                   <span>{relayConfigured ? 'Sasisha Relay PHP' : 'Pakua Relay PHP'}</span>
@@ -4258,7 +4258,7 @@ export function AdminPage({
                   type="button"
                   disabled={diagLoading}
                   onClick={() => void handleRunSelcomDiagnostic()}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#1D6BFF] disabled:opacity-60"
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 py-2 text-xs font-bold text-white shadow-md shadow-blue-600/30 transition-colors hover:bg-[#1D6BFF] disabled:opacity-60"
                 >
                   {diagLoading ? (
                     <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -4271,29 +4271,29 @@ export function AdminPage({
             </div>
 
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
-                <p className="text-[11px] font-medium text-blue-200/70">Selcom Keys</p>
+              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
+                <p className="text-[11px] font-semibold text-sky-200/85">Selcom Keys</p>
                 <p className="mt-1 font-display text-sm font-bold text-white">
                   {selcomConfigured ? 'Zimewekwa' : 'Hazijawekwa'}
                 </p>
-                <p className="mt-0.5 font-mono text-[10px] text-sky-200/75 tabular-nums">
+                <p className="mt-0.5 font-mono text-[10px] text-sky-300/90 tabular-nums">
                   API Vendor: {selcomVendor || 'TILL61234721'} · Manual: 61251618
                 </p>
               </LiveSpringCard>
-              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
-                <p className="text-[11px] font-medium text-blue-200/70">Relay Gateway</p>
+              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
+                <p className="text-[11px] font-semibold text-sky-200/85">Relay Gateway</p>
                 <p className="mt-1 font-display text-sm font-bold text-white">
                   {relayConfigured ? 'Imeunganishwa' : 'Moja kwa moja'}
                 </p>
                 {diagResult?.relayPingOk !== undefined && diagResult?.relayPingOk !== null && (
-                  <p className="mt-0.5 font-mono text-[10px] text-sky-200/80">
+                  <p className="mt-0.5 font-mono text-[10px] text-sky-300/90">
                     Ping: {diagResult.relayPingOk ? 'OK' : 'Haifikiki'} · SMS Relay:{' '}
                     {diagResult.relayNuntioReady ? 'Tayari' : 'Sasisha PHP'}
                   </p>
                 )}
               </LiveSpringCard>
-              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">
-                <p className="text-[11px] font-medium text-blue-200/70">Server Egress IP</p>
+              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
+                <p className="text-[11px] font-semibold text-sky-200/85">Server Egress IP</p>
                 <p className="mt-1 font-mono text-sm font-bold text-sky-300 tabular-nums">
                   {diagResult?.egressIp || 'Bonyeza Kagua'}
                 </p>
@@ -4304,15 +4304,15 @@ export function AdminPage({
               <div
                 className={`mt-4 flex items-start gap-2.5 rounded-2xl border p-3.5 text-xs ${
                   diagResult.ipWhitelisted
-                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-100'
-                    : 'border-amber-400/30 bg-amber-500/15 text-amber-100'
+                    ? 'border-emerald-400/40 bg-emerald-950/60 text-emerald-100'
+                    : 'border-amber-400/40 bg-amber-950/50 text-amber-100'
                 }`}
               >
                 <Globe className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <div>
                   <p className="font-bold">{diagResult.message}</p>
                   {diagResult.gatewayResponse && (
-                    <p className="mt-1 font-mono text-[11px] opacity-80">
+                    <p className="mt-1 font-mono text-[11px] opacity-85">
                       Jibu la Selcom: {diagResult.gatewayResponse}
                     </p>
                   )}
@@ -4322,11 +4322,11 @@ export function AdminPage({
 
             <form
               onSubmit={(e) => void handleRunSelcomTestPush(e)}
-              className="mt-4 flex flex-col gap-2 rounded-2xl border border-white/10 bg-white/[0.05] p-3.5 sm:flex-row sm:items-center"
+              className="mt-4 flex flex-col gap-2 rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 sm:flex-row sm:items-center"
             >
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-bold text-white">Jaribu Kutuma PIN Kwenye Simu (Live Push)</p>
-                <p className="text-[11px] text-blue-200/75">
+                <p className="text-[11px] text-sky-200/85">
                   Hujaribu oda halisi ya TSh 1,000/= na kuonyesha kama Selcom inarusha PIN au inarudisha kosa.
                 </p>
               </div>
@@ -4337,14 +4337,14 @@ export function AdminPage({
                   value={selcomTestPhone}
                   onChange={(e) => setSelcomTestPhone(e.target.value)}
                   placeholder="07XXXXXXXX"
-                  className="min-h-10 w-full rounded-xl border border-white/15 bg-white/10 px-3 font-mono text-xs font-bold text-white outline-none placeholder:text-blue-200/50 focus:border-sky-400 sm:w-40"
+                  className="min-h-10 w-full rounded-xl border border-[#2A539B] bg-[#050E1F] px-3 font-mono text-xs font-bold text-white outline-none placeholder:text-sky-200/50 focus:border-[#3B82F6] focus:ring-2 focus:ring-blue-500/25 sm:w-40"
                 />
                 <OneUITabButton
                   pressScale={0.935}
                   swellScale={1.045}
                   type="submit"
                   disabled={selcomTestLoading}
-                  className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-[#041226] transition-colors hover:bg-emerald-400 disabled:opacity-60"
+                  className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#155EEF] px-4 text-xs font-extrabold text-white shadow-md shadow-blue-600/30 transition-colors hover:bg-[#1D6BFF] disabled:opacity-60"
                 >
                   {selcomTestLoading ? (
                     <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />

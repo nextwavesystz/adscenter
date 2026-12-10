@@ -339,16 +339,10 @@ export function useMemberSession(options?: {
   }>({ l1: [], l2: [], l3: [] });
   const [capturedRef, setCapturedRef] = useState<string>(captureUrlRef);
   const [guestWallet, setGuestWallet] = useState<GuestWalletState>(loadGuestWallet);
-  const [welcomeSmsNotice, setWelcomeSmsNotice] = useState<{
-    status: 'idle' | 'sending' | 'sent' | 'error';
-    phone?: string;
-    detail?: string;
-  }>({ status: 'idle' });
   const claimingIdsRef = useRef<Set<string>>(new Set());
   const teamLoadedForUidRef = useRef<string | null>(null);
   const lastCommissionSumRef = useRef<number | null>(null);
-  const welcomeSmsInFlightUidRef = useRef<string | null>(null);
-  const welcomeSmsDoneUidsRef = useRef<Set<string>>(new Set());
+  const creatingProfileRef = useRef(false);
   const firebaseUid = firebaseUser?.uid ?? null;
   const isImpersonating = Boolean(
     options?.impersonateVerified &&
@@ -530,7 +524,7 @@ export function useMemberSession(options?: {
     });
   }, []);
 
-  // Single lightweight live profile listener + bounded one-time reads for withdrawals/commissions
+  // Single lightweight live profile listener + fast getDoc race so opening account never stalls
   useEffect(() => {
     if (!enabled || !authReady || !effectiveUid || quotaExceeded) {
       if (!enabled) {
@@ -539,6 +533,7 @@ export function useMemberSession(options?: {
       return;
     }
 
+    let settled = false;
     setProfileLoading(true);
     setMemberWithdrawals([]);
     setCommissions([]);
@@ -549,17 +544,31 @@ export function useMemberSession(options?: {
     const userPath = `users/${effectiveUid}`;
     const userRef = doc(db, 'users', effectiveUid);
 
+    const resolveSafetyTimer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        setProfileLoading(false);
+      }
+    }, 4500);
+
     const unsubProfile = onSnapshot(
       userRef,
       (snap) => {
-        setProfileLoading(false);
         if (!snap.exists()) {
+          if (creatingProfileRef.current) {
+            return;
+          }
+          settled = true;
+          setProfileLoading(false);
           setProfile(null);
           return;
         }
+        settled = true;
+        setProfileLoading(false);
         setProfile(mapUserDocToProfile(effectiveUid, snap.data() as Record<string, unknown>));
       },
       (error) => {
+        settled = true;
         setProfileLoading(false);
         if (isFirestoreUnavailableError(error)) return;
         if (isFirestoreQuotaError(error)) {
@@ -571,6 +580,22 @@ export function useMemberSession(options?: {
       },
     );
 
+    void getDoc(userRef)
+      .then((snap) => {
+        if (settled) return;
+        if (snap.exists()) {
+          settled = true;
+          setProfileLoading(false);
+          setProfile(mapUserDocToProfile(effectiveUid, snap.data() as Record<string, unknown>));
+        } else if (!creatingProfileRef.current) {
+          settled = true;
+          setProfileLoading(false);
+        }
+      })
+      .catch(() => {
+        // Let onSnapshot or safety timer settle on transient read error
+      });
+
     void fetchWithdrawals(effectiveUid).catch((err) => {
       console.error(err);
     });
@@ -579,6 +604,7 @@ export function useMemberSession(options?: {
     });
 
     return () => {
+      window.clearTimeout(resolveSafetyTimer);
       unsubProfile();
     };
   }, [enabled, authReady, effectiveUid, quotaExceeded, fetchWithdrawals, fetchCommissions]);
@@ -849,164 +875,6 @@ export function useMemberSession(options?: {
     })();
   }, [enabled, isImpersonating, quotaExceeded, commissions, profile]);
 
-  const sendWelcomeSmsNow = useCallback(
-    async (phoneValue?: string, usernameValue?: string, userOverride?: FirebaseUser | null) => {
-      const currentUser = userOverride ?? auth.currentUser;
-      const uid = currentUser?.uid || profile?.uid || '';
-      const targetPhone = normalizeTzPhone(phoneValue || profile?.phone || '');
-      if (!targetPhone || !uid) return;
-
-      if (welcomeSmsDoneUidsRef.current.has(uid)) return;
-      if (welcomeSmsInFlightUidRef.current === uid) return;
-
-      try {
-        if (window.localStorage.getItem(`adscenter_welcome_sms_sent_${uid}`) === '1') {
-          welcomeSmsDoneUidsRef.current.add(uid);
-          return;
-        }
-        window.localStorage.setItem(`adscenter_welcome_sms_pending_${uid}`, targetPhone);
-      } catch {
-        // Ignore storage errors
-      }
-
-      welcomeSmsInFlightUidRef.current = uid;
-      setWelcomeSmsNotice({ status: 'sending', phone: targetPhone });
-
-      try {
-        let idToken = currentUser ? await currentUser.getIdToken().catch(() => '') : '';
-        if (!idToken) {
-          await new Promise((resolve) => window.setTimeout(resolve, 1500));
-          const refreshedUser = userOverride ?? auth.currentUser;
-          idToken = refreshedUser ? await refreshedUser.getIdToken(true).catch(() => '') : '';
-        }
-        if (!idToken) {
-          setWelcomeSmsNotice({ status: 'idle' });
-          return;
-        }
-
-        const attemptSend = async (token: string) => {
-          const controller = new AbortController();
-          const timeoutId = window.setTimeout(() => controller.abort(), 16000);
-          try {
-            const smsRes = await fetch('/api/till/welcome-sms', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({
-                phone: targetPhone,
-                username: usernameValue || profile?.username || '',
-              }),
-              keepalive: true,
-              signal: controller.signal,
-            });
-            const smsJson = (await smsRes.json().catch(() => null)) as {
-              ok?: boolean;
-              skipped?: boolean;
-              error?: string;
-            } | null;
-            return { ok: smsRes.ok, status: smsRes.status, json: smsJson };
-          } finally {
-            window.clearTimeout(timeoutId);
-          }
-        };
-
-        // Automated staggered delivery loop: fires immediately, then retries automatically at +2s, +3s, +5s
-        const retryDelaysMs = [0, 2000, 3000, 5000];
-        let delivered = false;
-        let skipped = false;
-        let lastErrMsg = '';
-        let activeToken = idToken;
-
-        for (let i = 0; i < retryDelaysMs.length; i++) {
-          if (retryDelaysMs[i] > 0) {
-            await new Promise((resolve) => window.setTimeout(resolve, retryDelaysMs[i]));
-            const activeUser = userOverride ?? auth.currentUser;
-            if (activeUser) {
-              activeToken = await activeUser.getIdToken(i >= 1).catch(() => activeToken);
-            }
-          }
-
-          const res = await attemptSend(activeToken).catch(() => null);
-          if (res?.json?.ok) {
-            delivered = true;
-            break;
-          }
-          if (res?.json?.skipped) {
-            skipped = true;
-            break;
-          }
-          if (res?.status === 400) {
-            lastErrMsg = res.json?.error || 'Namba ya simu si sahihi.';
-            break;
-          }
-          lastErrMsg =
-            res?.json?.error ||
-            (res ? `HTTP ${res.status}` : 'Tatizo la muda la mtandao');
-        }
-
-        if (delivered) {
-          welcomeSmsDoneUidsRef.current.add(uid);
-          try {
-            window.localStorage.setItem(`adscenter_welcome_sms_sent_${uid}`, '1');
-            window.localStorage.removeItem(`adscenter_welcome_sms_pending_${uid}`);
-          } catch {
-            // Ignore storage errors
-          }
-          setWelcomeSmsNotice({ status: 'sent', phone: targetPhone });
-        } else if (skipped) {
-          welcomeSmsDoneUidsRef.current.add(uid);
-          setWelcomeSmsNotice({ status: 'idle' });
-        } else {
-          if (lastErrMsg) {
-            console.warn('Welcome SMS auto-delivery pending:', lastErrMsg);
-          }
-          setWelcomeSmsNotice({ status: 'idle' });
-        }
-      } catch {
-        setWelcomeSmsNotice({ status: 'idle' });
-      } finally {
-        if (welcomeSmsInFlightUidRef.current === uid) {
-          welcomeSmsInFlightUidRef.current = null;
-        }
-      }
-    },
-    [profile?.phone, profile?.uid, profile?.username],
-  );
-
-  // Automatic safety trigger once payment details screen is loaded for a newly registered unpaid member
-  useEffect(() => {
-    if (!enabled || isImpersonating || !profile || !auth.currentUser) return;
-    if (profile.activationStatus !== 'unpaid') return;
-    const uid = profile.uid;
-    if (auth.currentUser.uid !== uid) return;
-    if (welcomeSmsDoneUidsRef.current.has(uid) || welcomeSmsInFlightUidRef.current === uid) return;
-
-    let hasSent = false;
-    let hasPendingPhone = '';
-    try {
-      hasSent = window.localStorage.getItem(`adscenter_welcome_sms_sent_${uid}`) === '1';
-      hasPendingPhone = window.localStorage.getItem(`adscenter_welcome_sms_pending_${uid}`) || '';
-    } catch {
-      // Ignore storage errors
-    }
-    if (hasSent) {
-      welcomeSmsDoneUidsRef.current.add(uid);
-      return;
-    }
-
-    const createdMs = profile.createdAt ? new Date(profile.createdAt).getTime() : 0;
-    const isFreshRegistration = createdMs > 0 && Date.now() - createdMs <= 3 * 60 * 1000;
-
-    if (hasPendingPhone || isFreshRegistration) {
-      const timerId = window.setTimeout(() => {
-        void sendWelcomeSmsNow(hasPendingPhone || profile.phone, profile.username, auth.currentUser);
-      }, 600);
-      return () => window.clearTimeout(timerId);
-    }
-  }, [enabled, isImpersonating, profile, sendWelcomeSmsNow]);
-
   const createProfileDoc = useCallback(
     async (
       uid: string,
@@ -1147,13 +1015,30 @@ export function useMemberSession(options?: {
 
         await batch.commit();
 
-        // Trigger Nuntio welcome/payment-reminder SMS automatically right as signup finishes
-        void sendWelcomeSmsNow(normalizedPhone, cleanUsername, auth.currentUser);
+        const nowIso = new Date().toISOString();
+        setProfile({
+          uid,
+          username: cleanUsername,
+          email: contactEmail,
+          fullName: payload.fullName.trim().slice(0, 80),
+          phone: normalizedPhone,
+          packageId: payload.packageId,
+          activationStatus: 'unpaid',
+          invitedByCode: validParentCode,
+          commissionEarned: 0,
+          profit: seedProfit,
+          balance: seedBalance,
+          watchedIds: seedWatched,
+          videoWithdrawAllowed: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        setProfileLoading(false);
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, userPath);
       }
     },
-    [capturedRef, guestWallet.balance, guestWallet.profit, guestWallet.watchedIds, sendWelcomeSmsNow],
+    [capturedRef, guestWallet.balance, guestWallet.profit, guestWallet.watchedIds],
   );
 
   const signUpWithUsername = useCallback(
@@ -1186,6 +1071,7 @@ export function useMemberSession(options?: {
       }
 
       const authEmail = identifierToAuthEmail(cleanUsername);
+      creatingProfileRef.current = true;
       setCreatingProfile(true);
       try {
         const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
@@ -1203,6 +1089,7 @@ export function useMemberSession(options?: {
           throw err;
         }
       } finally {
+        creatingProfileRef.current = false;
         setCreatingProfile(false);
       }
     },
@@ -1248,10 +1135,12 @@ export function useMemberSession(options?: {
       if (!auth.currentUser) {
         throw new Error('Tafadhali ingia kwanza kabla ya kukamilisha taarifa.');
       }
+      creatingProfileRef.current = true;
       setCreatingProfile(true);
       try {
         await createProfileDoc(auth.currentUser.uid, payload);
       } finally {
+        creatingProfileRef.current = false;
         setCreatingProfile(false);
       }
     },
@@ -1620,7 +1509,6 @@ export function useMemberSession(options?: {
   }, [effectiveUid, quotaExceeded, profile?.activationStatus, fetchTeamData]);
 
   const logout = useCallback(async () => {
-    setWelcomeSmsNotice({ status: 'idle' });
     await signOut(auth);
   }, []);
 
@@ -1654,7 +1542,6 @@ export function useMemberSession(options?: {
     refreshMemberData,
     refreshWithdrawals,
     refreshTeamData,
-    welcomeSmsNotice,
     signUpWithUsername,
     signInWithUsername,
     signInWithGoogle,

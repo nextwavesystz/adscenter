@@ -21,7 +21,6 @@ import {
   Phone,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
   User,
   UserPlus,
   Users,
@@ -64,6 +63,7 @@ import {
   OS_TAP_SUBTLE,
   type ModalOriginPoint,
 } from '../utils/motion';
+import { NetworkBrandLogo } from './NetworkBrandLogo';
 import { OriginReturnPulse } from './OriginReturnPulse';
 import { SelcomTillCard } from './SelcomTillCard';
 import { VoiceTutorialBanner } from './VoiceTutorialBanner';
@@ -77,11 +77,6 @@ interface RegisterAccountModalProps {
   defaultEmail?: string | null;
   capturedRef?: string;
   profile: MemberProfile | null;
-  welcomeSmsNotice?: {
-    status: 'idle' | 'sending' | 'sent' | 'error';
-    phone?: string;
-    detail?: string;
-  };
   onClose: () => void;
   onSignUp: (payload: {
     username: string;
@@ -234,7 +229,6 @@ export function RegisterAccountModal({
   defaultEmail,
   capturedRef = '',
   profile,
-  welcomeSmsNotice,
   onClose,
   onSignUp,
   onSignIn,
@@ -273,7 +267,6 @@ export function RegisterAccountModal({
   const [payMessage, setPayMessage] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
-  const [selcomApiReady, setSelcomApiReady] = useState<boolean | null>(null);
   const [paymentMode, setPaymentMode] = useState<'till' | 'push'>('push');
   const [pushPhoneInput, setPushPhoneInput] = useState('');
   const [gatewayCheckoutUrl, setGatewayCheckoutUrl] = useState<string | null>(null);
@@ -622,7 +615,6 @@ export function RegisterAccountModal({
       .then((data) => {
         if (cancelled || !data) return;
         const ready = Boolean(data.configured);
-        setSelcomApiReady(ready);
         if (!userPickedPayModeRef.current && !profile?.lastOrderId?.startsWith('TILL_')) {
           setPaymentMode(ready ? 'push' : 'till');
         }
@@ -1208,7 +1200,6 @@ export function RegisterAccountModal({
               </div>
             )}
 
-            <AnimatePresence mode="wait" initial={false}>
             {showMemberPassView && profile ? (
               <motion.div
                 key={`member-pass-${profile.activationStatus}`}
@@ -1285,35 +1276,6 @@ export function RegisterAccountModal({
 
                   {profile.activationStatus !== 'active' ? (
                     <>
-                      {welcomeSmsNotice &&
-                        (welcomeSmsNotice.status === 'sending' ||
-                          welcomeSmsNotice.status === 'sent') && (
-                          <div
-                            role="status"
-                            className={`flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-semibold ${
-                              welcomeSmsNotice.status === 'sent'
-                                ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                                : 'border-sky-200 bg-sky-50 text-sky-950'
-                            }`}
-                          >
-                            {welcomeSmsNotice.status === 'sending' ? (
-                              <Loader2
-                                className="size-4 shrink-0 animate-spin text-sky-600"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <CheckCircle2
-                                className="size-4 shrink-0 text-emerald-600"
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>
-                              {welcomeSmsNotice.status === 'sending'
-                                ? `Inatuma SMS ya karibu kwenye ${formatDisplayPhone(welcomeSmsNotice.phone || profile.phone)}...`
-                                : `SMS ya karibu imetumwa papo hapo kwenda ${formatDisplayPhone(welcomeSmsNotice.phone || profile.phone)}.`}
-                            </span>
-                          </div>
-                        )}
                       {/* iOS 18 / One UI Segmented Package Switcher */}
                       <div>
                         <p className="mb-2 px-1 text-xs font-semibold text-slate-500">
@@ -1354,8 +1316,8 @@ export function RegisterAccountModal({
                       </div>
 
                       {/* Payment Prompt & Compact Lipa Namba Switcher */}
-                      <div className={`space-y-3 rounded-[22px] bg-white p-4 shadow-[0_2px_14px_rgba(10,25,47,0.04)] ${cueGlow('pay-prompt')}`}>
-                        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+                      <div className={`space-y-4 rounded-[22px] bg-white p-4 shadow-[0_2px_14px_rgba(10,25,47,0.04)] ${cueGlow('pay-prompt')}`}>
+                        <div className="grid grid-cols-2 gap-1 rounded-[14px] bg-[#EEF2F7] p-1">
                           <button
                             type="button"
                             onClick={() => {
@@ -1363,28 +1325,17 @@ export function RegisterAccountModal({
                               setPaymentMode('push');
                               setPayError(null);
                             }}
-                            className={`inline-flex min-h-9 items-center justify-center gap-1 rounded-lg px-2 text-xs font-bold transition ${
+                            className={`flex min-h-9 items-center justify-center rounded-[10px] px-2 text-xs font-bold whitespace-nowrap transition ${
                               paymentMode === 'push'
-                                ? 'bg-[#0A192F] text-white shadow-2xs'
-                                : 'text-slate-700 hover:bg-white/70 hover:text-[#0A192F]'
+                                ? 'bg-[#0A192F] text-white shadow-xs'
+                                : 'text-slate-600 hover:text-[#0A192F]'
                             } ${
                               activeCueTarget === 'pay-push-tab'
-                                ? 'ring-2 ring-[#155EEF] ring-offset-1 shadow-[0_6px_18px_rgba(21,94,239,0.3)]'
+                                ? 'ring-2 ring-[#155EEF] ring-offset-1 shadow-[0_6px_18px_rgba(21,94,239,0.28)]'
                                 : ''
                             }`}
                           >
-                            <span>PIN Kwenye Simu</span>
-                            {selcomApiReady && (
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
-                                  paymentMode === 'push'
-                                    ? 'bg-emerald-500/25 text-emerald-200'
-                                    : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                Auto
-                              </span>
-                            )}
+                            PIN Kwenye Simu
                           </button>
                           <button
                             type="button"
@@ -1393,22 +1344,17 @@ export function RegisterAccountModal({
                               setPaymentMode('till');
                               setPayError(null);
                             }}
-                            className={`relative min-h-9 rounded-lg px-2 text-xs font-bold transition ${
+                            className={`flex min-h-9 items-center justify-center rounded-[10px] px-2 text-xs font-bold whitespace-nowrap transition ${
                               paymentMode === 'till'
-                                ? 'bg-[#0A192F] text-white shadow-2xs'
-                                : 'text-slate-700 hover:bg-white/70 hover:text-[#0A192F]'
+                                ? 'bg-[#0A192F] text-white shadow-xs'
+                                : 'text-slate-600 hover:text-[#0A192F]'
                             } ${
                               activeCueTarget === 'pay-till-tab'
-                                ? 'ring-2 ring-[#155EEF] ring-offset-1 shadow-[0_6px_18px_rgba(21,94,239,0.3)]'
+                                ? 'ring-2 ring-[#155EEF] ring-offset-1 shadow-[0_6px_18px_rgba(21,94,239,0.28)]'
                                 : ''
                             }`}
                           >
-                            <span>Lipa Namba 61251618</span>
-                            {activeCueTarget === 'pay-till-tab' && (
-                              <span className="ml-1 inline-block rounded bg-[#155EEF] px-1 py-0.5 text-[9px] font-extrabold text-white">
-                                Bonyeza
-                              </span>
-                            )}
+                            Lipa Namba 61251618
                           </button>
                         </div>
 
@@ -1423,28 +1369,49 @@ export function RegisterAccountModal({
                             onReferenceChange={setTillReference}
                           />
                         ) : (
-                          <div className="space-y-3">
-                            <div className="flex items-start gap-3">
-                              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#EEF3FC] text-[#155EEF]">
-                                <Smartphone className="size-4" aria-hidden="true" />
-                              </span>
-                              <div className="min-w-0">
-                                <p className="font-display text-sm font-bold text-[#0A192F]">
-                                  Malipo ya Moja kwa Moja (Selcom API)
-                                </p>
-                                <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                                  Ukibonyeza kulipa chini, utapokea ujumbe wa PIN kwenye simu yako
-                                  na akaunti itawashwa moja kwa moja baada ya kulipa.
-                                </p>
+                          <div className="space-y-3.5 pt-0.5">
+                            <div className="text-center">
+                              <div
+                                className="flex items-center justify-center gap-2"
+                                aria-label="Mitandao inayokubaliwa: M-Pesa, Mixx by Yas, Airtel Money, HaloPesa"
+                              >
+                                <NetworkBrandLogo
+                                  network="vodacom"
+                                  variant="badge"
+                                  className="h-7 w-13 rounded-lg border border-slate-200/80 px-1.5 py-1 shadow-2xs"
+                                />
+                                <NetworkBrandLogo
+                                  network="yas"
+                                  variant="badge"
+                                  className="h-7 w-13 rounded-lg px-1.5 py-1 shadow-2xs"
+                                />
+                                <NetworkBrandLogo
+                                  network="airtel"
+                                  variant="badge"
+                                  className="h-7 w-13 rounded-lg border border-slate-200/80 px-1.5 py-1 shadow-2xs"
+                                />
+                                <NetworkBrandLogo
+                                  network="halotel"
+                                  variant="badge"
+                                  className="h-7 w-13 rounded-lg border border-slate-200/80 px-1.5 py-1 shadow-2xs"
+                                />
                               </div>
+
+                              <p className="mt-3 font-display text-[15px] font-bold text-[#0A192F]">
+                                Malipo ya Automatic
+                              </p>
+                              <p className="mx-auto mt-1 max-w-[330px] text-xs leading-relaxed text-slate-500">
+                                Ukibonyeza kulipa chini, utapokea ujumbe wa PIN kwenye simu yako na
+                                akaunti itawashwa moja kwa moja baada ya kulipa.
+                              </p>
                             </div>
 
                             <label
                               htmlFor="selcom-push-phone"
-                              className="block rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] px-3.5 py-2.5 focus-within:border-[#155EEF] focus-within:bg-white"
+                              className="block rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] px-4 py-3 text-center transition focus-within:border-[#155EEF] focus-within:bg-white"
                             >
-                              <span className="block text-[11px] font-bold text-slate-600">
-                                Namba ya Simu ya Kupokea Ombi la PIN (M-Pesa / Mixx / Airtel / Halopesa)
+                              <span className="block text-[11px] font-semibold text-slate-500">
+                                Namba ya Simu ya Kupokea Ombi la PIN
                               </span>
                               <input
                                 id="selcom-push-phone"
@@ -1453,15 +1420,15 @@ export function RegisterAccountModal({
                                 value={pushPhoneInput}
                                 onChange={(e) => setPushPhoneInput(e.target.value)}
                                 placeholder="07XXXXXXXX"
-                                className="mt-1 w-full bg-transparent font-mono text-sm font-extrabold text-[#0A192F] outline-none placeholder:font-normal placeholder:text-slate-400"
+                                className="mt-1 w-full bg-transparent text-center font-mono text-lg font-extrabold tracking-wide text-[#0A192F] tabular-nums outline-none placeholder:font-normal placeholder:text-slate-400"
                               />
                             </label>
 
                             {autoPollingSelcom && (
-                              <div className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-900">
+                              <div className="flex items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-900">
                                 <Loader2 className="size-3.5 shrink-0 animate-spin text-[#155EEF]" aria-hidden="true" />
                                 <span>
-                                  Inasubiri uthibitishe PIN kwenye simu — itawasha akaunti moja kwa moja...
+                                  Inasubiri PIN yako — itawasha akaunti moja kwa moja...
                                 </span>
                               </div>
                             )}
@@ -1473,27 +1440,13 @@ export function RegisterAccountModal({
                                 rel="noopener noreferrer"
                                 className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-[#155EEF]/25 bg-[#EEF3FC] px-3 text-xs font-bold text-[#155EEF] transition hover:bg-[#E1EBFA]"
                               >
-                                <span>Au Fungua Ukurasa wa Selcom Checkout</span>
+                                <span>Au Fungua Selcom Checkout</span>
                                 <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
                               </a>
                             )}
 
-                            {/* Highlighted Side Manual USSD Fallback Card when in Automatic PIN mode */}
-                            <div
-                              className={`flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#CFE0F5] bg-[#EEF4FF] p-3 ${
-                                activeCueTarget === 'pay-till-tab'
-                                  ? 'ring-2 ring-[#155EEF] shadow-[0_8px_22px_rgba(21,94,239,0.22)]'
-                                  : ''
-                              }`}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p className="text-[11px] font-extrabold text-[#0A192F]">
-                                  PIN haikufika au umekwama?
-                                </p>
-                                <p className="text-[11px] leading-snug text-slate-600">
-                                  Bonyeza hapa kulipia kwa kufuata hatua za kawaida za USSD (61251618).
-                                </p>
-                              </div>
+                            <p className="text-center text-xs text-slate-500">
+                              PIN haikufika?{' '}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1501,12 +1454,12 @@ export function RegisterAccountModal({
                                   setPaymentMode('till');
                                   setPayError(null);
                                 }}
-                                className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-xl bg-[#155EEF] px-3 py-1.5 text-[11px] font-extrabold text-white shadow-xs transition hover:bg-[#1049C5]"
+                                className="inline-flex items-center gap-1 font-bold text-[#155EEF] underline-offset-2 hover:underline"
                               >
-                                <span>Tumia USSD Sasa</span>
-                                <ArrowRight className="size-3.5" aria-hidden="true" />
+                                <span>Tumia Lipa Namba 61251618</span>
+                                <ArrowRight className="size-3" aria-hidden="true" />
                               </button>
-                            </div>
+                            </p>
                           </div>
                         )}
 
@@ -2491,7 +2444,6 @@ export function RegisterAccountModal({
                 </div>
               </motion.form>
             )}
-            </AnimatePresence>
           </motion.div>
         </motion.div>
       )}
