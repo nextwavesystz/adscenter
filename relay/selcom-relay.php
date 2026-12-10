@@ -11,11 +11,33 @@ $allowedPaths = [
 $path = $_GET['path'] ?? ($_SERVER['PATH_INFO'] ?? '');
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['ping']) && $path === '') {
+    $relayOutboundIp = null;
+    if (isset($_GET['check_ip'])) {
+        $ipCh = curl_init('https://paypoint.selcommobile.com/getip.php');
+        curl_setopt($ipCh, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ipCh, CURLOPT_CONNECTTIMEOUT, 3);
+        curl_setopt($ipCh, CURLOPT_TIMEOUT, 4);
+        curl_setopt($ipCh, CURLOPT_USERAGENT, 'AdsCenter-Selcom-Relay/1.0');
+        $ipRaw = curl_exec($ipCh);
+        curl_close($ipCh);
+        if (is_string($ipRaw)) {
+            $trimmed = trim($ipRaw);
+            if (filter_var($trimmed, FILTER_VALIDATE_IP)) {
+                $relayOutboundIp = $trimmed;
+            } else {
+                $decodedIp = json_decode($trimmed, true);
+                if (is_array($decodedIp) && isset($decodedIp['ip']) && filter_var($decodedIp['ip'], FILTER_VALIDATE_IP)) {
+                    $relayOutboundIp = $decodedIp['ip'];
+                }
+            }
+        }
+    }
     echo json_encode([
         'ok' => true,
         'relay' => 'ready',
         'nuntio' => true,
         'php' => PHP_VERSION,
+        'outboundIp' => $relayOutboundIp,
     ]);
     exit;
 }

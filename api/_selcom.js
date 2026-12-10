@@ -74,14 +74,21 @@ export function buildSelcomEndpoint(endpointPath, query) {
 
 export function cleanEnvCred(value) {
   if (typeof value !== 'string') return '';
-  return value.trim().replace(/^["']+|["']+$/g, '').trim();
+  return value.trim().replace(/^["']+|["']+$/g, '').replace(/\s+/g, '').trim();
 }
 
 export function getSelcomCredentials() {
-  const vendor = cleanEnvCred(process.env.SELCOM_VENDOR);
+  let vendor = cleanEnvCred(process.env.SELCOM_VENDOR);
   const apiKey = cleanEnvCred(process.env.SELCOM_API_KEY);
   const apiSecret = cleanEnvCred(process.env.SELCOM_API_SECRET);
   if (!vendor || !apiKey || !apiSecret) return null;
+
+  if (/^till\d{6,10}$/i.test(vendor)) {
+    vendor = `TILL${vendor.slice(4)}`;
+  } else if (/^\d{6,10}$/.test(vendor) && apiKey.toUpperCase().startsWith(`TILL${vendor}-`)) {
+    vendor = `TILL${vendor}`;
+  }
+
   return { vendor, apiKey, apiSecret };
 }
 

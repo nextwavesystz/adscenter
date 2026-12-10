@@ -4277,7 +4277,7 @@ export function AdminPage({
                   {selcomConfigured ? 'Zimewekwa' : 'Hazijawekwa'}
                 </p>
                 <p className="mt-0.5 font-mono text-[10px] text-sky-200/75 tabular-nums">
-                  API Vendor: {selcomVendor || '61234721'} · Manual: 61251618
+                  API Vendor: {selcomVendor || 'TILL61234721'} · Manual: 61251618
                 </p>
               </LiveSpringCard>
               <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-white/10 bg-white/[0.05] p-3.5">

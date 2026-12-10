@@ -866,20 +866,31 @@ async function startServer() {
     const lastSelcomStatus = await getLastSelcomCheckoutAsync();
     let relayPingOk: boolean | null = null;
     let relayNuntioReady: boolean | null = null;
+    let relayOutboundIp: string | null = null;
     if (isSelcomRelayEnabled() && !getSelcomUrlIssue()) {
       try {
-        const pingRes = await fetch(`${getSelcomBaseUrl()}?ping=1`, {
+        const pingRes = await fetch(`${getSelcomBaseUrl()}?ping=1&check_ip=1`, {
           method: 'GET',
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(5500),
         });
-        const pingJson = (await pingRes.json().catch(() => null)) as { ok?: boolean; nuntio?: boolean } | null;
+        const pingJson = (await pingRes.json().catch(() => null)) as {
+          ok?: boolean;
+          nuntio?: boolean;
+          outboundIp?: string | null;
+        } | null;
         relayPingOk = Boolean(pingRes.ok && pingJson?.ok);
         relayNuntioReady = typeof pingJson?.nuntio === 'boolean' ? pingJson.nuntio : false;
+        relayOutboundIp =
+          typeof pingJson?.outboundIp === 'string' && pingJson.outboundIp.trim()
+            ? pingJson.outboundIp.trim()
+            : null;
       } catch {
         relayPingOk = false;
         relayNuntioReady = false;
       }
     }
+
+    const effectiveEgressIp = relayOutboundIp || egressIp;
 
     try {
       const statusCheck = await fetchSelcomOrderStatus(creds, 'ADMINCHECK12345');
@@ -895,25 +906,27 @@ async function startServer() {
 
       res.json({
         configured: true,
-        egressIp,
+        egressIp: effectiveEgressIp,
+        relayOutboundIp,
         ipWhitelisted: isGatewayReady,
         relayPingOk,
         relayNuntioReady,
         lastSelcomStatus,
         gatewayResponse: rawMsg || (statusCheck.ok ? 'OK' : `HTTP ${statusCheck.httpStatus ?? 502}`),
         message: isIpBlocked
-          ? `Selcom bado inazuia IP inayotuma maombi (${egressIp}) kwa kosa la 4032.`
+          ? `Selcom bado inazuia IP inayotuma maombi (${effectiveEgressIp}) kwa kosa la 4032.`
           : isAuthError
-            ? `IP (${egressIp}) imefika Selcom, lakini Selcom imekataa vitambulisho ("${rawMsg}"). Kagua SELCOM_API_KEY, SELCOM_API_SECRET na SELCOM_VENDOR kwenye Vercel (hakikisha si za Test/Sandbox, hazijabadilishana API Key na Secret, na API User imewashwa upande wa Selcom Live).`
+            ? `IP (${effectiveEgressIp}) imefika Selcom, lakini Selcom imekataa vitambulisho ("${rawMsg}"). Kagua SELCOM_API_KEY, SELCOM_API_SECRET na SELCOM_VENDOR (hakikisha ina TILL... kamili) kwenye Vercel.`
             : isGatewayReady
-              ? `Muunganisho na Selcom uko tayari! (${isSelcomRelayEnabled() ? 'Kupitia Relay Gateway' : `IP ${egressIp}`})`
+              ? `Muunganisho na Selcom uko tayari! (${isSelcomRelayEnabled() ? `Kupitia Relay Gateway · IP ${effectiveEgressIp}` : `IP ${effectiveEgressIp}`})`
               : `Relay Gateway au muunganisho wa Selcom haukujibu vizuri (${rawMsg || `HTTP ${statusCheck.httpStatus ?? 502}`}). Hakikisha link ya SELCOM_GATEWAY_URL inafika moja kwa moja kwenye selcom-relay.php.`,
       });
     } catch (err) {
       const errDetail = err instanceof Error ? err.message : 'Hitilafu ya mtandao';
       res.status(502).json({
         configured: true,
-        egressIp,
+        egressIp: effectiveEgressIp,
+        relayOutboundIp,
         ipWhitelisted: false,
         relayPingOk,
         relayNuntioReady,
