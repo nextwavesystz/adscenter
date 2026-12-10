@@ -76,6 +76,11 @@ interface RegisterAccountModalProps {
   defaultEmail?: string | null;
   capturedRef?: string;
   profile: MemberProfile | null;
+  welcomeSmsNotice?: {
+    status: 'idle' | 'sending' | 'sent' | 'error';
+    phone?: string;
+    detail?: string;
+  };
   onClose: () => void;
   onSignUp: (payload: {
     username: string;
@@ -228,6 +233,7 @@ export function RegisterAccountModal({
   defaultEmail,
   capturedRef = '',
   profile,
+  welcomeSmsNotice,
   onClose,
   onSignUp,
   onSignIn,
@@ -1109,6 +1115,27 @@ export function RegisterAccountModal({
 
                   {profile.activationStatus !== 'active' ? (
                     <>
+                      {welcomeSmsNotice && (welcomeSmsNotice.status === 'sending' || welcomeSmsNotice.status === 'sent') && (
+                        <div
+                          role="status"
+                          className={`flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-semibold ${
+                            welcomeSmsNotice.status === 'sent'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                              : 'border-sky-200 bg-sky-50 text-sky-950'
+                          }`}
+                        >
+                          {welcomeSmsNotice.status === 'sending' ? (
+                            <Loader2 className="size-4 shrink-0 animate-spin text-sky-600" aria-hidden="true" />
+                          ) : (
+                            <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                          )}
+                          <span>
+                            {welcomeSmsNotice.status === 'sending'
+                              ? `Inatuma SMS ya karibu kwenye ${formatDisplayPhone(welcomeSmsNotice.phone || profile.phone)}...`
+                              : `SMS ya karibu imetumwa papo hapo kwenda ${formatDisplayPhone(welcomeSmsNotice.phone || profile.phone)}.`}
+                          </span>
+                        </div>
+                      )}
                       {/* iOS 18 / One UI Segmented Package Switcher */}
                       <div>
                         <p className="mb-2 px-1 text-xs font-semibold text-slate-500">

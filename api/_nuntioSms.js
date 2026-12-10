@@ -28,6 +28,7 @@ const welcomeSmsIpAttempts = new Map();
 let cachedCerts = null;
 let cachedCertsExpiresAt = 0;
 let lastNuntioStatusMem = null;
+let preferSharedRelayMem = false;
 
 export function getNuntioSenderId() {
   const envSender = cleanEnvCred(process.env.NUNTIO_SENDER_ID);
@@ -144,7 +145,7 @@ export function checkWelcomeSmsRateLimit(req) {
     welcomeSmsIpAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
     return true;
   }
-  if (entry.count >= 12) {
+  if (entry.count >= 40) {
     return false;
   }
   entry.count += 1;
@@ -420,7 +421,23 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
   const cleanSender = (senderId || getNuntioSenderId()).trim().slice(0, 11);
   const dedicatedRelay = getDedicatedNuntioGatewayUrl();
   const sharedRelay = getSharedSelcomNuntioRelayUrl();
-  const primaryUrl = dedicatedRelay || NUNTIO_SEND_URL;
+
+  let useSharedRelayFirst = false;
+  if (!dedicatedRelay && sharedRelay) {
+    if (preferSharedRelayMem) {
+      useSharedRelayFirst = true;
+    } else {
+      const lastStatus = await getLastNuntioStatusAsync().catch(() => null);
+      if (lastStatus?.viaRelay === true) {
+        preferSharedRelayMem = true;
+        useSharedRelayFirst = true;
+      }
+    }
+  }
+
+  const primaryUrl = dedicatedRelay || (useSharedRelayFirst ? sharedRelay : NUNTIO_SEND_URL);
+  let viaRelay = Boolean(dedicatedRelay || useSharedRelayFirst);
+  let relayOutdated = false;
 
   let attempt = await sendNuntioRequest(creds, {
     to: msisdn,
@@ -429,11 +446,24 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
     targetUrl: primaryUrl,
   });
 
-  let viaRelay = Boolean(dedicatedRelay);
-  let relayOutdated = false;
+  if (
+    useSharedRelayFirst &&
+    attempt.httpStatus === 400 &&
+    /invalid endpoint path/i.test(String(attempt.data?.error || ''))
+  ) {
+    relayOutdated = true;
+    preferSharedRelayMem = false;
+    viaRelay = false;
+    attempt = await sendNuntioRequest(creds, {
+      to: msisdn,
+      message,
+      from: cleanSender,
+      targetUrl: NUNTIO_SEND_URL,
+    });
+  }
 
   // If Cloudflare/WAF returned an HTML 403 challenge to direct request, retry with alternate UA then PHP relay
-  if (!attempt.ok && !dedicatedRelay && attempt.isWafChallenge) {
+  if (!attempt.ok && !dedicatedRelay && !useSharedRelayFirst && attempt.isWafChallenge) {
     const uaRetry = await sendNuntioRequest(creds, {
       to: msisdn,
       message,
@@ -458,6 +488,9 @@ async function sendViaNuntio({ msisdn, message, senderId }) {
       } else {
         attempt = relayAttempt;
         viaRelay = true;
+        if (relayAttempt.ok) {
+          preferSharedRelayMem = true;
+        }
       }
     }
   }

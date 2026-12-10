@@ -339,6 +339,11 @@ export function useMemberSession(options?: {
   }>({ l1: [], l2: [], l3: [] });
   const [capturedRef, setCapturedRef] = useState<string>(captureUrlRef);
   const [guestWallet, setGuestWallet] = useState<GuestWalletState>(loadGuestWallet);
+  const [welcomeSmsNotice, setWelcomeSmsNotice] = useState<{
+    status: 'idle' | 'sending' | 'sent' | 'error';
+    phone?: string;
+    detail?: string;
+  }>({ status: 'idle' });
   const claimingIdsRef = useRef<Set<string>>(new Set());
   const teamLoadedForUidRef = useRef<string | null>(null);
   const lastCommissionSumRef = useRef<number | null>(null);
@@ -982,42 +987,65 @@ export function useMemberSession(options?: {
 
         await batch.commit();
 
-        // Trigger Nuntio welcome/payment-reminder SMS right as signup finishes (keepalive, non-blocking if unconfigured)
-        try {
-          const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
-          if (idToken) {
-            const controller = new AbortController();
-            const timeoutId = window.setTimeout(() => controller.abort(), 9500);
-            void fetch('/api/till/welcome-sms', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${idToken}`,
-              },
-              body: JSON.stringify({
-                phone: normalizedPhone,
-                username: cleanUsername,
-              }),
-              keepalive: true,
-              signal: controller.signal,
-            })
-              .then(async (smsRes) => {
-                window.clearTimeout(timeoutId);
+        // Trigger Nuntio welcome/payment-reminder SMS automatically right as signup finishes (with 1 automatic retry)
+        void (async () => {
+          setWelcomeSmsNotice({ status: 'sending', phone: normalizedPhone });
+          try {
+            const currentUser = auth.currentUser;
+            const idToken = currentUser ? await currentUser.getIdToken() : '';
+            if (!idToken) {
+              setWelcomeSmsNotice({ status: 'idle' });
+              return;
+            }
+
+            const attemptSend = async (token: string) => {
+              const controller = new AbortController();
+              const timeoutId = window.setTimeout(() => controller.abort(), 24000);
+              try {
+                const smsRes = await fetch('/api/till/welcome-sms', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({
+                    phone: normalizedPhone,
+                    username: cleanUsername,
+                  }),
+                  keepalive: true,
+                  signal: controller.signal,
+                });
                 const smsJson = (await smsRes.json().catch(() => null)) as {
                   ok?: boolean;
+                  skipped?: boolean;
                   error?: string;
                 } | null;
-                if (!smsRes.ok || smsJson?.ok === false) {
-                  console.warn('Welcome SMS status:', smsRes.status, smsJson?.error || 'unknown');
-                }
-              })
-              .catch(() => {
+                return { ok: smsRes.ok, status: smsRes.status, json: smsJson };
+              } finally {
                 window.clearTimeout(timeoutId);
-              });
+              }
+            };
+
+            let res = await attemptSend(idToken).catch(() => null);
+            if (!res || (!res.ok && res.status >= 500) || (res.json?.ok === false && !res.json?.skipped && res.status >= 500)) {
+              await new Promise((resolve) => window.setTimeout(resolve, 1200));
+              const freshToken = auth.currentUser ? await auth.currentUser.getIdToken(true).catch(() => idToken) : idToken;
+              res = await attemptSend(freshToken).catch(() => null);
+            }
+
+            if (res?.json?.ok) {
+              setWelcomeSmsNotice({ status: 'sent', phone: normalizedPhone });
+            } else if (res?.json?.skipped) {
+              setWelcomeSmsNotice({ status: 'idle' });
+            } else {
+              const errMsg = res?.json?.error || 'Hitilafu ya muda kutuma SMS';
+              console.warn('Welcome SMS status:', res?.status ?? 'network', errMsg);
+              setWelcomeSmsNotice({ status: 'error', phone: normalizedPhone, detail: errMsg });
+            }
+          } catch {
+            setWelcomeSmsNotice({ status: 'idle' });
           }
-        } catch {
-          // Non-fatal: account creation proceeds cleanly to checkout even if SMS gateway is busy
-        }
+        })();
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, userPath);
       }
@@ -1489,6 +1517,7 @@ export function useMemberSession(options?: {
   }, [effectiveUid, quotaExceeded, profile?.activationStatus, fetchTeamData]);
 
   const logout = useCallback(async () => {
+    setWelcomeSmsNotice({ status: 'idle' });
     await signOut(auth);
   }, []);
 
@@ -1522,6 +1551,7 @@ export function useMemberSession(options?: {
     refreshMemberData,
     refreshWithdrawals,
     refreshTeamData,
+    welcomeSmsNotice,
     signUpWithUsername,
     signInWithUsername,
     signInWithGoogle,
