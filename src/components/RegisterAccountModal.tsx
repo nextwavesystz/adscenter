@@ -8,6 +8,7 @@ import {
   Clock3,
   Copy,
   CreditCard,
+  ExternalLink,
   Eye,
   EyeOff,
   Link2,
@@ -272,7 +273,11 @@ export function RegisterAccountModal({
   const [payMessage, setPayMessage] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
-  const [paymentMode, setPaymentMode] = useState<'till' | 'push'>('till');
+  const [selcomApiReady, setSelcomApiReady] = useState<boolean | null>(null);
+  const [paymentMode, setPaymentMode] = useState<'till' | 'push'>('push');
+  const [pushPhoneInput, setPushPhoneInput] = useState('');
+  const [gatewayCheckoutUrl, setGatewayCheckoutUrl] = useState<string | null>(null);
+  const [autoPollingSelcom, setAutoPollingSelcom] = useState(false);
   const [tillNetwork, setTillNetwork] = useState<TillNetworkId>('vodacom');
   const [tillReference, setTillReference] = useState('');
 
@@ -280,6 +285,7 @@ export function RegisterAccountModal({
   const hasLockedInvite = Boolean(cleanCapturedRef);
 
   const wasOpenRef = useRef(false);
+  const userPickedPayModeRef = useRef(false);
   const lastSeedModeRef = useRef<'none' | 'guest' | 'setup' | 'profile'>('none');
 
   const voice = useVoiceTutorial<AccountCueTarget>();
@@ -307,11 +313,13 @@ export function RegisterAccountModal({
     const modeChanged = lastSeedModeRef.current !== currentMode;
 
     if (isFreshOpen) {
+      userPickedPayModeRef.current = false;
       setFormError(null);
       setPayMessage(null);
       setPayError(null);
+      setGatewayCheckoutUrl(null);
       setTillReference('');
-      setPaymentMode('till');
+      setPaymentMode(profile?.lastOrderId?.startsWith('TILL_') ? 'till' : 'push');
       setShowPassword(false);
       setCopiedLink(false);
       setUpgradeTargetPkg(null);
@@ -329,6 +337,11 @@ export function RegisterAccountModal({
       setUsername(profile.username);
       setEmailInput(profile.email ?? '');
       setPhoneInput(profile.phone);
+      setPushPhoneInput(
+        profile.phone.startsWith('255') && profile.phone.length === 12
+          ? `0${profile.phone.slice(3)}`
+          : profile.phone,
+      );
       setSelectedPkg(profile.packageId);
       setUpgradeTargetPkg(null);
       setEditingProfile(false);
@@ -586,15 +599,62 @@ export function RegisterAccountModal({
     }
   };
 
+  const sanitizeHttpsGatewayUrl = (raw?: string | null): string | null => {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      const parsed = new URL(raw.trim());
+      return parsed.protocol === 'https:' ? parsed.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const controller = new AbortController();
+
+    void fetch('/api/selcom/status', { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json().catch(() => null)) as { configured?: boolean } | null;
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        const ready = Boolean(data.configured);
+        setSelcomApiReady(ready);
+        if (!userPickedPayModeRef.current && !profile?.lastOrderId?.startsWith('TILL_')) {
+          setPaymentMode(ready ? 'push' : 'till');
+        }
+      })
+      .catch(() => {
+        // Keep current fallback mode on network blip
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [open, profile?.lastOrderId]);
+
   const handleCheckout = async () => {
     if (paymentMode === 'till') {
       await handleVerifyTillPayment();
       return;
     }
     if (!profile || !checkoutTargetPkg) return;
+    const targetMsisdn = normalizeTzPhone(pushPhoneInput.trim() || profile.phone);
+    if (!targetMsisdn) {
+      setPayError(
+        'Weka namba sahihi ya simu ya Tanzania kupokea ombi la PIN (mfano 07XXXXXXXX au 06XXXXXXXX).',
+      );
+      return;
+    }
+
     setPayLoading(true);
     setPayError(null);
     setPayMessage(null);
+    setGatewayCheckoutUrl(null);
 
     try {
       const res = await fetch('/api/selcom/checkout', {
@@ -602,13 +662,14 @@ export function RegisterAccountModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: profile.fullName,
-          phone: profile.phone,
+          phone: targetMsisdn,
           packageId: checkoutTargetPkg,
         }),
       });
       const rawText = await res.text().catch(() => '');
       let data = {} as {
         orderId?: string;
+        paymentGatewayUrl?: string;
         message?: string;
         error?: string;
       };
@@ -616,6 +677,14 @@ export function RegisterAccountModal({
         data = rawText ? (JSON.parse(rawText) as typeof data) : {};
       } catch {
         data = {};
+      }
+
+      const safeGatewayUrl = sanitizeHttpsGatewayUrl(data.paymentGatewayUrl);
+      if (safeGatewayUrl) {
+        setGatewayCheckoutUrl(safeGatewayUrl);
+      }
+      if (data.orderId) {
+        await onPaymentPending(data.orderId, checkoutTargetPkg);
       }
 
       if (!res.ok) {
@@ -626,12 +695,9 @@ export function RegisterAccountModal({
         return;
       }
 
-      if (data.orderId) {
-        await onPaymentPending(data.orderId, checkoutTargetPkg);
-      }
       setPayMessage(
         data.message ||
-          `Ombi la malipo limetumwa kwenye namba +${profile.phone}. Ingiza namba yako ya siri (PIN) kukamilisha.`,
+          `Ombi la malipo limetumwa kwenye namba ${formatDisplayPhone(targetMsisdn)}. Ingiza namba yako ya siri (PIN) kukamilisha — itathibitisha moja kwa moja.`,
       );
     } catch {
       setPayError('Tatizo la mtandao wakati wa kuwasiliana na seva ya malipo.');
@@ -697,6 +763,7 @@ export function RegisterAccountModal({
       if (data.status === 'COMPLETED') {
         await onActivated(profile.lastOrderId, checkoutTargetPkg ?? profile.packageId);
         setUpgradeTargetPkg(null);
+        setGatewayCheckoutUrl(null);
         setPayMessage('Malipo yamethibitishwa! Akaunti yako imewashwa.');
       } else {
         setPayMessage(`Hali ya malipo: ${data.status || 'PENDING'} — kamilisha kwenye simu yako.`);
@@ -707,6 +774,92 @@ export function RegisterAccountModal({
       setCheckingStatus(false);
     }
   };
+
+  const onActivatedRef = useRef(onActivated);
+  onActivatedRef.current = onActivated;
+
+  // Automatic Selcom API polling every 4s (0 Firestore reads) while waiting for PIN confirmation
+  useEffect(() => {
+    const orderId = profile?.lastOrderId?.trim() ?? '';
+    const isSelcomOrder = Boolean(orderId) && !orderId.startsWith('TILL_');
+    const needsConfirmation =
+      Boolean(open && profile && isSelcomOrder) &&
+      (profile?.activationStatus !== 'active' || Boolean(upgradeTargetPkg));
+
+    if (!needsConfirmation) {
+      setAutoPollingSelcom(false);
+      return;
+    }
+
+    let cancelled = false;
+    let pollCount = 0;
+    const maxPolls = 45; // ~3 minutes of automatic checking
+    let timerId: number | undefined;
+    const targetPkg = checkoutTargetPkg ?? profile!.packageId;
+
+    setAutoPollingSelcom(true);
+
+    const pollOnce = async () => {
+      if (cancelled || pollCount >= maxPolls) {
+        if (!cancelled) setAutoPollingSelcom(false);
+        return;
+      }
+      pollCount += 1;
+
+      try {
+        const res = await fetch(
+          `/api/selcom/order-status?orderId=${encodeURIComponent(orderId)}`,
+        );
+        const data = (await res.json().catch(() => ({}))) as { status?: string };
+        if (cancelled) return;
+
+        if (res.ok && data.status === 'COMPLETED') {
+          setAutoPollingSelcom(false);
+          setPayError(null);
+          setGatewayCheckoutUrl(null);
+          await onActivatedRef.current(orderId, targetPkg);
+          setUpgradeTargetPkg(null);
+          setPayMessage('Malipo yamethibitishwa moja kwa moja! Akaunti yako imewashwa.');
+          return;
+        }
+
+        if (
+          res.ok &&
+          (data.status === 'CANCELLED' ||
+            data.status === 'REJECTED' ||
+            data.status === 'FAILED')
+        ) {
+          setAutoPollingSelcom(false);
+          setPayError(
+            `Ombi la malipo halikukamilika (${data.status}). Jaribu kutuma PIN tena au tumia Lipa Namba 61251618.`,
+          );
+          return;
+        }
+      } catch {
+        // Silent retry on transient network error
+      }
+
+      if (!cancelled && pollCount < maxPolls) {
+        timerId = window.setTimeout(() => {
+          void pollOnce();
+        }, 4000);
+      } else if (!cancelled) {
+        setAutoPollingSelcom(false);
+      }
+    };
+
+    timerId = window.setTimeout(() => {
+      void pollOnce();
+    }, 3500);
+
+    return () => {
+      cancelled = true;
+      setAutoPollingSelcom(false);
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [open, profile, upgradeTargetPkg, checkoutTargetPkg]);
 
   const formatDisplayPhone = (msisdn: string) => {
     if (msisdn.startsWith('255') && msisdn.length === 12) {
@@ -1181,6 +1334,37 @@ export function RegisterAccountModal({
                           <button
                             type="button"
                             onClick={() => {
+                              userPickedPayModeRef.current = true;
+                              setPaymentMode('push');
+                              setPayError(null);
+                            }}
+                            className={`inline-flex min-h-9 items-center justify-center gap-1 rounded-lg px-2 text-xs font-bold transition ${
+                              paymentMode === 'push'
+                                ? 'bg-[#0A192F] text-white shadow-2xs'
+                                : 'text-slate-700 hover:bg-white/70 hover:text-[#0A192F]'
+                            } ${
+                              activeCueTarget === 'pay-push-tab'
+                                ? 'ring-2 ring-[#155EEF] ring-offset-1 shadow-[0_6px_18px_rgba(21,94,239,0.3)]'
+                                : ''
+                            }`}
+                          >
+                            <span>PIN Kwenye Simu</span>
+                            {selcomApiReady && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
+                                  paymentMode === 'push'
+                                    ? 'bg-emerald-500/25 text-emerald-200'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                Auto
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              userPickedPayModeRef.current = true;
                               setPaymentMode('till');
                               setPayError(null);
                             }}
@@ -1201,24 +1385,6 @@ export function RegisterAccountModal({
                               </span>
                             )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPaymentMode('push');
-                              setPayError(null);
-                            }}
-                            className={`min-h-9 rounded-lg px-2 text-xs font-bold transition ${
-                              paymentMode === 'push'
-                                ? 'bg-[#0A192F] text-white shadow-2xs'
-                                : 'text-slate-700 hover:bg-white/70 hover:text-[#0A192F]'
-                            } ${
-                              activeCueTarget === 'pay-push-tab'
-                                ? 'ring-2 ring-[#155EEF] ring-offset-1 shadow-[0_6px_18px_rgba(21,94,239,0.3)]'
-                                : ''
-                            }`}
-                          >
-                            PIN Kwenye Simu
-                          </button>
                         </div>
 
                         {paymentMode === 'till' ? (
@@ -1232,24 +1398,60 @@ export function RegisterAccountModal({
                             onReferenceChange={setTillReference}
                           />
                         ) : (
-                          <div className="space-y-2.5">
+                          <div className="space-y-3">
                             <div className="flex items-start gap-3">
                               <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#EEF3FC] text-[#155EEF]">
                                 <Smartphone className="size-4" aria-hidden="true" />
                               </span>
                               <div className="min-w-0">
                                 <p className="font-display text-sm font-bold text-[#0A192F]">
-                                  Uthibitisho wa Simu (PIN)
+                                  Malipo ya Moja kwa Moja (Selcom API)
                                 </p>
                                 <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                                  Ukibonyeza kulipa, utapokea ujumbe wa kuweka namba ya siri kwenye{' '}
-                                  <span className="font-mono font-semibold text-[#0A192F] tabular-nums">
-                                    {formatDisplayPhone(profile.phone)}
-                                  </span>
-                                  .
+                                  Ukibonyeza kulipa chini, utapokea ujumbe wa PIN kwenye simu yako
+                                  na akaunti itawashwa moja kwa moja baada ya kulipa.
                                 </p>
                               </div>
                             </div>
+
+                            <label
+                              htmlFor="selcom-push-phone"
+                              className="block rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] px-3.5 py-2.5 focus-within:border-[#155EEF] focus-within:bg-white"
+                            >
+                              <span className="block text-[11px] font-bold text-slate-600">
+                                Namba ya Simu ya Kupokea Ombi la PIN (M-Pesa / Mixx / Airtel / Halopesa)
+                              </span>
+                              <input
+                                id="selcom-push-phone"
+                                type="tel"
+                                inputMode="tel"
+                                value={pushPhoneInput}
+                                onChange={(e) => setPushPhoneInput(e.target.value)}
+                                placeholder="07XXXXXXXX"
+                                className="mt-1 w-full bg-transparent font-mono text-sm font-extrabold text-[#0A192F] outline-none placeholder:font-normal placeholder:text-slate-400"
+                              />
+                            </label>
+
+                            {autoPollingSelcom && (
+                              <div className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-900">
+                                <Loader2 className="size-3.5 shrink-0 animate-spin text-[#155EEF]" aria-hidden="true" />
+                                <span>
+                                  Inasubiri uthibitishe PIN kwenye simu — itawasha akaunti moja kwa moja...
+                                </span>
+                              </div>
+                            )}
+
+                            {gatewayCheckoutUrl && (
+                              <a
+                                href={gatewayCheckoutUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-[#155EEF]/25 bg-[#EEF3FC] px-3 text-xs font-bold text-[#155EEF] transition hover:bg-[#E1EBFA]"
+                              >
+                                <span>Au Fungua Ukurasa wa Selcom Checkout</span>
+                                <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                              </a>
+                            )}
 
                             {/* Highlighted Side Manual USSD Fallback Card when in Automatic PIN mode */}
                             <div
@@ -1270,6 +1472,7 @@ export function RegisterAccountModal({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  userPickedPayModeRef.current = true;
                                   setPaymentMode('till');
                                   setPayError(null);
                                 }}
@@ -1532,6 +1735,22 @@ export function RegisterAccountModal({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  userPickedPayModeRef.current = true;
+                                  setPaymentMode('push');
+                                  setPayError(null);
+                                }}
+                                className={`rounded-lg px-2.5 py-1 transition ${
+                                  paymentMode === 'push'
+                                    ? 'bg-[#0A192F] text-white'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                PIN Simu (Auto)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  userPickedPayModeRef.current = true;
                                   setPaymentMode('till');
                                   setPayError(null);
                                 }}
@@ -1542,20 +1761,6 @@ export function RegisterAccountModal({
                                 }`}
                               >
                                 Lipa Namba
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setPaymentMode('push');
-                                  setPayError(null);
-                                }}
-                                className={`rounded-lg px-2.5 py-1 transition ${
-                                  paymentMode === 'push'
-                                    ? 'bg-[#0A192F] text-white'
-                                    : 'text-slate-600'
-                                }`}
-                              >
-                                PIN Simu
                               </button>
                             </div>
                           </div>
@@ -1571,13 +1776,46 @@ export function RegisterAccountModal({
                               onReferenceChange={setTillReference}
                             />
                           ) : (
-                            <p className="text-xs leading-relaxed text-slate-600">
-                              Ombi la malipo litatumwa kwenye{' '}
-                              <span className="font-mono font-semibold text-[#0A192F]">
-                                {formatDisplayPhone(profile.phone)}
-                              </span>
-                              .
-                            </p>
+                            <div className="space-y-2.5">
+                              <label
+                                htmlFor="selcom-upgrade-push-phone"
+                                className="block rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] px-3.5 py-2.5 focus-within:border-[#155EEF] focus-within:bg-white"
+                              >
+                                <span className="block text-[11px] font-bold text-slate-600">
+                                  Namba ya Simu ya Kupokea Ombi la PIN
+                                </span>
+                                <input
+                                  id="selcom-upgrade-push-phone"
+                                  type="tel"
+                                  inputMode="tel"
+                                  value={pushPhoneInput}
+                                  onChange={(e) => setPushPhoneInput(e.target.value)}
+                                  placeholder="07XXXXXXXX"
+                                  className="mt-1 w-full bg-transparent font-mono text-sm font-extrabold text-[#0A192F] outline-none placeholder:font-normal placeholder:text-slate-400"
+                                />
+                              </label>
+
+                              {autoPollingSelcom && (
+                                <div className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-900">
+                                  <Loader2 className="size-3.5 shrink-0 animate-spin text-[#155EEF]" aria-hidden="true" />
+                                  <span>
+                                    Inasubiri PIN yako — itathibitisha upgrade moja kwa moja...
+                                  </span>
+                                </div>
+                              )}
+
+                              {gatewayCheckoutUrl && (
+                                <a
+                                  href={gatewayCheckoutUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-[#155EEF]/25 bg-[#EEF3FC] px-3 text-xs font-bold text-[#155EEF] transition hover:bg-[#E1EBFA]"
+                                >
+                                  <span>Au Fungua Selcom Checkout</span>
+                                  <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                                </a>
+                              )}
+                            </div>
                           )}
 
                           {payMessage && (

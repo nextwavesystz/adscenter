@@ -44,6 +44,36 @@ export async function handleSelcomRelayDownload(req, res) {
   res.status(200).send(content);
 }
 
+function resolvePublicHttpsOrigin(req) {
+  const candidates = [
+    process.env.APP_URL?.trim(),
+    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`
+      : '',
+    process.env.VERCEL_URL?.trim() ? `https://${process.env.VERCEL_URL.trim()}` : '',
+  ];
+  const fwdHost = req?.headers?.['x-forwarded-host'];
+  const host =
+    typeof fwdHost === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(fwdHost.split(',')[0].trim())
+      ? fwdHost.split(',')[0].trim()
+      : '';
+  if (host) {
+    candidates.push(`https://${host}`);
+  }
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:') {
+        return `${parsed.origin}`;
+      }
+    } catch {
+      // Try next origin candidate
+    }
+  }
+  return '';
+}
+
 export async function handleSelcomCheckout(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
@@ -107,10 +137,10 @@ export async function handleSelcomCheckout(req, res) {
       no_of_items: 1,
     };
 
-    const appUrl = process.env.APP_URL?.trim();
-    if (appUrl && /^https:\/\//i.test(appUrl)) {
+    const publicOrigin = resolvePublicHttpsOrigin(req);
+    if (publicOrigin) {
       createOrderPayload.webhook = Buffer.from(
-        `${appUrl.replace(/\/$/, '')}/api/selcom/webhook`,
+        `${publicOrigin}/api/selcom/webhook`,
       ).toString('base64');
     }
 
@@ -118,6 +148,7 @@ export async function handleSelcomCheckout(req, res) {
       method: 'POST',
       headers: buildSelcomHeaders(creds, createOrderPayload),
       body: JSON.stringify(createOrderPayload),
+      signal: AbortSignal.timeout(15000),
     });
     const parsedOrder = await parseSelcomResponse(createOrderRes);
     const createOrderJson = parsedOrder.json;
@@ -148,6 +179,7 @@ export async function handleSelcomCheckout(req, res) {
       method: 'POST',
       headers: buildSelcomHeaders(creds, walletPushPayload),
       body: JSON.stringify(walletPushPayload),
+      signal: AbortSignal.timeout(15000),
     });
     const parsedPush = await parseSelcomResponse(walletPushRes);
     const walletPushJson = parsedPush.json;

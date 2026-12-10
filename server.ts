@@ -410,15 +410,42 @@ async function startServer() {
         no_of_items: 1,
       };
 
-      const appUrl = process.env.APP_URL?.trim();
-      if (appUrl && /^https:\/\//i.test(appUrl)) {
-        createOrderPayload.webhook = Buffer.from(`${appUrl.replace(/\/$/, '')}/api/selcom/webhook`).toString('base64');
+      const publicCandidates = [
+        process.env.APP_URL?.trim(),
+        process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`
+          : '',
+        process.env.VERCEL_URL?.trim() ? `https://${process.env.VERCEL_URL.trim()}` : '',
+      ];
+      const fwdHostHeader = req.headers['x-forwarded-host'];
+      const fwdHost =
+        typeof fwdHostHeader === 'string' &&
+        /^[a-z0-9.-]+(:\d+)?$/i.test(fwdHostHeader.split(',')[0].trim())
+          ? fwdHostHeader.split(',')[0].trim()
+          : '';
+      if (fwdHost) {
+        publicCandidates.push(`https://${fwdHost}`);
+      }
+      for (const candidate of publicCandidates) {
+        if (!candidate) continue;
+        try {
+          const parsedUrl = new URL(candidate);
+          if (parsedUrl.protocol === 'https:') {
+            createOrderPayload.webhook = Buffer.from(
+              `${parsedUrl.origin}/api/selcom/webhook`,
+            ).toString('base64');
+            break;
+          }
+        } catch {
+          // Try next origin candidate
+        }
       }
 
       const createOrderRes = await fetch(buildSelcomEndpoint('/checkout/create-order-minimal'), {
         method: 'POST',
         headers: buildSelcomHeaders(creds, createOrderPayload),
         body: JSON.stringify(createOrderPayload),
+        signal: AbortSignal.timeout(15000),
       });
       const parsedOrder = await parseSelcomResponse(createOrderRes);
       const createOrderJson = parsedOrder.json as {
@@ -456,6 +483,7 @@ async function startServer() {
         method: 'POST',
         headers: buildSelcomHeaders(creds, walletPushPayload),
         body: JSON.stringify(walletPushPayload),
+        signal: AbortSignal.timeout(15000),
       });
       const parsedPush = await parseSelcomResponse(walletPushRes);
       const walletPushJson = parsedPush.json as {

@@ -180,6 +180,7 @@ export async function fetchSelcomOrderStatus(creds, orderId) {
     {
       method: 'GET',
       headers: buildSelcomHeaders(creds, queryPayload),
+      signal: AbortSignal.timeout(12000),
     },
   );
   const rawText = await statusRes.text().catch(() => '');

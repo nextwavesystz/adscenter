@@ -29,8 +29,10 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   ArrowUpCircle,
+  Check,
   CheckCircle2,
   Clock3,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -74,7 +76,7 @@ import {
   googleProvider,
   isFirestoreUnavailableError,
 } from '../lib/firebase';
-import { OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT } from '../utils/motion';
+import { OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT, triggerHapticTap } from '../utils/motion';
 import { AdminTillSmsPanel } from './AdminTillSmsPanel';
 import { LiveSpringCard } from './LiveSpringCard';
 import { OneUITabButton } from './OneUITabButton';
@@ -234,6 +236,20 @@ function formatPhone(msisdn: string): string {
   return msisdn || '-';
 }
 
+function toLocalCopyPhone(msisdn: string): string {
+  const digits = (msisdn || '').replace(/\D/g, '');
+  if (digits.startsWith('255') && digits.length === 12) {
+    return `0${digits.slice(3)}`;
+  }
+  if (digits.startsWith('0') && digits.length === 10) {
+    return digits;
+  }
+  if (digits.length === 9 && (digits.startsWith('6') || digits.startsWith('7'))) {
+    return `0${digits}`;
+  }
+  return msisdn.trim();
+}
+
 function matchesMemberQuery(m: MemberProfile, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return true;
@@ -316,7 +332,7 @@ export function AdminPage({
   const [withdrawals, setWithdrawals] = useState<AdminWithdrawalRow[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
   const [adminDataLoading, setAdminDataLoading] = useState(false);
-  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
@@ -346,6 +362,9 @@ export function AdminPage({
   const [reassignSponsorQuery, setReassignSponsorQuery] = useState<string>('');
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [initialSharedSms, setInitialSharedSms] = useState<string>('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimeoutRef = useRef<number | null>(null);
+  const lastSyncedAtRef = useRef<string | null>(null);
   const syncedPublicPayoutIdsRef = useRef<Set<string>>(new Set());
   const isFetchingAdminDataRef = useRef(false);
 
@@ -361,6 +380,55 @@ export function AdminPage({
       setActionToast((curr) => (curr?.text === text ? null : curr));
     }, 5000);
   }, []);
+
+  const handleCopyField = useCallback(
+    async (key: string, value: string, label: string) => {
+      const clean = value.trim();
+      if (!clean) return;
+
+      let copied = false;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(clean);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+
+      if (!copied && typeof document !== 'undefined') {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = clean;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.select();
+          copied = document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch {
+          copied = false;
+        }
+      }
+
+      if (copied) {
+        triggerHapticTap(6);
+        setCopiedKey(key);
+        if (copyTimeoutRef.current !== null) {
+          window.clearTimeout(copyTimeoutRef.current);
+        }
+        copyTimeoutRef.current = window.setTimeout(() => {
+          setCopiedKey((curr) => (curr === key ? null : curr));
+        }, 1800);
+        pushToast('ok', `Imenakiliwa ${label}: ${clean}`);
+      } else {
+        pushToast('err', `Imeshindwa kunakili ${label}. Jaribu kushikilia namba kwa kidole.`);
+      }
+    },
+    [pushToast],
+  );
 
   // Load initial Admin status from backend
   const loadAdminStatus = useCallback(async () => {
@@ -682,7 +750,9 @@ export function AdminPage({
             console.error('Admin commissions read error:', commErr);
           }
         }
-        setLastSyncedAt(new Date().toISOString());
+        const nowIso = new Date().toISOString();
+        lastSyncedAtRef.current = nowIso;
+        setLastSyncedAt(nowIso);
       } finally {
         isFetchingAdminDataRef.current = false;
         setAdminDataLoading(false);
@@ -709,7 +779,7 @@ export function AdminPage({
     [adminToken, fetchOverview, loadAdminFirestoreData],
   );
 
-  // Visibility-aware quota-safe Auto-Refresh (every 60s when tab is active and under quota)
+  // Visibility-aware quota-safe Auto-Refresh (every 3m when manually enabled and under quota)
   useEffect(() => {
     if (
       !autoRefreshEnabled ||
@@ -731,11 +801,11 @@ export function AdminPage({
       void loadAdminFirestoreData(false);
     };
 
-    const intervalId = window.setInterval(tick, 60_000);
+    const intervalId = window.setInterval(tick, 180_000);
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        const lastMs = lastSyncedAt ? new Date(lastSyncedAt).getTime() : 0;
-        if (Date.now() - lastMs >= 55_000) {
+        const lastMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
+        if (Date.now() - lastMs >= 165_000) {
           tick();
         }
       }
@@ -753,7 +823,6 @@ export function AdminPage({
     firestoreQuotaExceeded,
     fetchOverview,
     loadAdminFirestoreData,
-    lastSyncedAt,
   ]);
 
   useEffect(() => {
@@ -2459,7 +2528,7 @@ export function AdminPage({
                   />
                   <span>
                     {autoRefreshEnabled && !firestoreQuotaExceeded
-                      ? 'Auto-Refresh: Kila 60s'
+                      ? 'Auto-Refresh: Kila 3m'
                       : 'Auto-Refresh: Imezimwa'}
                   </span>
                 </span>
@@ -2737,10 +2806,32 @@ export function AdminPage({
                                   <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
                                     <div className="min-w-0 space-y-1">
                                       <div className="flex flex-wrap items-center gap-2">
-                                        <span className="font-mono text-sm font-extrabold text-[#0A192F]">
-                                          @{m.username}
+                                        <span className="inline-flex items-center gap-1.5">
+                                          <span className="select-text font-mono text-sm font-extrabold text-[#0A192F]">
+                                            @{m.username}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            title="Nakili Username"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void handleCopyField(`mem-user-${m.uid}`, m.username, 'Username');
+                                            }}
+                                            className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                              copiedKey === `mem-user-${m.uid}`
+                                                ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                                : 'border-[#D5E0F0] bg-white text-slate-600 hover:border-[#155EEF]/40 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                                            }`}
+                                          >
+                                            {copiedKey === `mem-user-${m.uid}` ? (
+                                              <Check className="size-3" aria-hidden="true" />
+                                            ) : (
+                                              <Copy className="size-3" aria-hidden="true" />
+                                            )}
+                                            <span>{copiedKey === `mem-user-${m.uid}` ? 'Copied' : 'Copy'}</span>
+                                          </button>
                                         </span>
-                                        <span className="text-xs font-semibold text-slate-600">
+                                        <span className="select-text text-xs font-semibold text-slate-600">
                                           ({m.fullName})
                                         </span>
                                         <span
@@ -2760,9 +2851,35 @@ export function AdminPage({
                                       </div>
 
                                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                                    <span className="inline-flex items-center gap-1 font-mono">
+                                    <span className="inline-flex items-center gap-1.5 font-mono">
                                       <Phone className="size-3.5 text-slate-400" aria-hidden="true" />
-                                      {formatPhone(m.phone)}
+                                      <span className="select-text font-semibold text-[#0A192F]">
+                                        {formatPhone(m.phone)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        title="Nakili Namba ya Simu"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleCopyField(
+                                            `mem-phone-${m.uid}`,
+                                            toLocalCopyPhone(m.phone),
+                                            'Namba',
+                                          );
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 font-sans text-[10px] font-bold transition ${
+                                          copiedKey === `mem-phone-${m.uid}`
+                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                            : 'border-[#D5E0F0] bg-white text-slate-600 hover:border-[#155EEF]/40 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                                        }`}
+                                      >
+                                        {copiedKey === `mem-phone-${m.uid}` ? (
+                                          <Check className="size-3" aria-hidden="true" />
+                                        ) : (
+                                          <Copy className="size-3" aria-hidden="true" />
+                                        )}
+                                        <span>{copiedKey === `mem-phone-${m.uid}` ? 'Copied' : 'Copy'}</span>
+                                      </button>
                                     </span>
                                     <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-slate-700">
                                       <Clock3 className="size-3.5 text-slate-400" aria-hidden="true" />
@@ -3348,11 +3465,69 @@ export function AdminPage({
                                           : 'Hela za Video · Hazitoki'}
                                   </span>
                                 </div>
-                                <p className="text-xs text-slate-600">
-                                  {owner ? `@${owner.username} (${owner.fullName})` : w.userId} ·{' '}
-                                  <span className="font-mono">{formatPhone(w.phone)}</span> ·{' '}
-                                  {formatDateTime(w.createdAt)}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-600">
+                                  {owner ? (
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <span className="select-text font-mono font-bold text-[#0A192F]">
+                                        @{owner.username}
+                                      </span>
+                                      <span className="select-text">({owner.fullName})</span>
+                                      <button
+                                        type="button"
+                                        title="Nakili Username"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleCopyField(`wd-user-${w.id}`, owner.username, 'Username');
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                          copiedKey === `wd-user-${w.id}`
+                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                            : 'border-[#D5E0F0] bg-white text-slate-600 hover:border-[#155EEF]/40 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                                        }`}
+                                      >
+                                        {copiedKey === `wd-user-${w.id}` ? (
+                                          <Check className="size-3" aria-hidden="true" />
+                                        ) : (
+                                          <Copy className="size-3" aria-hidden="true" />
+                                        )}
+                                        <span>{copiedKey === `wd-user-${w.id}` ? 'Copied' : 'Copy'}</span>
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <span className="select-text font-mono">{w.userId}</span>
+                                  )}
+                                  <span className="inline-flex items-center gap-1.5 font-mono">
+                                    <Phone className="size-3 text-slate-400" aria-hidden="true" />
+                                    <span className="select-text font-semibold text-[#0A192F]">
+                                      {formatPhone(w.phone)}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title="Nakili Namba ya Kutuma Pesa"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleCopyField(
+                                          `wd-phone-${w.id}`,
+                                          toLocalCopyPhone(w.phone),
+                                          'Namba',
+                                        );
+                                      }}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 font-sans text-[10px] font-bold transition ${
+                                        copiedKey === `wd-phone-${w.id}`
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                          : 'border-[#D5E0F0] bg-white text-slate-600 hover:border-[#155EEF]/40 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                                      }`}
+                                    >
+                                      {copiedKey === `wd-phone-${w.id}` ? (
+                                        <Check className="size-3" aria-hidden="true" />
+                                      ) : (
+                                        <Copy className="size-3" aria-hidden="true" />
+                                      )}
+                                      <span>{copiedKey === `wd-phone-${w.id}` ? 'Copied' : 'Copy'}</span>
+                                    </button>
+                                  </span>
+                                  <span>{formatDateTime(w.createdAt)}</span>
+                                </div>
                                 {!isApproved && (
                                   <p className="text-[11px] font-semibold text-slate-500">
                                     {isSpecialVideo
@@ -3509,10 +3684,36 @@ export function AdminPage({
                             >
                               <div className="min-w-0 space-y-1">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono text-sm font-extrabold text-[#0A192F]">
-                                    @{row.member.username}
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span className="select-text font-mono text-sm font-extrabold text-[#0A192F]">
+                                      @{row.member.username}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title="Nakili Username"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleCopyField(
+                                          `ref-user-${row.member.uid}`,
+                                          row.member.username,
+                                          'Username',
+                                        );
+                                      }}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                        copiedKey === `ref-user-${row.member.uid}`
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                          : 'border-[#D5E0F0] bg-white text-slate-600 hover:border-[#155EEF]/40 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                                      }`}
+                                    >
+                                      {copiedKey === `ref-user-${row.member.uid}` ? (
+                                        <Check className="size-3" aria-hidden="true" />
+                                      ) : (
+                                        <Copy className="size-3" aria-hidden="true" />
+                                      )}
+                                      <span>{copiedKey === `ref-user-${row.member.uid}` ? 'Copied' : 'Copy'}</span>
+                                    </button>
                                   </span>
-                                  <span className="text-xs font-semibold text-slate-600">
+                                  <span className="select-text text-xs font-semibold text-slate-600">
                                     ({row.member.fullName})
                                   </span>
                                   <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 text-[11px] font-bold text-[#155EEF]">
@@ -3520,7 +3721,36 @@ export function AdminPage({
                                   </span>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                                  <span className="font-mono">{formatPhone(row.member.phone)}</span>
+                                  <span className="inline-flex items-center gap-1.5 font-mono">
+                                    <Phone className="size-3 text-slate-400" aria-hidden="true" />
+                                    <span className="select-text font-semibold text-[#0A192F]">
+                                      {formatPhone(row.member.phone)}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title="Nakili Namba ya Simu"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleCopyField(
+                                          `ref-phone-${row.member.uid}`,
+                                          toLocalCopyPhone(row.member.phone),
+                                          'Namba',
+                                        );
+                                      }}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 font-sans text-[10px] font-bold transition ${
+                                        copiedKey === `ref-phone-${row.member.uid}`
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                          : 'border-[#D5E0F0] bg-white text-slate-600 hover:border-[#155EEF]/40 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                                      }`}
+                                    >
+                                      {copiedKey === `ref-phone-${row.member.uid}` ? (
+                                        <Check className="size-3" aria-hidden="true" />
+                                      ) : (
+                                        <Copy className="size-3" aria-hidden="true" />
+                                      )}
+                                      <span>{copiedKey === `ref-phone-${row.member.uid}` ? 'Copied' : 'Copy'}</span>
+                                    </button>
+                                  </span>
                                   <span className="font-mono text-[11px]">
                                     Amejoin: {formatDateTime(row.member.createdAt)}
                                   </span>
@@ -3696,10 +3926,32 @@ export function AdminPage({
                               >
                                 <div className="min-w-0 space-y-1.5">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <span className="font-mono text-sm font-extrabold text-[#0A192F]">
-                                      @{m.username}
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <span className="select-text font-mono text-sm font-extrabold text-[#0A192F]">
+                                        @{m.username}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        title="Nakili Username"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleCopyField(`today-user-${m.uid}`, m.username, 'Username');
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                          copiedKey === `today-user-${m.uid}`
+                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                            : 'border-[#D5E0F0] bg-white text-slate-600 hover:border-[#155EEF]/40 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                                        }`}
+                                      >
+                                        {copiedKey === `today-user-${m.uid}` ? (
+                                          <Check className="size-3" aria-hidden="true" />
+                                        ) : (
+                                          <Copy className="size-3" aria-hidden="true" />
+                                        )}
+                                        <span>{copiedKey === `today-user-${m.uid}` ? 'Copied' : 'Copy'}</span>
+                                      </button>
                                     </span>
-                                    <span className="text-xs font-semibold text-slate-600">
+                                    <span className="select-text text-xs font-semibold text-slate-600">
                                       ({m.fullName})
                                     </span>
                                     <span
@@ -3719,7 +3971,36 @@ export function AdminPage({
                                   </div>
 
                                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                                    <span className="font-mono">{formatPhone(m.phone)}</span>
+                                    <span className="inline-flex items-center gap-1.5 font-mono">
+                                      <Phone className="size-3 text-slate-400" aria-hidden="true" />
+                                      <span className="select-text font-semibold text-[#0A192F]">
+                                        {formatPhone(m.phone)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        title="Nakili Namba ya Simu"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleCopyField(
+                                            `today-phone-${m.uid}`,
+                                            toLocalCopyPhone(m.phone),
+                                            'Namba',
+                                          );
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 font-sans text-[10px] font-bold transition ${
+                                          copiedKey === `today-phone-${m.uid}`
+                                            ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                            : 'border-[#D5E0F0] bg-white text-slate-600 hover:border-[#155EEF]/40 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                                        }`}
+                                      >
+                                        {copiedKey === `today-phone-${m.uid}` ? (
+                                          <Check className="size-3" aria-hidden="true" />
+                                        ) : (
+                                          <Copy className="size-3" aria-hidden="true" />
+                                        )}
+                                        <span>{copiedKey === `today-phone-${m.uid}` ? 'Copied' : 'Copy'}</span>
+                                      </button>
+                                    </span>
                                     <span className="font-mono font-bold text-[#0A192F]">
                                       Amejoin: {formatDateTime(m.createdAt)}
                                     </span>
@@ -4738,7 +5019,7 @@ export function AdminPage({
                   >
                     <ShieldCheck className="size-5" aria-hidden="true" />
                   </span>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <h3
                       id="admin-confirm-title"
                       className="font-display text-base font-extrabold text-[#0A192F]"
@@ -4746,6 +5027,39 @@ export function AdminPage({
                       {title}
                     </h3>
                     <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{subtitle}</p>
+                    {pendingConfirm.kind === 'withdrawal' && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-[#DCE5F4] bg-[#F8FAFD] px-3 py-2 text-xs">
+                        <span className="select-text font-mono font-bold text-[#0A192F]">
+                          {toLocalCopyPhone(pendingConfirm.row.phone)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyField(
+                              `modal-wd-phone-${pendingConfirm.row.id}`,
+                              toLocalCopyPhone(pendingConfirm.row.phone),
+                              'Namba',
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
+                            copiedKey === `modal-wd-phone-${pendingConfirm.row.id}`
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                              : 'border-[#D5E0F0] bg-white text-slate-700 hover:bg-[#EEF3FC] hover:text-[#155EEF]'
+                          }`}
+                        >
+                          {copiedKey === `modal-wd-phone-${pendingConfirm.row.id}` ? (
+                            <Check className="size-3" aria-hidden="true" />
+                          ) : (
+                            <Copy className="size-3" aria-hidden="true" />
+                          )}
+                          <span>
+                            {copiedKey === `modal-wd-phone-${pendingConfirm.row.id}`
+                              ? 'Imenakiliwa'
+                              : 'Nakili Namba'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 

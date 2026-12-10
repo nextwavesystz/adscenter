@@ -22,6 +22,9 @@ export function LiveSpringCard({
   const prefersReducedMotion = useReducedMotion();
 
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (typeof window !== 'undefined' && window.getSelection()?.toString().trim()) {
+      return;
+    }
     if (skipNestedInteractive && event.target instanceof Element) {
       const nestedInteractive = event.target.closest('button, a, input, select, textarea');
       if (nestedInteractive && nestedInteractive !== event.currentTarget) {
@@ -58,7 +61,7 @@ export function LiveSpringCard({
       whileTap={prefersReducedMotion ? undefined : { scale: pressInScale }}
       transition={OS_SPRING_ELASTIC}
       onClick={handleClick}
-      className={`transform-gpu relative cursor-pointer select-none will-change-transform ${className}`}
+      className={`transform-gpu relative cursor-pointer will-change-transform ${className}`}
       {...(rest as Record<string, unknown>)}
     >
       {children}
