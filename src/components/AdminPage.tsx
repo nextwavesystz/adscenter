@@ -364,7 +364,13 @@ export function AdminPage({
 
   // Workspace tabs & filters
   const [activeTab, setActiveTab] = useState<
-    'members' | 'referral_balances' | 'today_active' | 'withdrawals' | 'commissions'
+    | 'members'
+    | 'referral_balances'
+    | 'today_active'
+    | 'withdrawals'
+    | 'commissions'
+    | 'today_paid'
+    | 'today_inactive'
   >('members');
   const [systemEarningsModalOpen, setSystemEarningsModalOpen] = useState(false);
   const [systemSearchQuery, setSystemSearchQuery] = useState('');
@@ -2681,7 +2687,10 @@ export function AdminPage({
                 swellScale={1.038}
                 hapticMs={8}
                 type="button"
-                onClick={() => setActiveTab('today_active')}
+                onClick={() => {
+                  setTodayFilter('joined_today');
+                  setActiveTab('today_active');
+                }}
                 className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition-colors hover:border-[#155EEF]/50"
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
@@ -2769,6 +2778,14 @@ export function AdminPage({
                         label: `Toa Pesa (${stats.pendingWithdrawCount})`,
                       },
                       { id: 'commissions', label: `Kamisheni (${commissions.length})` },
+                      {
+                        id: 'today_paid',
+                        label: `Today Active (${todayActiveData.activePaidTodayCount})`,
+                      },
+                      {
+                        id: 'today_inactive',
+                        label: `Today Inactives (${todayActiveData.joinedTodayInactiveCount})`,
+                      },
                     ] as const
                   ).map((tab) => {
                     const isActive = activeTab === tab.id;
@@ -2781,7 +2798,12 @@ export function AdminPage({
                         type="button"
                         role="tab"
                         aria-selected={isActive}
-                        onClick={() => setActiveTab(tab.id)}
+                        onClick={() => {
+                          setActiveTab(tab.id);
+                          if (tab.id === 'today_active') setTodayFilter('joined_today');
+                          else if (tab.id === 'today_paid') setTodayFilter('paid_today');
+                          else if (tab.id === 'today_inactive') setTodayFilter('inactive_today');
+                        }}
                         className={`relative min-h-10 rounded-xl px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
                           isActive ? 'text-white' : 'text-slate-600 hover:text-[#0A192F]'
                         }`}
@@ -3881,7 +3903,9 @@ export function AdminPage({
                   );
                 })()}
 
-                {activeTab === 'today_active' && (() => {
+                {(activeTab === 'today_active' ||
+                  activeTab === 'today_paid' ||
+                  activeTab === 'today_inactive') && (() => {
                   const filteredTodayRows = todayActiveData.rows.filter((entry) => {
                     if (todayFilter === 'joined_today' && !entry.joinedToday) return false;
                     if (todayFilter === 'paid_today' && entry.member.activationStatus !== 'active') {
@@ -3983,7 +4007,12 @@ export function AdminPage({
                             pressScale={0.925}
                             swellScale={1.052}
                             type="button"
-                            onClick={() => setTodayFilter(f.id)}
+                            onClick={() => {
+                              setTodayFilter(f.id);
+                              if (f.id === 'joined_today') setActiveTab('today_active');
+                              else if (f.id === 'paid_today') setActiveTab('today_paid');
+                              else if (f.id === 'inactive_today') setActiveTab('today_inactive');
+                            }}
                             className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors ${
                               todayFilter === f.id
                                 ? f.id === 'inactive_today'
