@@ -276,6 +276,22 @@ export function mapAuthErrorToSwahili(error: unknown): string {
   }
 }
 
+function raceWithTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        window.clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
 function timestampToIso(value: unknown): string {
   if (
     value &&
@@ -549,7 +565,7 @@ export function useMemberSession(options?: {
         settled = true;
         setProfileLoading(false);
       }
-    }, 4500);
+    }, 3500);
 
     const unsubProfile = onSnapshot(
       userRef,
@@ -596,18 +612,26 @@ export function useMemberSession(options?: {
         // Let onSnapshot or safety timer settle on transient read error
       });
 
-    void fetchWithdrawals(effectiveUid).catch((err) => {
-      console.error(err);
-    });
-    void fetchCommissions(effectiveUid).catch((err) => {
-      console.error(err);
-    });
-
     return () => {
       window.clearTimeout(resolveSafetyTimer);
       unsubProfile();
     };
-  }, [enabled, authReady, effectiveUid, quotaExceeded, fetchWithdrawals, fetchCommissions]);
+  }, [enabled, authReady, effectiveUid, quotaExceeded]);
+
+  // Load withdrawals & commissions only after profile resolves so signup/login never contends with extra reads
+  const profileUid = profile?.uid ?? null;
+  const profileStatus = profile?.activationStatus ?? null;
+  useEffect(() => {
+    if (!enabled || !authReady || !profileUid || quotaExceeded) return;
+    if (profileStatus === 'active') {
+      void fetchWithdrawals(profileUid).catch((err) => {
+        console.error(err);
+      });
+      void fetchCommissions(profileUid).catch((err) => {
+        console.error(err);
+      });
+    }
+  }, [enabled, authReady, profileUid, profileStatus, quotaExceeded, fetchWithdrawals, fetchCommissions]);
 
   // Only load team_members once on login for active members (keeps Updates bell badge accurate)
   const profileActivationStatus = profile?.activationStatus;
@@ -915,8 +939,11 @@ export function useMemberSession(options?: {
       const rawInvite = normalizeUsername(capturedRef || payload.invitedByCode || '');
       if (rawInvite && rawInvite !== cleanUsername && rawInvite.length >= 3) {
         try {
-          const ref1Snap = await getDoc(doc(db, 'referrals', rawInvite));
-          if (ref1Snap.exists()) {
+          const ref1Snap = await raceWithTimeout(
+            getDoc(doc(db, 'referrals', rawInvite)),
+            1800,
+          );
+          if (ref1Snap?.exists()) {
             const d1 = ref1Snap.data();
             const uid1 = String(d1.ownerUid ?? '');
             if (uid1 && uid1 !== uid) {
@@ -925,8 +952,11 @@ export function useMemberSession(options?: {
 
               const p2Code = typeof d1.parentCode === 'string' ? d1.parentCode : '';
               if (p2Code) {
-                const ref2Snap = await getDoc(doc(db, 'referrals', p2Code));
-                if (ref2Snap.exists()) {
+                const ref2Snap = await raceWithTimeout(
+                  getDoc(doc(db, 'referrals', p2Code)),
+                  1200,
+                );
+                if (ref2Snap?.exists()) {
                   const d2 = ref2Snap.data();
                   const uid2 = String(d2.ownerUid ?? '');
                   if (uid2 && uid2 !== uid && uid2 !== uid1) {
@@ -934,8 +964,11 @@ export function useMemberSession(options?: {
 
                     const p3Code = typeof d2.parentCode === 'string' ? d2.parentCode : '';
                     if (p3Code) {
-                      const ref3Snap = await getDoc(doc(db, 'referrals', p3Code));
-                      if (ref3Snap.exists()) {
+                      const ref3Snap = await raceWithTimeout(
+                        getDoc(doc(db, 'referrals', p3Code)),
+                        1000,
+                      );
+                      if (ref3Snap?.exists()) {
                         const d3 = ref3Snap.data();
                         const uid3 = String(d3.ownerUid ?? '');
                         if (uid3 && uid3 !== uid && uid3 !== uid1 && uid3 !== uid2) {
@@ -1063,7 +1096,10 @@ export function useMemberSession(options?: {
         throw new Error('Weka namba sahihi ya simu ya Tanzania (mfano 07XXXXXXXX au 06XXXXXXXX).');
       }
 
-      const existingRef = await getDoc(doc(db, 'referrals', cleanUsername)).catch(() => null);
+      const existingRef = await raceWithTimeout(
+        getDoc(doc(db, 'referrals', cleanUsername)).catch(() => null),
+        1500,
+      );
       if (existingRef?.exists()) {
         throw new Error(
           'Username hii tayari inatumika. Chagua username nyingine mpya au ingia kwenye akaunti yako.',
@@ -1085,7 +1121,10 @@ export function useMemberSession(options?: {
             invitedByCode: payload.invitedByCode,
           });
         } catch (err) {
-          await cred.user.delete().catch(() => signOut(auth).catch(() => {}));
+          await raceWithTimeout(
+            cred.user.delete().catch(() => signOut(auth).catch(() => {})),
+            2000,
+          );
           throw err;
         }
       } finally {

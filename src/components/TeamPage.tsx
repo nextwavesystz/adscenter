@@ -21,6 +21,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { formatTsh } from '../constants/config';
 import { getPackageById, PACKAGE_COMMISSIONS, PAYMENT_PACKAGES } from '../constants/packages';
 import type { DashboardTierTheme } from '../constants/themes';
+import { getWithdrawBreakdown } from '../constants/withdrawFees';
 import {
   buildTodayTeamNotifications,
   formatMemberReferralLink,
@@ -28,7 +29,9 @@ import {
   type CommissionRecord,
   type MemberProfile,
   type TeamMemberRecord,
+  type TodayTeamNotification,
 } from '../hooks/useMemberSession';
+import type { WithdrawRecord } from '../hooks/useWallet';
 import { useVoiceTutorial, type VoiceTutorialScript } from '../hooks/useVoiceTutorial';
 import {
   OS_SPRING_CONTROL,
@@ -62,6 +65,7 @@ interface TeamPageProps {
   profile: MemberProfile | null;
   teamMembers: TeamMemberRecord[];
   commissions: CommissionRecord[];
+  withdrawHistory?: WithdrawRecord[];
   todayEatKey?: string;
   unreadDirectCount?: number;
   preferredSection?: 'team' | 'notifications';
@@ -111,6 +115,7 @@ export function TeamPage({
   profile,
   teamMembers,
   commissions,
+  withdrawHistory = [],
   todayEatKey: propTodayEatKey,
   unreadDirectCount = 0,
   preferredSection = 'team',
@@ -123,7 +128,9 @@ export function TeamPage({
   const [activeSection, setActiveSection] = useState<'team' | 'notifications'>(preferredSection);
   const [selectedLevel, setSelectedLevel] = useState<'all' | 1 | 2 | 3 | 'active_today'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'unpaid'>('all');
-  const [notifFilter, setNotifFilter] = useState<'all' | 'direct' | 'active' | 'pending'>('all');
+  const [notifFilter, setNotifFilter] = useState<
+    'all' | 'direct' | 'active' | 'pending' | 'withdrawals'
+  >('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleTeamCount, setVisibleTeamCount] = useState(INITIAL_TEAM_VISIBLE);
   const [visibleNotifCount, setVisibleNotifCount] = useState(INITIAL_NOTIF_VISIBLE);
@@ -204,6 +211,19 @@ export function TeamPage({
     return set;
   }, [todayNotifications]);
 
+  const sortedWithdrawals = useMemo(
+    () =>
+      [...withdrawHistory].sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+      ),
+    [withdrawHistory],
+  );
+
+  const todayWithdrawals = useMemo(
+    () => sortedWithdrawals.filter((w) => getEatDateKey(w.date) === todayEatKey),
+    [sortedWithdrawals, todayEatKey],
+  );
+
   const notifCounts = useMemo(() => {
     let direct = 0;
     let active = 0;
@@ -213,8 +233,14 @@ export function TeamPage({
       if (item.kind === 'activated_today') active += 1;
       else pending += 1;
     }
-    return { all: todayNotifications.length, direct, active, pending };
-  }, [todayNotifications]);
+    return {
+      all: todayNotifications.length + todayWithdrawals.length,
+      direct,
+      active,
+      pending,
+      withdrawals: sortedWithdrawals.length,
+    };
+  }, [todayNotifications, todayWithdrawals.length, sortedWithdrawals.length]);
 
   const counts = useMemo(() => {
     let l1 = 0;
@@ -299,22 +325,70 @@ export function TeamPage({
     [filteredMembers, visibleTeamCount],
   );
 
-  const filteredNotifications = useMemo(() => {
+  type NotificationEntry =
+    | { entryType: 'team'; sortIso: string; item: TodayTeamNotification }
+    | { entryType: 'withdrawal'; sortIso: string; withdrawal: WithdrawRecord };
+
+  const filteredNotifications = useMemo<NotificationEntry[]>(() => {
     const q = searchQuery.trim().toLowerCase();
-    return todayNotifications.filter((item) => {
-      if (notifFilter === 'direct' && item.member.level !== 1) return false;
-      if (notifFilter === 'active' && item.kind !== 'activated_today') return false;
-      if (notifFilter === 'pending' && item.kind !== 'joined_today') return false;
+    const matchesWithdrawal = (w: WithdrawRecord) => {
       if (!q) return true;
-      const pkgName = getPackageById(item.member.packageId).name.toLowerCase();
+      const { netAmount, feeAmount } = getWithdrawBreakdown(w.amount, w.fee, w.netAmount);
+      const statusText =
+        w.status === 'approved' ? 'approved imelipwa imethibitishwa' : 'pending inasubiri';
       return (
-        item.member.username.toLowerCase().includes(q) ||
-        item.member.fullName.toLowerCase().includes(q) ||
-        item.member.phone.toLowerCase().includes(q) ||
-        pkgName.includes(q)
+        w.id.toLowerCase().includes(q) ||
+        statusText.includes(q) ||
+        String(netAmount).includes(q) ||
+        String(w.amount).includes(q) ||
+        String(feeAmount).includes(q) ||
+        (w.payoutSource === 'video_special' ? 'video' : 'toa pesa kamisheni').includes(q)
       );
-    });
-  }, [todayNotifications, notifFilter, searchQuery]);
+    };
+
+    if (notifFilter === 'withdrawals') {
+      return sortedWithdrawals.filter(matchesWithdrawal).map((withdrawal) => ({
+        entryType: 'withdrawal',
+        sortIso: withdrawal.date,
+        withdrawal,
+      }));
+    }
+
+    const teamEntries: NotificationEntry[] = todayNotifications
+      .filter((item) => {
+        if (notifFilter === 'direct' && item.member.level !== 1) return false;
+        if (notifFilter === 'active' && item.kind !== 'activated_today') return false;
+        if (notifFilter === 'pending' && item.kind !== 'joined_today') return false;
+        if (!q) return true;
+        const pkgName = getPackageById(item.member.packageId).name.toLowerCase();
+        return (
+          item.member.username.toLowerCase().includes(q) ||
+          item.member.fullName.toLowerCase().includes(q) ||
+          item.member.phone.toLowerCase().includes(q) ||
+          pkgName.includes(q)
+        );
+      })
+      .map((item) => ({
+        entryType: 'team',
+        sortIso: item.eventIso,
+        item,
+      }));
+
+    if (notifFilter === 'all') {
+      const wdEntries: NotificationEntry[] = todayWithdrawals
+        .filter(matchesWithdrawal)
+        .map((withdrawal) => ({
+          entryType: 'withdrawal',
+          sortIso: withdrawal.date,
+          withdrawal,
+        }));
+      return [...teamEntries, ...wdEntries].sort(
+        (a, b) => new Date(b.sortIso).getTime() - new Date(a.sortIso).getTime(),
+      );
+    }
+
+    return teamEntries;
+  }, [todayNotifications, sortedWithdrawals, todayWithdrawals, notifFilter, searchQuery]);
 
   const displayedNotifications = useMemo(
     () => filteredNotifications.slice(0, visibleNotifCount),
@@ -678,6 +752,10 @@ export function TeamPage({
             · Wanasubiri:{' '}
             <strong className="font-mono text-[#0A192F] tabular-nums">
               {notifCounts.pending}
+            </strong>{' '}
+            · Withdrawals:{' '}
+            <strong className="font-mono text-[#155EEF] tabular-nums">
+              {notifCounts.withdrawals}
             </strong>
           </p>
         </div>
@@ -717,6 +795,7 @@ export function TeamPage({
                         { id: 'all', label: `Zote za Leo (${notifCounts.all})` },
                         { id: 'active', label: `Active Today (${notifCounts.active})` },
                         { id: 'pending', label: `Wanasubiri (${notifCounts.pending})` },
+                        { id: 'withdrawals', label: `Withdrawals (${notifCounts.withdrawals})` },
                       ] as const
                     ).map((tab) => {
                       const active = notifFilter === tab.id;
@@ -765,30 +844,120 @@ export function TeamPage({
               {filteredNotifications.length === 0 ? (
                 <div className="py-12 text-center">
                   <div className="mx-auto grid size-11 place-items-center rounded-2xl bg-slate-100 text-slate-400">
-                    <Bell className="size-5" aria-hidden="true" />
+                    {notifFilter === 'withdrawals' ? (
+                      <Wallet className="size-5" aria-hidden="true" />
+                    ) : (
+                      <Bell className="size-5" aria-hidden="true" />
+                    )}
                   </div>
                   <p className="mt-3 font-display text-base font-bold text-[#0A192F]">
-                    {todayNotifications.length === 0
-                      ? 'Hakuna taarifa mpya za leo bado'
-                      : 'Hakuna taarifa iliyolingana na utafutaji wako'}
+                    {notifFilter === 'withdrawals'
+                      ? sortedWithdrawals.length === 0
+                        ? 'Bado hujaomba kutoa pesa (Withdrawals)'
+                        : 'Hakuna ombi la kutoa pesa lililolingana na utafutaji wako'
+                      : todayNotifications.length === 0 && todayWithdrawals.length === 0
+                        ? 'Hakuna taarifa mpya za leo bado'
+                        : 'Hakuna taarifa iliyolingana na utafutaji wako'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    {todayNotifications.length === 0
-                      ? 'Mtu yeyote akijiunga leo au akiwasha akaunti leo kupitia link yako ataonekana hapa papo hapo.'
-                      : 'Jaribu kutafuta kwa username, package, au namba nyingine ya simu.'}
+                    {notifFilter === 'withdrawals'
+                      ? 'Maombi yako yote ya Toa Pesa yanayosubiri na yaliyolipwa yataonekana hapa.'
+                      : todayNotifications.length === 0 && todayWithdrawals.length === 0
+                        ? 'Mtu yeyote akijiunga leo, akiwasha akaunti leo kupitia link yako, au ukitoa pesa ataonekana hapa papo hapo.'
+                        : 'Jaribu kutafuta kwa username, package, au namba nyingine ya simu.'}
                   </p>
                 </div>
               ) : (
                 <div className="mt-4 space-y-3">
-                  {displayedNotifications.map((item) => {
-                    const { member, kind, eventIso, commissionAmount } = item;
+                  {displayedNotifications.map((entry) => {
+                    if (entry.entryType === 'withdrawal') {
+                      const w = entry.withdrawal;
+                      const { feeAmount, netAmount } = getWithdrawBreakdown(
+                        w.amount,
+                        w.fee,
+                        w.netAmount,
+                      );
+                      const when = formatExactJoinTimestamp(w.date);
+                      const isTodayWd = getEatDateKey(w.date) === todayEatKey;
+                      const isApproved = w.status === 'approved';
+                      return (
+                        <div
+                          key={`wd-${w.id}`}
+                          className={`flex flex-col justify-between gap-3 rounded-2xl border p-4 transition-colors sm:flex-row sm:items-center ${
+                            isApproved
+                              ? 'border-emerald-200 bg-emerald-50/45'
+                              : 'border-amber-200 bg-amber-50/45'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <span
+                              className={`mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl ${
+                                isApproved
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-amber-100 text-amber-700'
+                              }`}
+                            >
+                              <Wallet className="size-4" aria-hidden="true" />
+                            </span>
+
+                            <div className="min-w-0">
+                              <p className="text-xs leading-relaxed text-[#0A192F] sm:text-sm">
+                                <strong className="font-display font-extrabold">
+                                  Ombi la Toa Pesa #{w.id}
+                                </strong>{' '}
+                                {isApproved
+                                  ? 'limethibitishwa na kulipwa kwenda namba yako ya simu.'
+                                  : 'limepokelewa na linasubiri uthibitisho wa malipo.'}
+                              </p>
+
+                              <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                                  Utapokea: {formatTsh(netAmount)}
+                                </span>
+                                <span className="font-mono text-slate-600 tabular-nums">
+                                  Makato: {formatTsh(feeAmount)}
+                                </span>
+                                <span className="font-mono text-slate-500 tabular-nums">
+                                  Jumla Katwa: {formatTsh(w.amount)}
+                                </span>
+                                <span className="font-mono tabular-nums text-slate-500">
+                                  {isTodayWd ? 'Leo' : when.dayDate} · {when.timeWithSeconds}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-3 border-t border-slate-200/70 pt-2.5 sm:border-0 sm:pt-0 sm:text-right">
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                                isApproved
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              <span>{isApproved ? 'Imelipwa (Approved)' : 'Inasubiri Malipo'}</span>
+                            </span>
+
+                            <p
+                              className={`font-mono text-xs font-extrabold tabular-nums sm:text-sm ${
+                                isApproved ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {formatTsh(netAmount)}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const { member, kind, eventIso, commissionAmount } = entry.item;
                     const pkg = getPackageById(member.packageId);
                     const when = formatExactJoinTimestamp(eventIso);
                     const isActive = kind === 'activated_today';
 
                     return (
                       <div
-                        key={item.id}
+                        key={entry.item.id}
                         className={`flex flex-col justify-between gap-3 rounded-2xl border p-4 transition-colors sm:flex-row sm:items-center ${
                           isActive
                             ? 'border-emerald-200 bg-emerald-50/45'

@@ -846,6 +846,7 @@ export default function App() {
                     profile={profile}
                     teamMembers={teamMembers}
                     commissions={commissions}
+                    withdrawHistory={withdrawHistory}
                     todayEatKey={todayEatKey}
                     unreadDirectCount={unreadDirectUpdatesCount}
                     preferredSection={teamPreferredSection}
@@ -1766,6 +1767,8 @@ export default function App() {
           setRegisterOpen(false);
         }}
         onOpenTeam={hasActivatedAccount ? openTeamPage : undefined}
+        quotaExceeded={quotaExceeded}
+        onRetryProfile={refreshMemberData}
       />
 
       {/* Interactive Female Voice Spotlight Guide */}

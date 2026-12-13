@@ -371,7 +371,9 @@ export function AdminPage({
   const [searchQuery, setSearchQuery] = useState('');
   const [memberFilter, setMemberFilter] = useState<'all' | 'active' | 'pending'>('all');
   const [memberVisibleCount, setMemberVisibleCount] = useState(INITIAL_MEMBERS_VISIBLE);
-  const [todayFilter, setTodayFilter] = useState<'all_active' | 'joined_today' | 'paid_today'>('all_active');
+  const [todayFilter, setTodayFilter] = useState<
+    'joined_today' | 'paid_today' | 'inactive_today' | 'all_active'
+  >('joined_today');
   const [systemPkgFilter, setSystemPkgFilter] = useState<'all' | PackageId>('all');
   const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'approved'>('pending');
   const [referralFilter, setReferralFilter] = useState<'earners' | 'owed' | 'paid' | 'all'>('earners');
@@ -1149,6 +1151,7 @@ export function AdminPage({
     let joinedTodayCount = 0;
     let activePaidTodayCount = 0;
     let joinedTodayPaidCount = 0;
+    let joinedTodayInactiveCount = 0;
     let todayPackageRevenue = 0;
 
     for (const m of members) {
@@ -1164,6 +1167,8 @@ export function AdminPage({
         if (m.activationStatus === 'active') {
           joinedTodayPaidCount += 1;
           todayPackageRevenue += getPackageById(m.packageId).priceTsh;
+        } else {
+          joinedTodayInactiveCount += 1;
         }
       }
       if (m.activationStatus === 'active') {
@@ -1192,6 +1197,7 @@ export function AdminPage({
       joinedTodayCount,
       activePaidTodayCount,
       joinedTodayPaidCount,
+      joinedTodayInactiveCount,
       todayPackageRevenue,
     };
   }, [members, withdrawals, commissions, referralBalanceData.rows, payableCommissionByUid]);
@@ -2679,14 +2685,14 @@ export function AdminPage({
                 className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition-colors hover:border-[#155EEF]/50"
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                  <span>Today Active Users</span>
+                  <span>Today Registered</span>
                   <Activity className="size-4 text-[#155EEF]" aria-hidden="true" />
                 </div>
                 <p className="mt-2 font-mono text-2xl font-extrabold text-[#0A192F] tabular-nums">
-                  {todayActiveData.activeTodayCount}
+                  {todayActiveData.joinedTodayCount}
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  {todayActiveData.joinedTodayCount} Wamejoin Leo · {todayActiveData.activePaidTodayCount} Paid
+                  {todayActiveData.joinedTodayPaidCount} Active · {todayActiveData.joinedTodayInactiveCount} Inactive
                 </p>
               </OneUITabButton>
 
@@ -2756,7 +2762,7 @@ export function AdminPage({
                       },
                       {
                         id: 'today_active',
-                        label: `Today Active (${todayActiveData.activeTodayCount})`,
+                        label: `Today Registered (${todayActiveData.joinedTodayCount})`,
                       },
                       {
                         id: 'withdrawals',
@@ -3881,6 +3887,12 @@ export function AdminPage({
                     if (todayFilter === 'paid_today' && entry.member.activationStatus !== 'active') {
                       return false;
                     }
+                    if (
+                      todayFilter === 'inactive_today' &&
+                      (!entry.joinedToday || entry.member.activationStatus === 'active')
+                    ) {
+                      return false;
+                    }
                     return matchesMemberQuery(entry.member, searchQuery);
                   });
 
@@ -3894,52 +3906,52 @@ export function AdminPage({
                       className="mt-4 space-y-4"
                     >
                       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
-                          <p className="text-[11px] font-semibold text-slate-500">
-                            Today Active Users ({todayActiveData.todayKey})
-                          </p>
-                          <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
-                            {todayActiveData.activeTodayCount}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-slate-500">
-                            Wote waliokuwa active leo (EAT)
-                          </p>
-                        </LiveSpringCard>
-
                         <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-sky-900">
-                            Wamejoin Leo
+                            Today Registered ({todayActiveData.todayKey})
                           </p>
                           <p className="mt-1 font-mono text-xl font-extrabold text-sky-900 tabular-nums">
                             {todayActiveData.joinedTodayCount}
                           </p>
                           <p className="mt-0.5 text-[11px] text-sky-900/80">
-                            Paid Leo: {todayActiveData.joinedTodayPaidCount} ({formatTsh(todayActiveData.todayPackageRevenue)})
+                            Wote waliojisajili leo · Paid: {todayActiveData.joinedTodayPaidCount} (
+                            {formatTsh(todayActiveData.todayPackageRevenue)})
                           </p>
                         </LiveSpringCard>
 
                         <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-emerald-800">
-                            Active + Paid Leo
+                            Today Active (Waliolipia)
                           </p>
                           <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
                             {todayActiveData.activePaidTodayCount}
                           </p>
                           <p className="mt-0.5 text-[11px] text-emerald-800/80">
-                            Waliolipia na walio active leo
+                            Waliolipia na walio active leo (Joined leo: {todayActiveData.joinedTodayPaidCount})
                           </p>
                         </LiveSpringCard>
 
                         <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-amber-900">
-                            Waliounganisha Referral
+                            Today Inactive (Hawajalipia)
                           </p>
                           <p className="mt-1 font-mono text-xl font-extrabold text-amber-800 tabular-nums">
-                            {referralBalanceData.invitersCount} Waalikaji
+                            {todayActiveData.joinedTodayInactiveCount}
                           </p>
                           <p className="mt-0.5 text-[11px] text-amber-900/80">
-                            Waliojiunga kwa Referral: {referralBalanceData.invitedMembersTotal} (
-                            {formatTsh(referralBalanceData.totalReferralCommissions)})
+                            Wamejisajili leo lakini bado hawajalipia
+                          </p>
+                        </LiveSpringCard>
+
+                        <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            Wote Walioonekana Leo (EAT)
+                          </p>
+                          <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
+                            {todayActiveData.activeTodayCount}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            Registered + Active wa zamani walioingia leo
                           </p>
                         </LiveSpringCard>
                       </div>
@@ -3948,16 +3960,20 @@ export function AdminPage({
                         {(
                           [
                             {
-                              id: 'all_active',
-                              label: `Wote Active Leo (${todayActiveData.activeTodayCount})`,
-                            },
-                            {
                               id: 'joined_today',
-                              label: `Wamejoin Leo (${todayActiveData.joinedTodayCount})`,
+                              label: `Today Registered (${todayActiveData.joinedTodayCount})`,
                             },
                             {
                               id: 'paid_today',
-                              label: `Active + Paid (${todayActiveData.activePaidTodayCount})`,
+                              label: `Today Active (${todayActiveData.activePaidTodayCount})`,
+                            },
+                            {
+                              id: 'inactive_today',
+                              label: `Today Inactive (${todayActiveData.joinedTodayInactiveCount})`,
+                            },
+                            {
+                              id: 'all_active',
+                              label: `Wote Active Leo (${todayActiveData.activeTodayCount})`,
                             },
                           ] as const
                         ).map((f) => (
@@ -3970,7 +3986,11 @@ export function AdminPage({
                             onClick={() => setTodayFilter(f.id)}
                             className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors ${
                               todayFilter === f.id
-                                ? 'bg-[#155EEF] text-white'
+                                ? f.id === 'inactive_today'
+                                  ? 'bg-amber-600 text-white'
+                                  : f.id === 'paid_today'
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-[#155EEF] text-white'
                                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                             }`}
                           >
@@ -4032,7 +4052,9 @@ export function AdminPage({
                                           : 'bg-amber-100 text-amber-900'
                                       }`}
                                     >
-                                      {isPaid ? `Active · ${pkg.name}` : `Inasubiri · ${pkg.name}`}
+                                      {isPaid
+                                        ? `Active · ${pkg.name}`
+                                        : `Inactive (Hajalipia) · ${pkg.name}`}
                                     </span>
                                     {entry.joinedToday && (
                                       <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">

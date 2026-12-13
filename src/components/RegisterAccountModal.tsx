@@ -107,6 +107,8 @@ interface RegisterAccountModalProps {
   onActivated: (orderId?: string, targetPackageId?: PackageId) => Promise<void>;
   onLogout: () => Promise<void>;
   onOpenTeam?: () => void;
+  quotaExceeded?: boolean;
+  onRetryProfile?: () => Promise<void> | void;
 }
 
 type AccountCueTarget =
@@ -240,6 +242,8 @@ export function RegisterAccountModal({
   onActivated,
   onLogout,
   onOpenTeam,
+  quotaExceeded = false,
+  onRetryProfile,
 }: RegisterAccountModalProps) {
   const [authTab, setAuthTab] = useState<'register' | 'login'>('register');
   const [editingProfile, setEditingProfile] = useState(false);
@@ -273,6 +277,7 @@ export function RegisterAccountModal({
   const [autoPollingSelcom, setAutoPollingSelcom] = useState(false);
   const [tillNetwork, setTillNetwork] = useState<TillNetworkId>('vodacom');
   const [tillReference, setTillReference] = useState('');
+  const [resolvingSlow, setResolvingSlow] = useState(false);
 
   const cleanCapturedRef = normalizeUsername(capturedRef);
   const hasLockedInvite = Boolean(cleanCapturedRef);
@@ -864,6 +869,18 @@ export function RegisterAccountModal({
   const isResolvingMemberProfile = Boolean(
     isSignedIn && !profile && !needsProfileSetup && !editingProfile,
   );
+
+  useEffect(() => {
+    if (!open || !isResolvingMemberProfile) {
+      setResolvingSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setResolvingSlow(true);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [open, isResolvingMemberProfile]);
+
   const modalTheme = showMemberPassView ? passTheme : DASHBOARD_THEMES.pro;
   const showLoginForm = !isSignedIn && authTab === 'login';
   const hasUpgradeOptions =
@@ -1927,14 +1944,49 @@ export function RegisterAccountModal({
                 className="flex min-h-[260px] flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center"
               >
                 <span className="grid size-12 place-items-center rounded-2xl bg-[#EEF3FC] text-[#155EEF]">
-                  <Loader2 className="size-6 animate-spin" aria-hidden="true" />
+                  {quotaExceeded ? (
+                    <AlertCircle className="size-6 text-amber-600" aria-hidden="true" />
+                  ) : (
+                    <Loader2 className="size-6 animate-spin" aria-hidden="true" />
+                  )}
                 </span>
                 <p className="font-display text-base font-bold text-[#0A192F]">
-                  Inafungua akaunti yako...
+                  {quotaExceeded
+                    ? 'Mtandao wa Database Umejaa kwa Muda'
+                    : 'Inafungua akaunti yako...'}
                 </p>
                 <p className="max-w-xs text-xs leading-relaxed text-slate-500">
-                  Subiri sekunde chache tunapokamilisha kukuingiza moja kwa moja.
+                  {quotaExceeded
+                    ? 'Kikomo cha matumizi ya bure ya database kwa leo kimefikiwa. Jaribu tena baadaye au ondoka ujaribu kuingia upya.'
+                    : resolvingSlow
+                      ? 'Mtandao unaonekana kuwa taratibu kidogo. Bonyeza Jaribu Tena kufungua akaunti yako mara moja.'
+                      : 'Subiri sekunde chache tunapokamilisha kukuingiza moja kwa moja.'}
                 </p>
+                {(resolvingSlow || quotaExceeded) && (
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
+                    {onRetryProfile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResolvingSlow(false);
+                          void onRetryProfile();
+                        }}
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 text-xs font-bold text-white shadow-xs transition hover:bg-[#1049C5]"
+                      >
+                        <RefreshCw className="size-3.5" aria-hidden="true" />
+                        <span>Jaribu Tena</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void onLogout()}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+                    >
+                      <LogOut className="size-3.5" aria-hidden="true" />
+                      <span>Toka / Jaribu Kuingia</span>
+                    </button>
+                  </div>
+                )}
               </motion.div>
             ) : showLoginForm ? (
               <motion.form

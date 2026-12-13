@@ -19,9 +19,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 const firestoreSettings = {
-  experimentalForceLongPolling: true,
-  experimentalLongPollingOptions: { timeoutSeconds: 15 },
-  useFetchStreams: false,
+  experimentalAutoDetectLongPolling: true,
   ignoreUndefinedProperties: true,
   localCache: memoryLocalCache(),
 } as Parameters<typeof initializeFirestore>[1];
