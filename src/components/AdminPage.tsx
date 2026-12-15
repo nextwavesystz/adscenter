@@ -219,6 +219,57 @@ function maskPublicPhone(rawPhone: string): string {
 }
 
 const EAT_TIME_ZONE = 'Africa/Dar_es_Salaam';
+const ADMIN_SNAPSHOT_CACHE_PREFIX = 'adscenter:admin_snapshot_v1:';
+const ADMIN_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
+
+interface AdminSnapshotCache {
+  cachedAt: number;
+  syncedIso: string;
+  members: MemberProfile[];
+  withdrawals: AdminWithdrawalRow[];
+  commissions: CommissionRecord[];
+}
+
+function readAdminSnapshotCache(uid: string): AdminSnapshotCache | null {
+  try {
+    const raw = window.localStorage.getItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AdminSnapshotCache;
+    if (
+      !parsed ||
+      typeof parsed.cachedAt !== 'number' ||
+      !Array.isArray(parsed.members) ||
+      !Array.isArray(parsed.withdrawals) ||
+      !Array.isArray(parsed.commissions)
+    ) {
+      return null;
+    }
+    if (Date.now() - parsed.cachedAt > ADMIN_SNAPSHOT_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeAdminSnapshotCache(uid: string, payload: Omit<AdminSnapshotCache, 'cachedAt'>): void {
+  try {
+    const data: AdminSnapshotCache = {
+      ...payload,
+      cachedAt: Date.now(),
+    };
+    window.localStorage.setItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+function clearAdminSnapshotCache(uid: string): void {
+  try {
+    window.localStorage.removeItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`);
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function toEatDateKey(iso?: string): string {
   if (!iso) return '';
@@ -586,7 +637,7 @@ export function AdminPage({
   }, [adminToken, fetchOverview]);
 
   const loadAdminFirestoreData = useCallback(
-    async (forceRefreshToken = false) => {
+    async (forceRefreshToken = false, bypassCache = forceRefreshToken) => {
       if (!adminToken || !isOwnerGoogleVerified) {
         setMembers([]);
         setWithdrawals([]);
@@ -594,6 +645,21 @@ export function AdminPage({
         setFirestoreError(null);
         setFirestoreQuotaExceeded(false);
         return;
+      }
+
+      const adminUid = firebaseUser?.uid ?? 'owner';
+      if (!bypassCache) {
+        const cached = readAdminSnapshotCache(adminUid);
+        if (cached) {
+          setMembers(cached.members);
+          setWithdrawals(cached.withdrawals);
+          setCommissions(cached.commissions);
+          setFirestoreError(null);
+          setFirestoreQuotaExceeded(false);
+          lastSyncedAtRef.current = cached.syncedIso;
+          setLastSyncedAt(cached.syncedIso);
+          return;
+        }
       }
 
       setAdminDataLoading(true);
@@ -612,6 +678,9 @@ export function AdminPage({
         ]);
 
         let parsedMembers: MemberProfile[] = [];
+        let parsedWithdrawals: AdminWithdrawalRow[] = [];
+        let parsedCommissions: CommissionRecord[] = [];
+        let hitQuota = false;
         if (usersRes.status === 'fulfilled') {
           parsedMembers = usersRes.value.docs.map((dSnap) => {
             const d = dSnap.data();
@@ -656,6 +725,7 @@ export function AdminPage({
           const isQuota =
             code === 'resource-exhausted' || /quota exceeded|free daily/i.test(msg);
           if (isQuota) {
+            hitQuota = true;
             setFirestoreQuotaExceeded(true);
             setFirestoreError(
               'Kikomo cha matumizi ya bure ya database kwa leo (Firestore Free Daily Read Quota) kimefikiwa. Kikomo hurudi upya kesho (Midnight Pacific / Saa 5:00 Asubuhi EAT).',
@@ -691,6 +761,7 @@ export function AdminPage({
             };
           });
           list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          parsedWithdrawals = list;
           setWithdrawals(list);
         } else if (!isFirestoreUnavailableError(withdrawalsRes.reason)) {
           const wdErr = withdrawalsRes.reason;
@@ -702,6 +773,7 @@ export function AdminPage({
           const wdIsQuota =
             wdCode === 'resource-exhausted' || /quota exceeded|free daily/i.test(wdMsg);
           if (wdIsQuota) {
+            hitQuota = true;
             setFirestoreQuotaExceeded(true);
             setFirestoreError((prev) =>
               prev ??
@@ -738,6 +810,7 @@ export function AdminPage({
               }
             });
             merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            parsedWithdrawals = merged;
             setWithdrawals(merged);
           } else {
             console.warn('Admin withdrawals read skipped:', wdCode, wdMsg);
@@ -762,6 +835,7 @@ export function AdminPage({
             };
           });
           list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          parsedCommissions = list;
           setCommissions(list);
         } else if (!isFirestoreUnavailableError(commissionsRes.reason)) {
           const commErr = commissionsRes.reason;
@@ -774,6 +848,7 @@ export function AdminPage({
             commCode === 'resource-exhausted' ||
             /quota exceeded|free daily/i.test(commMsg)
           ) {
+            hitQuota = true;
             setFirestoreQuotaExceeded(true);
             setFirestoreError((prev) =>
               prev ??
@@ -786,12 +861,26 @@ export function AdminPage({
         const nowIso = new Date().toISOString();
         lastSyncedAtRef.current = nowIso;
         setLastSyncedAt(nowIso);
+        if (!hitQuota && usersRes.status === 'fulfilled') {
+          writeAdminSnapshotCache(adminUid, {
+            syncedIso: nowIso,
+            members: parsedMembers,
+            withdrawals: parsedWithdrawals,
+            commissions: parsedCommissions,
+          });
+        }
       } finally {
         isFetchingAdminDataRef.current = false;
         setAdminDataLoading(false);
       }
     },
-    [adminToken, isOwnerGoogleVerified, firebaseUser?.email, firebaseUser?.emailVerified],
+    [
+      adminToken,
+      isOwnerGoogleVerified,
+      firebaseUser?.uid,
+      firebaseUser?.email,
+      firebaseUser?.emailVerified,
+    ],
   );
 
   useEffect(() => {
@@ -807,7 +896,7 @@ export function AdminPage({
       if (adminToken) {
         void fetchOverview(adminToken);
       }
-      await loadAdminFirestoreData(forceRefreshToken);
+      await loadAdminFirestoreData(forceRefreshToken, true);
     },
     [adminToken, fetchOverview, loadAdminFirestoreData],
   );
@@ -831,7 +920,7 @@ export function AdminPage({
         return;
       }
       void fetchOverview(adminToken);
-      void loadAdminFirestoreData(false);
+      void loadAdminFirestoreData(false, true);
     };
 
     const intervalId = window.setInterval(tick, 180_000);
@@ -1696,8 +1785,9 @@ export function AdminPage({
             : item,
         ),
       );
+      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
       if (!isDowngrade) {
-        void loadAdminFirestoreData(false);
+        void loadAdminFirestoreData(false, true);
       }
       const targetPkgName = getPackageById(targetPkg).name;
       pushToast(
@@ -1745,6 +1835,7 @@ export function AdminPage({
             : item,
         ),
       );
+      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
       pushToast('ok', `@${member.username} amezimwa (Deactivated).`);
       return true;
     } catch (error) {
@@ -1779,6 +1870,7 @@ export function AdminPage({
             : item,
         ),
       );
+      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
       pushToast(
         'ok',
         allow
@@ -1956,6 +2048,7 @@ export function AdminPage({
             : item,
         ),
       );
+      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
       setReassignMemberUid(null);
       setReassignTargetCode('');
       setReassignSponsorQuery('');
@@ -2026,6 +2119,7 @@ export function AdminPage({
       setCommissions((prev) =>
         prev.filter((c) => c.buyerUid !== member.uid && c.recipientUid !== member.uid),
       );
+      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
       pushToast(
         'ok',
         `Mtumiaji @${member.username} amefutwa! Sasa unaweza kusajili tena kwa namba hiyohiyo (tumia username mpya kama @${member.username}2).`,
@@ -2112,6 +2206,7 @@ export function AdminPage({
       setWithdrawals((prev) =>
         prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
       );
+      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
       pushToast(
         'ok',
         isSpecialVideo

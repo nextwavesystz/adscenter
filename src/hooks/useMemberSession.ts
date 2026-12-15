@@ -331,6 +331,51 @@ function mapUserDocToProfile(uid: string, data: Record<string, unknown>): Member
 }
 
 const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
+const MEMBER_AUX_CACHE_PREFIX = 'adscenter:member_aux_v1:';
+const MEMBER_AUX_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface MemberAuxCachePayload {
+  cachedAt: number;
+  withdrawals?: WithdrawRecord[];
+  commissions?: CommissionRecord[];
+  l2?: TeamMemberRecord[];
+  l3?: TeamMemberRecord[];
+}
+
+function readMemberAuxCache(uid: string): MemberAuxCachePayload | null {
+  try {
+    const raw = window.sessionStorage.getItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as MemberAuxCachePayload;
+    if (!parsed || typeof parsed.cachedAt !== 'number') return null;
+    if (Date.now() - parsed.cachedAt > MEMBER_AUX_CACHE_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeMemberAuxCache(uid: string, patch: Partial<MemberAuxCachePayload>): void {
+  try {
+    const existing = readMemberAuxCache(uid);
+    const next: MemberAuxCachePayload = {
+      ...(existing ?? {}),
+      ...patch,
+      cachedAt: Date.now(),
+    };
+    window.sessionStorage.setItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearMemberAuxCache(uid: string): void {
+  try {
+    window.sessionStorage.removeItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function useMemberSession(options?: {
   enabled?: boolean;
@@ -357,6 +402,7 @@ export function useMemberSession(options?: {
   const [guestWallet, setGuestWallet] = useState<GuestWalletState>(loadGuestWallet);
   const claimingIdsRef = useRef<Set<string>>(new Set());
   const teamLoadedForUidRef = useRef<string | null>(null);
+  const lastTeamTabFetchAtRef = useRef<number>(0);
   const lastCommissionSumRef = useRef<number | null>(null);
   const creatingProfileRef = useRef(false);
   const firebaseUid = firebaseUser?.uid ?? null;
@@ -419,7 +465,7 @@ export function useMemberSession(options?: {
         query(
           collection(db, 'users', uid, 'withdrawals'),
           where('userId', '==', uid),
-          limit(50),
+          limit(25),
         ),
       );
       const items: WithdrawRecord[] = snap.docs.map((docSnap) => {
@@ -440,6 +486,7 @@ export function useMemberSession(options?: {
       });
       items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
       setMemberWithdrawals(items);
+      writeMemberAuxCache(uid, { withdrawals: items });
     } catch (error) {
       if (isFirestoreUnavailableError(error)) return;
       if (isFirestoreQuotaError(error)) {
@@ -458,7 +505,7 @@ export function useMemberSession(options?: {
         query(
           collection(db, 'commissions'),
           where('recipientUid', '==', uid),
-          limit(50),
+          limit(25),
         ),
       );
       const items: CommissionRecord[] = snap.docs.map((docSnap) => {
@@ -479,6 +526,7 @@ export function useMemberSession(options?: {
       });
       items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setCommissions(items);
+      writeMemberAuxCache(uid, { commissions: items });
     } catch (error) {
       if (isFirestoreUnavailableError(error)) return;
       if (isFirestoreQuotaError(error)) {
@@ -490,7 +538,7 @@ export function useMemberSession(options?: {
     }
   }, []);
 
-  const fetchTeamData = useCallback(async (uid: string) => {
+  const fetchTeamData = useCallback(async (uid: string, includeL1 = false) => {
     const mapTeamSnap = (
       docs: Array<{ id: string; data: () => Record<string, unknown> }>,
       level: 1 | 2 | 3,
@@ -513,13 +561,15 @@ export function useMemberSession(options?: {
         };
       });
 
-    const [r1, r2, r3] = await Promise.allSettled([
-      getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', uid), limit(100))),
-      getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', uid), limit(100))),
-      getDocs(query(collection(db, 'team_members'), where('upline3Uid', '==', uid), limit(100))),
+    const [r2, r3, r1] = await Promise.allSettled([
+      getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', uid), limit(50))),
+      getDocs(query(collection(db, 'team_members'), where('upline3Uid', '==', uid), limit(50))),
+      includeL1
+        ? getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', uid), limit(50)))
+        : Promise.resolve(null),
     ]);
 
-    const results = [r1, r2, r3];
+    const results = [r2, r3, r1];
     for (const res of results) {
       if (res.status === 'rejected') {
         if (isFirestoreQuotaError(res.reason)) {
@@ -533,14 +583,22 @@ export function useMemberSession(options?: {
       }
     }
 
-    setTeamByLevel({
-      l1: r1.status === 'fulfilled' ? mapTeamSnap(r1.value.docs, 1) : [],
-      l2: r2.status === 'fulfilled' ? mapTeamSnap(r2.value.docs, 2) : [],
-      l3: r3.status === 'fulfilled' ? mapTeamSnap(r3.value.docs, 3) : [],
-    });
+    const nextL2 = r2.status === 'fulfilled' ? mapTeamSnap(r2.value.docs, 2) : [];
+    const nextL3 = r3.status === 'fulfilled' ? mapTeamSnap(r3.value.docs, 3) : [];
+    const nextL1 =
+      includeL1 && r1.status === 'fulfilled' && r1.value
+        ? mapTeamSnap(r1.value.docs, 1)
+        : null;
+
+    setTeamByLevel((prev) => ({
+      l1: nextL1 ?? prev.l1,
+      l2: nextL2,
+      l3: nextL3,
+    }));
+    writeMemberAuxCache(uid, { l2: nextL2, l3: nextL3 });
   }, []);
 
-  // Single lightweight live profile listener + fast getDoc race so opening account never stalls
+  // Single lightweight live profile listener + delayed getDoc fallback so opening account never wastes double reads
   useEffect(() => {
     if (!enabled || !authReady || !effectiveUid || quotaExceeded) {
       if (!enabled) {
@@ -551,10 +609,15 @@ export function useMemberSession(options?: {
 
     let settled = false;
     setProfileLoading(true);
-    setMemberWithdrawals([]);
-    setCommissions([]);
-    setTeamByLevel({ l1: [], l2: [], l3: [] });
-    teamLoadedForUidRef.current = null;
+    const cachedAux = readMemberAuxCache(effectiveUid);
+    setMemberWithdrawals(cachedAux?.withdrawals ?? []);
+    setCommissions(cachedAux?.commissions ?? []);
+    setTeamByLevel({
+      l1: [],
+      l2: cachedAux?.l2 ?? [],
+      l3: cachedAux?.l3 ?? [],
+    });
+    teamLoadedForUidRef.current = cachedAux?.l2 || cachedAux?.l3 ? effectiveUid : null;
     lastCommissionSumRef.current = null;
 
     const userPath = `users/${effectiveUid}`;
@@ -567,9 +630,18 @@ export function useMemberSession(options?: {
       }
     }, 3500);
 
+    let fallbackGetDocTimer: number | undefined;
+    const cancelFallbackTimer = () => {
+      if (fallbackGetDocTimer !== undefined) {
+        window.clearTimeout(fallbackGetDocTimer);
+        fallbackGetDocTimer = undefined;
+      }
+    };
+
     const unsubProfile = onSnapshot(
       userRef,
       (snap) => {
+        cancelFallbackTimer();
         if (!snap.exists()) {
           if (creatingProfileRef.current) {
             return;
@@ -584,6 +656,7 @@ export function useMemberSession(options?: {
         setProfile(mapUserDocToProfile(effectiveUid, snap.data() as Record<string, unknown>));
       },
       (error) => {
+        cancelFallbackTimer();
         settled = true;
         setProfileLoading(false);
         if (isFirestoreUnavailableError(error)) return;
@@ -596,63 +669,54 @@ export function useMemberSession(options?: {
       },
     );
 
-    void getDoc(userRef)
-      .then((snap) => {
-        if (settled) return;
-        if (snap.exists()) {
-          settled = true;
-          setProfileLoading(false);
-          setProfile(mapUserDocToProfile(effectiveUid, snap.data() as Record<string, unknown>));
-        } else if (!creatingProfileRef.current) {
-          settled = true;
-          setProfileLoading(false);
-        }
-      })
-      .catch(() => {
-        // Let onSnapshot or safety timer settle on transient read error
-      });
+    fallbackGetDocTimer = window.setTimeout(() => {
+      if (settled) return;
+      void getDoc(userRef)
+        .then((snap) => {
+          if (settled) return;
+          if (snap.exists()) {
+            settled = true;
+            setProfileLoading(false);
+            setProfile(mapUserDocToProfile(effectiveUid, snap.data() as Record<string, unknown>));
+          } else if (!creatingProfileRef.current) {
+            settled = true;
+            setProfileLoading(false);
+          }
+        })
+        .catch(() => {
+          // Let onSnapshot or safety timer settle on transient read error
+        });
+    }, 1200);
 
     return () => {
       window.clearTimeout(resolveSafetyTimer);
+      cancelFallbackTimer();
       unsubProfile();
     };
   }, [enabled, authReady, effectiveUid, quotaExceeded]);
 
-  // Load withdrawals & commissions only after profile resolves so signup/login never contends with extra reads
+  // Load withdrawals & commissions only after profile resolves (and skip if freshly cached in sessionStorage)
   const profileUid = profile?.uid ?? null;
   const profileStatus = profile?.activationStatus ?? null;
   useEffect(() => {
     if (!enabled || !authReady || !profileUid || quotaExceeded) return;
     if (profileStatus === 'active') {
-      void fetchWithdrawals(profileUid).catch((err) => {
-        console.error(err);
-      });
-      void fetchCommissions(profileUid).catch((err) => {
-        console.error(err);
-      });
+      const cachedAux = readMemberAuxCache(profileUid);
+      if (!cachedAux?.withdrawals) {
+        void fetchWithdrawals(profileUid).catch((err) => {
+          console.error(err);
+        });
+      }
+      if (!cachedAux?.commissions) {
+        void fetchCommissions(profileUid).catch((err) => {
+          console.error(err);
+        });
+      }
     }
   }, [enabled, authReady, profileUid, profileStatus, quotaExceeded, fetchWithdrawals, fetchCommissions]);
 
-  // Only load team_members once on login for active members (keeps Updates bell badge accurate)
-  const profileActivationStatus = profile?.activationStatus;
-  useEffect(() => {
-    if (
-      !enabled ||
-      !authReady ||
-      !effectiveUid ||
-      quotaExceeded ||
-      profileActivationStatus !== 'active'
-    ) {
-      return;
-    }
-    if (teamLoadedForUidRef.current === effectiveUid) return;
-    teamLoadedForUidRef.current = effectiveUid;
-    void fetchTeamData(effectiveUid).catch((err) => {
-      console.error(err);
-    });
-  }, [enabled, authReady, effectiveUid, quotaExceeded, profileActivationStatus, fetchTeamData]);
-
   // Auto-refresh team & commissions whenever commissionEarned changes on profile
+  const profileActivationStatus = profile?.activationStatus;
   const profileCommissionEarned = profile?.commissionEarned;
   useEffect(() => {
     if (
@@ -671,7 +735,9 @@ export function useMemberSession(options?: {
     }
     if (lastCommissionSumRef.current !== profileCommissionEarned) {
       lastCommissionSumRef.current = profileCommissionEarned;
-      void Promise.allSettled([fetchTeamData(effectiveUid), fetchCommissions(effectiveUid)]);
+      clearMemberAuxCache(effectiveUid);
+      lastTeamTabFetchAtRef.current = Date.now();
+      void Promise.allSettled([fetchTeamData(effectiveUid, false), fetchCommissions(effectiveUid)]);
     }
   }, [
     enabled,
@@ -718,7 +784,7 @@ export function useMemberSession(options?: {
       });
 
     const unsub1 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline1Uid', '==', effectiveUid), limit(100)),
+      query(collection(db, 'team_members'), where('upline1Uid', '==', effectiveUid), limit(50)),
       (snap) => setTeamByLevel((prev) => ({ ...prev, l1: mapLiveL1(snap.docs) })),
       (err) => {
         if (isFirestoreUnavailableError(err)) return;
@@ -736,7 +802,7 @@ export function useMemberSession(options?: {
     };
   }, [enabled, authReady, effectiveUid, quotaExceeded, profileActivationStatus]);
 
-  // Automatic live sync for L2/L3 & commissions ONLY while user is viewing Updates & Timu Yangu (unsubscribes on exit)
+  // Load L2/L3 & refresh commissions lazily when user opens Updates & Timu Yangu (throttled to avoid tab-switch read spikes)
   useEffect(() => {
     if (
       !enabled ||
@@ -749,79 +815,33 @@ export function useMemberSession(options?: {
       return;
     }
 
-    const mapLiveTeam = (
-      docs: Array<{ id: string; data: () => Record<string, unknown> }>,
-      level: 1 | 2 | 3,
-    ): TeamMemberRecord[] =>
-      docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          uid: String(d.uid ?? docSnap.id),
-          username: String(d.username ?? ''),
-          fullName: String(d.fullName ?? ''),
-          phone: String(d.phone ?? ''),
-          email: String(d.email ?? `${String(d.username ?? 'member')}@adscentertz.site`),
-          packageId: (d.packageId as PackageId) ?? 'starter',
-          activationStatus:
-            (d.activationStatus as TeamMemberRecord['activationStatus']) ?? 'unpaid',
-          level,
-          invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
-          createdAt: timestampToIso(d.createdAt),
-          updatedAt: timestampToIso(d.updatedAt ?? d.createdAt),
-        };
-      });
+    const now = Date.now();
+    const cachedAux = readMemberAuxCache(effectiveUid);
+    if (
+      cachedAux?.l2 &&
+      cachedAux?.l3 &&
+      teamLoadedForUidRef.current === effectiveUid &&
+      now - lastTeamTabFetchAtRef.current < 180_000
+    ) {
+      return;
+    }
 
-    const handleLiveError = (error: unknown, path: string) => {
-      if (isFirestoreUnavailableError(error)) return;
-      if (isFirestoreQuotaError(error)) {
-        setQuotaExceeded(true);
-        console.warn(`Firestore daily quota exceeded on live ${path} listener.`);
-        return;
-      }
-      handleFirestoreError(error, OperationType.LIST, path);
-    };
-
-    const unsub2 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline2Uid', '==', effectiveUid), limit(100)),
-      (snap) => setTeamByLevel((prev) => ({ ...prev, l2: mapLiveTeam(snap.docs, 2) })),
-      (err) => handleLiveError(err, 'team_members'),
-    );
-    const unsub3 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline3Uid', '==', effectiveUid), limit(100)),
-      (snap) => setTeamByLevel((prev) => ({ ...prev, l3: mapLiveTeam(snap.docs, 3) })),
-      (err) => handleLiveError(err, 'team_members'),
-    );
-    const unsubComms = onSnapshot(
-      query(collection(db, 'commissions'), where('recipientUid', '==', effectiveUid), limit(50)),
-      (snap) => {
-        const items: CommissionRecord[] = snap.docs.map((docSnap) => {
-          const d = docSnap.data();
-          const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
-          return {
-            id: String(d.id ?? docSnap.id),
-            recipientUid: String(d.recipientUid ?? ''),
-            buyerUid: String(d.buyerUid ?? ''),
-            buyerUsername: String(d.buyerUsername ?? ''),
-            packageId: (d.packageId as PackageId) ?? 'starter',
-            level: lvl,
-            amount: typeof d.amount === 'number' ? d.amount : 0,
-            orderId: String(d.orderId ?? ''),
-            status: d.status === 'claimed' ? 'claimed' : 'earned',
-            createdAt: timestampToIso(d.createdAt),
-          };
-        });
-        items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setCommissions(items);
-      },
-      (err) => handleLiveError(err, 'commissions'),
-    );
-
-    return () => {
-      unsub2();
-      unsub3();
-      unsubComms();
-    };
-  }, [enabled, liveTeamSync, authReady, effectiveUid, quotaExceeded, profileActivationStatus]);
+    teamLoadedForUidRef.current = effectiveUid;
+    lastTeamTabFetchAtRef.current = now;
+    void Promise.allSettled([
+      fetchTeamData(effectiveUid, false),
+      fetchCommissions(effectiveUid),
+    ]);
+  }, [
+    enabled,
+    liveTeamSync,
+    authReady,
+    effectiveUid,
+    quotaExceeded,
+    profileActivationStatus,
+    fetchTeamData,
+    fetchCommissions,
+  ]);
 
   // Lightweight once-per-day activity touch (Tanzania EAT) so Today Active Users reflects logins/visits too
   const activityPingedDayRef = useRef<string | null>(null);
@@ -1512,7 +1532,9 @@ export function useMemberSession(options?: {
     setQuotaExceeded(false);
     const uid = effectiveUid;
     if (!uid) return;
+    clearMemberAuxCache(uid);
     teamLoadedForUidRef.current = null;
+    lastTeamTabFetchAtRef.current = 0;
     try {
       const snap = await getDoc(doc(db, 'users', uid));
       if (snap.exists()) {
@@ -1520,7 +1542,8 @@ export function useMemberSession(options?: {
         setProfile(mapped);
         if (mapped.activationStatus === 'active') {
           teamLoadedForUidRef.current = uid;
-          await fetchTeamData(uid);
+          lastTeamTabFetchAtRef.current = Date.now();
+          await fetchTeamData(uid, true);
         }
       }
     } catch (error) {
@@ -1538,13 +1561,16 @@ export function useMemberSession(options?: {
   const refreshWithdrawals = useCallback(async () => {
     const uid = effectiveUid;
     if (!uid || quotaExceeded) return;
+    clearMemberAuxCache(uid);
     await fetchWithdrawals(uid);
   }, [effectiveUid, quotaExceeded, fetchWithdrawals]);
 
   const refreshTeamData = useCallback(async () => {
     const uid = effectiveUid;
     if (!uid || quotaExceeded || profile?.activationStatus !== 'active') return;
-    await fetchTeamData(uid);
+    clearMemberAuxCache(uid);
+    lastTeamTabFetchAtRef.current = Date.now();
+    await fetchTeamData(uid, true);
   }, [effectiveUid, quotaExceeded, profile?.activationStatus, fetchTeamData]);
 
   const logout = useCallback(async () => {

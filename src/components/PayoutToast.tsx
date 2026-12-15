@@ -280,13 +280,59 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
   const initialSnapshotDoneRef = useRef(false);
   const realRotationDeckRef = useRef<RealPublicPayout[]>([]);
 
-  // Fetch approved member payouts safely when online without holding an idle guest Listen stream
+  // Fetch approved member payouts safely with a 45m local cache to conserve daily Firestore reads
   useEffect(() => {
     let cancelled = false;
+    const PAYOUT_CACHE_KEY = 'adscenter:public_payouts_cache_v1';
+    const PAYOUT_CACHE_TTL_MS = 45 * 60 * 1000;
+
+    const applyList = (list: RealPublicPayout[]) => {
+      realPoolRef.current = list;
+      realRotationDeckRef.current = shuffleArray(list);
+
+      if (!initialSnapshotDoneRef.current) {
+        initialSnapshotDoneRef.current = true;
+        for (const item of list.slice(0, 3)) {
+          if (!announcedRealIdsRef.current.has(item.id)) {
+            announcedRealIdsRef.current.add(item.id);
+            priorityQueueRef.current.push(item);
+          }
+        }
+        return;
+      }
+
+      for (const item of list) {
+        if (!announcedRealIdsRef.current.has(item.id)) {
+          announcedRealIdsRef.current.add(item.id);
+          priorityQueueRef.current.unshift(item);
+        }
+      }
+    };
+
+    try {
+      const rawCache = localStorage.getItem(PAYOUT_CACHE_KEY);
+      if (rawCache) {
+        const parsed = JSON.parse(rawCache) as { cachedAt?: number; items?: RealPublicPayout[] };
+        if (
+          parsed &&
+          typeof parsed.cachedAt === 'number' &&
+          Date.now() - parsed.cachedAt < PAYOUT_CACHE_TTL_MS &&
+          Array.isArray(parsed.items)
+        ) {
+          applyList(parsed.items);
+          return () => {
+            cancelled = true;
+          };
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+
     const payoutsQuery = query(
       collection(db, 'public_payouts'),
       where('amount', '>', 0),
-      limit(20),
+      limit(6),
     );
 
     const loadPublicPayouts = async () => {
@@ -312,26 +358,16 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
           .filter((item) => item.memberName.length >= 2 && item.amount >= MIN_WITHDRAW_TSH)
           .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
-        realPoolRef.current = list;
-        realRotationDeckRef.current = shuffleArray(list);
-
-        if (!initialSnapshotDoneRef.current) {
-          initialSnapshotDoneRef.current = true;
-          for (const item of list.slice(0, 3)) {
-            if (!announcedRealIdsRef.current.has(item.id)) {
-              announcedRealIdsRef.current.add(item.id);
-              priorityQueueRef.current.push(item);
-            }
-          }
-          return;
+        try {
+          localStorage.setItem(
+            PAYOUT_CACHE_KEY,
+            JSON.stringify({ cachedAt: Date.now(), items: list }),
+          );
+        } catch {
+          // Ignore storage quota errors
         }
 
-        for (const item of list) {
-          if (!announcedRealIdsRef.current.has(item.id)) {
-            announcedRealIdsRef.current.add(item.id);
-            priorityQueueRef.current.unshift(item);
-          }
-        }
+        applyList(list);
       } catch {
         // Non-fatal fallback to dynamic payouts stream if offline or quota reached
       }
