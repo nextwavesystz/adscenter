@@ -1945,19 +1945,19 @@ export function RegisterAccountModal({
               >
                 <span className="grid size-12 place-items-center rounded-2xl bg-[#EEF3FC] text-[#155EEF]">
                   {quotaExceeded ? (
-                    <AlertCircle className="size-6 text-amber-600" aria-hidden="true" />
+                    <AlertCircle className="size-6 text-[#155EEF]" aria-hidden="true" />
                   ) : (
                     <Loader2 className="size-6 animate-spin" aria-hidden="true" />
                   )}
                 </span>
                 <p className="font-display text-base font-bold text-[#0A192F]">
                   {quotaExceeded
-                    ? 'Mtandao wa Database Umejaa kwa Muda'
+                    ? 'System Under Maintenance'
                     : 'Inafungua akaunti yako...'}
                 </p>
                 <p className="max-w-xs text-xs leading-relaxed text-slate-500">
                   {quotaExceeded
-                    ? 'Kikomo cha matumizi ya bure ya database kwa leo kimefikiwa. Jaribu tena baadaye au ondoka ujaribu kuingia upya.'
+                    ? 'Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baada ya muda mfupi.'
                     : resolvingSlow
                       ? 'Mtandao unaonekana kuwa taratibu kidogo. Bonyeza Jaribu Tena kufungua akaunti yako mara moja.'
                       : 'Subiri sekunde chache tunapokamilisha kukuingiza moja kwa moja.'}

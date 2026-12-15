@@ -1482,7 +1482,7 @@ export function useMemberSession(options?: {
           if (isFirestoreQuotaError(error)) {
             setQuotaExceeded(true);
             throw new Error(
-              'Kikomo cha matumizi ya database kwa leo kimefikiwa. Tafadhali jaribu tena baadaye.',
+              'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
             );
           }
           handleFirestoreError(error, OperationType.WRITE, batchPath);

@@ -808,23 +808,23 @@ export default function App() {
                 </div>
               )}
               {quotaExceeded && (
-                <div className="border-b border-amber-300/30 bg-amber-950/90 px-4 py-3 text-amber-100">
+                <div className="border-b border-sky-400/25 bg-[#0B1D3D]/95 px-4 py-3 text-sky-100">
                   <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-3">
                     <div className="flex items-start gap-2.5 text-xs leading-relaxed">
                       <AlertTriangle
-                        className="mt-0.5 size-4 shrink-0 text-amber-400"
+                        className="mt-0.5 size-4 shrink-0 text-sky-400"
                         aria-hidden="true"
                       />
                       <p>
-                        Kikomo cha matumizi ya bure ya database kwa leo (Firestore Free Daily Read
-                        Quota) kimefikiwa. Huduma ya kusoma taarifa za akaunti itarudi moja kwa moja
-                        kesho (Midnight Pacific / Saa 5:00 Asubuhi EAT).
+                        <strong className="font-bold text-white">System Under Maintenance:</strong>{' '}
+                        Mfumo upo kwenye maboresho mafupi ya muda. Huduma za akaunti zitarejea
+                        kawaida muda si mrefu.
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => void refreshMemberData()}
-                      className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border border-amber-300/30 bg-amber-400/15 px-3 py-1.5 text-xs font-bold text-amber-100 transition hover:bg-amber-400/25"
+                      className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/30 bg-sky-500/20 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-sky-500/30"
                     >
                       <RefreshCw className="size-3.5" aria-hidden="true" />
                       <span>Jaribu Tena</span>
