@@ -627,8 +627,14 @@ export async function handleAdminTillSmsStatusUpdate(req, res) {
       return;
     }
 
-    const ok = await setTillSmsRecordStatusAsync(id, status);
-    if (!ok) {
+    const result = await setTillSmsRecordStatusAsync(id, status);
+    if (!result.ok) {
+      if (result.reason === 'invalid_amount') {
+        res.status(400).json({
+          error: 'SMS hii haiwezi kurudishwa kwa kuwa kiasi ni chini ya TSh 20,000/= au ni ya jaribio.',
+        });
+        return;
+      }
       res.status(404).json({ error: 'SMS haikupatikana.' });
       return;
     }

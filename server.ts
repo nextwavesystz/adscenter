@@ -453,7 +453,7 @@ async function startServer() {
 
       const cached = selcomOrders.get(orderId);
       if (cached?.status === 'COMPLETED') {
-        res.json({ orderId, status: 'COMPLETED' });
+        res.json({ orderId, status: 'COMPLETED', amount: cached.amount ?? null });
         return;
       }
 
@@ -474,15 +474,17 @@ async function startServer() {
       }
 
       const paymentStatus = statusCheck.paymentStatus || cached?.status || 'PENDING';
+      const paidAmount = statusCheck.amount ?? cached?.amount ?? null;
       if (paymentStatus === 'COMPLETED' && cached) {
         selcomOrders.set(orderId, {
           ...cached,
           status: 'COMPLETED',
+          amount: paidAmount ?? cached.amount,
           updatedAt: new Date().toISOString(),
         });
       }
 
-      res.json({ orderId, status: paymentStatus });
+      res.json({ orderId, status: paymentStatus, amount: paidAmount });
     } catch {
       res.status(500).json({ error: 'Imeshindwa kukagua hali ya malipo.' });
     }
@@ -1104,8 +1106,14 @@ async function startServer() {
       res.status(400).json({ error: 'Taarifa za kubadili hali ya SMS si sahihi.' });
       return;
     }
-    const ok = setTillSmsRecordStatus(id, status);
-    if (!ok) {
+    const result = setTillSmsRecordStatus(id, status);
+    if (!result.ok) {
+      if (result.reason === 'invalid_amount') {
+        res.status(400).json({
+          error: 'SMS hii haiwezi kurudishwa kwa kuwa kiasi ni chini ya TSh 20,000/= au ni ya jaribio.',
+        });
+        return;
+      }
       res.status(404).json({ error: 'SMS haikupatikana.' });
       return;
     }

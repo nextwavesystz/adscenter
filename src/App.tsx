@@ -319,7 +319,9 @@ export default function App() {
   };
 
   const handleVideoCompleted = (id: number, amount: number) => {
-    creditReward(id, amount);
+    void creditReward(id, amount).catch((err) => {
+      console.error('Failed to credit video reward:', err);
+    });
     setLastEarnedTsh(amount);
     window.setTimeout(() => {
       setLastEarnedTsh((curr) => (curr === amount ? null : curr));
@@ -1688,7 +1690,7 @@ export default function App() {
               withdrawableCommission={withdrawableCommission}
               registeredAccount={profile}
               onClose={() => setWithdrawOpen(false)}
-              onRecordAttempt={(amt) => void recordWithdrawAttempt(amt)}
+              onRecordAttempt={(amt) => recordWithdrawAttempt(amt)}
               onOpenRegister={handleOpenRegister}
             />
 

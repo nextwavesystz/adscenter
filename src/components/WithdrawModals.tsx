@@ -44,7 +44,7 @@ interface WithdrawModalProps {
   withdrawableCommission?: number;
   registeredAccount?: MemberProfile | null;
   onClose: () => void;
-  onRecordAttempt: (amount: number) => void;
+  onRecordAttempt: (amount: number) => Promise<void> | void;
   onOpenRegister: (origin?: ModalOriginPoint | null) => void;
 }
 
@@ -62,6 +62,8 @@ export function WithdrawModal({
   const [amountInput, setAmountInput] = useState('');
   const [submittedAmount, setSubmittedAmount] = useState(0);
   const [showFeeSchedule, setShowFeeSchedule] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const timerRef = useRef<number | null>(null);
   const dismissedVoiceRef = useRef(false);
 
@@ -93,6 +95,8 @@ export function WithdrawModal({
       setAmountInput(initialPayout > 0 ? String(initialPayout) : '');
       setSubmittedAmount(0);
       setShowFeeSchedule(false);
+      setSubmitting(false);
+      setSubmitError(null);
       if (!isWithdrawalUnlocked) {
         void loadVoiceTutorialUrl(WITHDRAW_INACTIVE_VOICE).catch(() => {});
       }
@@ -135,16 +139,37 @@ export function WithdrawModal({
   const isSpecialVideoBacked =
     isSpecialVideoAccess && submittedBreakdown !== null && !isCommissionBacked;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const updateAmountInput = (nextValue: string) => {
+    setAmountInput(nextValue);
+    setSubmitError(null);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSubmit) return;
-    setSubmittedAmount(numericAmount);
+    if (!canSubmit || submitting) return;
+    setSubmitError(null);
+
     if (isWithdrawalUnlocked) {
-      onRecordAttempt(numericAmount);
+      setSubmitting(true);
+      try {
+        await onRecordAttempt(numericAmount);
+      } catch (error) {
+        const rawMessage = error instanceof Error ? error.message.trim() : '';
+        const friendly =
+          rawMessage && !rawMessage.startsWith('{') && !rawMessage.startsWith('Firebase:')
+            ? rawMessage
+            : 'Imeshindwa kutuma ombi la kutoa pesa kwa sasa. Tafadhali jaribu tena.';
+        setSubmitError(friendly);
+        return;
+      } finally {
+        setSubmitting(false);
+      }
     } else {
       voice.primeForAutoplay();
       void loadVoiceTutorialUrl(WITHDRAW_INACTIVE_VOICE).catch(() => {});
     }
+
+    setSubmittedAmount(numericAmount);
     setStep('processing');
     timerRef.current = window.setTimeout(() => {
       setStep('warning');
@@ -261,7 +286,7 @@ export function WithdrawModal({
                           inputMode="numeric"
                           min={MIN_WITHDRAW_TSH}
                           value={amountInput}
-                          onChange={(e) => setAmountInput(e.target.value)}
+                          onChange={(e) => updateAmountInput(e.target.value)}
                           placeholder={String(MIN_WITHDRAW_TSH)}
                           className="w-full min-w-0 bg-transparent text-right font-mono text-3xl font-bold tracking-tight text-[#0A192F] outline-none tabular-nums placeholder:text-slate-300"
                           autoFocus
@@ -285,7 +310,7 @@ export function WithdrawModal({
                                 Kiwango cha juu unachoweza kutoa ni{' '}
                                 <button
                                   type="button"
-                                  onClick={() => setAmountInput(String(maxWithdrawablePayout))}
+                                  onClick={() => updateAmountInput(String(maxWithdrawablePayout))}
                                   className="font-extrabold text-[#155EEF] underline hover:text-[#1049C5]"
                                 >
                                   {formatTsh(maxWithdrawablePayout)}
@@ -311,7 +336,7 @@ export function WithdrawModal({
                           transition={OS_SPRING_CONTROL}
                           key={preset}
                           type="button"
-                          onClick={() => setAmountInput(String(preset))}
+                          onClick={() => updateAmountInput(String(preset))}
                           className="transform-gpu rounded-xl border border-[#D5E0F0] bg-[#F4F7FC] py-2 font-mono text-xs font-semibold text-[#0A192F] transition-colors hover:border-[#9AB3DA] hover:bg-[#E7EEF9] tabular-nums"
                         >
                           {(preset / 1000).toFixed(0)}k
@@ -327,7 +352,7 @@ export function WithdrawModal({
                             : balance <= 0
                         }
                         onClick={() =>
-                          setAmountInput(
+                          updateAmountInput(
                             String(
                               maxWithdrawablePayout >= MIN_WITHDRAW_TSH
                                 ? maxWithdrawablePayout
@@ -414,16 +439,33 @@ export function WithdrawModal({
                       )}
                     </div>
 
+                    {submitError && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800"
+                      >
+                        <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-600" aria-hidden="true" />
+                        <span>{submitError}</span>
+                      </div>
+                    )}
+
                     <motion.button
                       whileTap={OS_TAP}
                       transition={OS_SPRING_CONTROL}
                       type="submit"
-                      disabled={!canSubmit}
-                      className="transform-gpu flex min-h-12 w-full items-center justify-center rounded-2xl bg-[#155EEF] px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1049C5] disabled:cursor-not-allowed disabled:opacity-45"
+                      disabled={!canSubmit || submitting}
+                      className="transform-gpu flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#155EEF] px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#1049C5] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      {liveCalc && !isExceedingBalance
-                        ? `Toa ${formatTsh(liveCalc.payoutAmount)} (Katwa ${formatTsh(liveCalc.totalDeducted)})`
-                        : 'Toa Pesa Sasa'}
+                      {submitting ? (
+                        <>
+                          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                          <span>Inatuma ombi...</span>
+                        </>
+                      ) : liveCalc && !isExceedingBalance ? (
+                        `Toa ${formatTsh(liveCalc.payoutAmount)} (Katwa ${formatTsh(liveCalc.totalDeducted)})`
+                      ) : (
+                        'Toa Pesa Sasa'
+                      )}
                     </motion.button>
                   </form>
                 )}

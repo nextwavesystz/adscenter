@@ -449,6 +449,7 @@ export function useMemberSession(options?: {
         setTeamByLevel({ l1: [], l2: [], l3: [] });
         setQuotaExceeded(false);
         teamLoadedForUidRef.current = null;
+        lastTeamTabFetchAtRef.current = 0;
         claimingIdsRef.current.clear();
         setProfileLoading(false);
       } else {
@@ -583,19 +584,28 @@ export function useMemberSession(options?: {
       }
     }
 
-    const nextL2 = r2.status === 'fulfilled' ? mapTeamSnap(r2.value.docs, 2) : [];
-    const nextL3 = r3.status === 'fulfilled' ? mapTeamSnap(r3.value.docs, 3) : [];
+    const nextL2 = r2.status === 'fulfilled' ? mapTeamSnap(r2.value.docs, 2) : null;
+    const nextL3 = r3.status === 'fulfilled' ? mapTeamSnap(r3.value.docs, 3) : null;
     const nextL1 =
       includeL1 && r1.status === 'fulfilled' && r1.value
         ? mapTeamSnap(r1.value.docs, 1)
         : null;
 
+    if (nextL1 === null && nextL2 === null && nextL3 === null) {
+      return;
+    }
+
     setTeamByLevel((prev) => ({
       l1: nextL1 ?? prev.l1,
-      l2: nextL2,
-      l3: nextL3,
+      l2: nextL2 ?? prev.l2,
+      l3: nextL3 ?? prev.l3,
     }));
-    writeMemberAuxCache(uid, { l2: nextL2, l3: nextL3 });
+    const cachePatch: Partial<MemberAuxCachePayload> = {};
+    if (nextL2 !== null) cachePatch.l2 = nextL2;
+    if (nextL3 !== null) cachePatch.l3 = nextL3;
+    if (nextL2 !== null || nextL3 !== null) {
+      writeMemberAuxCache(uid, cachePatch);
+    }
   }, []);
 
   // Single lightweight live profile listener + delayed getDoc fallback so opening account never wastes double reads
@@ -617,7 +627,9 @@ export function useMemberSession(options?: {
       l2: cachedAux?.l2 ?? [],
       l3: cachedAux?.l3 ?? [],
     });
-    teamLoadedForUidRef.current = cachedAux?.l2 || cachedAux?.l3 ? effectiveUid : null;
+    teamLoadedForUidRef.current = cachedAux?.l2 && cachedAux?.l3 ? effectiveUid : null;
+    lastTeamTabFetchAtRef.current =
+      cachedAux?.l2 && cachedAux?.l3 ? cachedAux.cachedAt : 0;
     lastCommissionSumRef.current = null;
 
     const userPath = `users/${effectiveUid}`;
@@ -1088,6 +1100,17 @@ export function useMemberSession(options?: {
         });
         setProfileLoading(false);
       } catch (error) {
+        if (isFirestoreQuotaError(error)) {
+          setQuotaExceeded(true);
+          throw new Error(
+            'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
+          );
+        }
+        if (isFirestoreUnavailableError(error)) {
+          throw new Error(
+            'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
+          );
+        }
         handleFirestoreError(error, OperationType.CREATE, userPath);
       }
     },
@@ -1250,6 +1273,17 @@ export function useMemberSession(options?: {
           ...(profile.activationStatus !== 'active' ? { packageId: payload.packageId } : {}),
         });
       } catch (error) {
+        if (isFirestoreQuotaError(error)) {
+          setQuotaExceeded(true);
+          throw new Error(
+            'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
+          );
+        }
+        if (isFirestoreUnavailableError(error)) {
+          throw new Error(
+            'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
+          );
+        }
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
@@ -1270,6 +1304,17 @@ export function useMemberSession(options?: {
         });
         await syncTeamMemberFields(auth.currentUser.uid, { packageId });
       } catch (error) {
+        if (isFirestoreQuotaError(error)) {
+          setQuotaExceeded(true);
+          throw new Error(
+            'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
+          );
+        }
+        if (isFirestoreUnavailableError(error)) {
+          throw new Error(
+            'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
+          );
+        }
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
@@ -1293,6 +1338,17 @@ export function useMemberSession(options?: {
             updatedAt: serverTimestamp(),
           });
         } catch (error) {
+          if (isFirestoreQuotaError(error)) {
+            setQuotaExceeded(true);
+            throw new Error(
+              'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
+            );
+          }
+          if (isFirestoreUnavailableError(error)) {
+            throw new Error(
+              'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
+            );
+          }
           handleFirestoreError(error, OperationType.UPDATE, userPath);
         }
         return;
@@ -1310,6 +1366,17 @@ export function useMemberSession(options?: {
           activationStatus: 'pending_payment',
         });
       } catch (error) {
+        if (isFirestoreQuotaError(error)) {
+          setQuotaExceeded(true);
+          throw new Error(
+            'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
+          );
+        }
+        if (isFirestoreUnavailableError(error)) {
+          throw new Error(
+            'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
+          );
+        }
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
@@ -1397,6 +1464,17 @@ export function useMemberSession(options?: {
           packageId: paidPkg,
         });
       } catch (error) {
+        if (isFirestoreQuotaError(error)) {
+          setQuotaExceeded(true);
+          throw new Error(
+            'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
+          );
+        }
+        if (isFirestoreUnavailableError(error)) {
+          throw new Error(
+            'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
+          );
+        }
         handleFirestoreError(error, OperationType.WRITE, userPath);
       }
     },
@@ -1422,6 +1500,14 @@ export function useMemberSession(options?: {
             updatedAt: serverTimestamp(),
           });
         } catch (error) {
+          if (isFirestoreQuotaError(error)) {
+            setQuotaExceeded(true);
+            console.warn('Firestore daily quota exceeded while crediting video reward.');
+            return;
+          }
+          if (isFirestoreUnavailableError(error)) {
+            return;
+          }
           handleFirestoreError(error, OperationType.UPDATE, userPath);
         }
         return;
@@ -1505,6 +1591,11 @@ export function useMemberSession(options?: {
               'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
             );
           }
+          if (isFirestoreUnavailableError(error)) {
+            throw new Error(
+              'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
+            );
+          }
           handleFirestoreError(error, OperationType.WRITE, batchPath);
         }
         return;
@@ -1570,7 +1661,17 @@ export function useMemberSession(options?: {
     if (!uid || quotaExceeded || profile?.activationStatus !== 'active') return;
     clearMemberAuxCache(uid);
     lastTeamTabFetchAtRef.current = Date.now();
-    await fetchTeamData(uid, true);
+    try {
+      await fetchTeamData(uid, true);
+    } catch (error) {
+      if (isFirestoreQuotaError(error)) {
+        setQuotaExceeded(true);
+        return;
+      }
+      if (!isFirestoreUnavailableError(error)) {
+        console.error('Failed to refresh team data:', error);
+      }
+    }
   }, [effectiveUid, quotaExceeded, profile?.activationStatus, fetchTeamData]);
 
   const logout = useCallback(async () => {

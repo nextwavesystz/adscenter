@@ -98,7 +98,13 @@ function findBestMemberMatch(
   rec: AdminTillSmsRecord,
   members: MemberProfile[],
 ): { member: MemberProfile; reason: string } | null {
-  if (!rec.parsed.isIncomingPayment || !rec.parsed.packageId || members.length === 0) {
+  if (
+    rec.isSimulation ||
+    !rec.parsed.isIncomingPayment ||
+    !rec.parsed.packageId ||
+    (rec.parsed.amount ?? 0) < 20000 ||
+    members.length === 0
+  ) {
     return null;
   }
 
@@ -381,8 +387,13 @@ export function AdminTillSmsPanel({
       });
       const data = (await res.json().catch(() => ({}))) as {
         records?: AdminTillSmsRecord[];
+        error?: string;
       };
-      if (res.ok && Array.isArray(data.records)) {
+      if (!res.ok) {
+        onNotify('err', data.error || 'Imeshindwa kubadili hali ya SMS.');
+        return;
+      }
+      if (Array.isArray(data.records)) {
         setRecords(data.records);
       }
     } catch {
@@ -394,7 +405,15 @@ export function AdminTillSmsPanel({
     rec: AdminTillSmsRecord,
     matchedMember: MemberProfile,
   ) => {
-    if (!rec.parsed.packageId) return;
+    if (
+      rec.isSimulation ||
+      !rec.parsed.isIncomingPayment ||
+      !rec.parsed.packageId ||
+      (rec.parsed.amount ?? 0) < 20000
+    ) {
+      onNotify('err', 'SMS hii haikidhi kigezo cha malipo kamili (TSh 20,000+ na si jaribio).');
+      return;
+    }
     const token = rec.parsed.receiptCode || rec.parsed.transId || rec.id;
     const orderId = `TILL_AUTO_${token.replace(/[^A-Z0-9]/gi, '').toUpperCase()}`.slice(0, 64);
 
@@ -421,10 +440,20 @@ export function AdminTillSmsPanel({
       });
       const claimData = (await claimRes.json().catch(() => ({}))) as {
         records?: AdminTillSmsRecord[];
+        error?: string;
       };
-      if (claimRes.ok && Array.isArray(claimData.records)) {
+      if (!claimRes.ok) {
+        onNotify(
+          'err',
+          claimData.error || 'Akaunti imewashwa lakini imeshindwa kufunga SMS kwenye foleni.',
+        );
+        return;
+      }
+      if (Array.isArray(claimData.records)) {
         setRecords(claimData.records);
       }
+    } catch {
+      onNotify('err', 'Hitilafu ya mtandao wakati wa kufunga SMS ya malipo.');
     } finally {
       setActivatingId(null);
     }
@@ -963,20 +992,32 @@ export function AdminTillSmsPanel({
                                   <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">
                                     Imepuuzwa
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleToggleRecordStatus(rec.id, 'unmatched')}
-                                    className="text-[10px] font-bold text-[#155EEF] hover:underline"
-                                  >
-                                    Rudisha
-                                  </button>
+                                  {!rec.isSimulation &&
+                                  rec.parsed.isIncomingPayment &&
+                                  (rec.parsed.amount ?? 0) >= 20000 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleToggleRecordStatus(rec.id, 'unmatched')}
+                                      className="text-[10px] font-bold text-[#155EEF] hover:underline"
+                                    >
+                                      Rudisha
+                                    </button>
+                                  ) : (
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      {rec.isSimulation ? 'Jaribio' : 'Chini ya 20,000/='}
+                                    </span>
+                                  )}
                                 </>
                               )}
                             </div>
                           </div>
 
                           {/* Matched waiting member 1-click activation bar */}
-                          {matched && rec.status === 'unmatched' && rec.parsed.packageId && (
+                          {matched &&
+                            rec.status === 'unmatched' &&
+                            !rec.isSimulation &&
+                            rec.parsed.packageId &&
+                            (rec.parsed.amount ?? 0) >= 20000 && (
                             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-50 px-2.5 py-2 ring-1 ring-emerald-200/80">
                               <div className="text-[11px] text-emerald-950">
                                 <span className="font-bold text-emerald-800">

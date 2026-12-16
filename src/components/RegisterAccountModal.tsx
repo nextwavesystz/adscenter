@@ -253,7 +253,6 @@ export function RegisterAccountModal({
   const [emailInput, setEmailInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
   const [password, setPassword] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [selectedPkg, setSelectedPkg] = useState<PackageId>('pro');
 
@@ -353,7 +352,6 @@ export function RegisterAccountModal({
       setUsername(seedHandle.length >= 3 ? seedHandle : `${seedHandle}255`);
       setEmailInput(defaultEmail?.trim() || '');
       setPhoneInput('');
-      setInviteCode(cleanCapturedRef);
       setSelectedPkg('pro');
       setEditingProfile(false);
       setFormError(null);
@@ -363,7 +361,6 @@ export function RegisterAccountModal({
       setEmailInput('');
       setPhoneInput('');
       setPassword('');
-      setInviteCode(cleanCapturedRef);
       if (hasLockedInvite) {
         setAuthTab('register');
       }
@@ -416,7 +413,7 @@ export function RegisterAccountModal({
     const trimmedName = fullName.trim();
     const cleanUser = normalizeUsername(username);
     const normalizedPhone = normalizeTzPhone(phoneInput);
-    const cleanInvite = normalizeUsername(cleanCapturedRef || inviteCode);
+    const cleanInvite = cleanCapturedRef;
 
     if (trimmedName.length < 2) {
       setFormError('Tafadhali weka jina lako kamili (angalau herufi 2).');
@@ -542,6 +539,16 @@ export function RegisterAccountModal({
     [checkoutTargetPkg],
   );
 
+  const formatMutationError = (error: unknown, fallback: string): string => {
+    if (error instanceof Error && error.message) {
+      const trimmed = error.message.trim();
+      if (trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('Firebase:')) {
+        return trimmed;
+      }
+    }
+    return fallback;
+  };
+
   const handleVerifyTillPayment = async () => {
     if (!profile || !checkoutTargetPkg || !checkoutTargetPackage) return;
     setPayLoading(true);
@@ -564,6 +571,7 @@ export function RegisterAccountModal({
         verified?: boolean;
         orderId?: string;
         receiptCode?: string;
+        amount?: number | null;
         error?: string;
       };
 
@@ -573,6 +581,12 @@ export function RegisterAccountModal({
       }
 
       if (data.verified && data.orderId) {
+        if (typeof data.amount === 'number' && data.amount < checkoutTargetPackage.priceTsh) {
+          setPayError(
+            `Kiasi kilicholipwa (TSh ${data.amount.toLocaleString('en-US')}/=) hakitoshi kuwasha kifurushi cha ${checkoutTargetPackage.name} (TSh ${checkoutTargetPackage.priceTsh.toLocaleString('en-US')}/=).`,
+          );
+          return;
+        }
         await onActivated(data.orderId, checkoutTargetPkg);
         setUpgradeTargetPkg(null);
         setTillReference('');
@@ -590,8 +604,13 @@ export function RegisterAccountModal({
       setPayMessage(
         `Uthibitisho (${pendingOrderId}) umepokelewa! Kama tayari umelipa TSh ${checkoutTargetPackage.priceTsh.toLocaleString('en-US')}/= kwenda 61251618, akaunti itawashwa punde baada ya uhakiki.`,
       );
-    } catch {
-      setPayError('Tatizo la mtandao wakati wa kuhakiki malipo. Jaribu tena.');
+    } catch (error) {
+      setPayError(
+        formatMutationError(
+          error,
+          'Tatizo la mtandao wakati wa kuhakiki malipo. Jaribu tena.',
+        ),
+      );
     } finally {
       setPayLoading(false);
     }
@@ -696,8 +715,13 @@ export function RegisterAccountModal({
         data.message ||
           `Ombi la malipo limetumwa kwenye namba ${formatDisplayPhone(targetMsisdn)}. Ingiza namba yako ya siri (PIN) kukamilisha — itathibitisha moja kwa moja.`,
       );
-    } catch {
-      setPayError('Tatizo la mtandao wakati wa kuwasiliana na seva ya malipo.');
+    } catch (error) {
+      setPayError(
+        formatMutationError(
+          error,
+          'Tatizo la mtandao wakati wa kuwasiliana na seva ya malipo.',
+        ),
+      );
     } finally {
       setPayLoading(false);
     }
@@ -727,9 +751,17 @@ export function RegisterAccountModal({
           verified?: boolean;
           orderId?: string;
           receiptCode?: string;
+          amount?: number | null;
           error?: string;
         };
+        const expectedPkg = getPackageById(targetPkg);
         if (data.verified && data.orderId) {
+          if (typeof data.amount === 'number' && data.amount < expectedPkg.priceTsh) {
+            setPayError(
+              `Kiasi kilicholipwa (TSh ${data.amount.toLocaleString('en-US')}/=) hakitoshi kuwasha kifurushi cha ${expectedPkg.name} (TSh ${expectedPkg.priceTsh.toLocaleString('en-US')}/=).`,
+            );
+            return;
+          }
           await onActivated(data.orderId, targetPkg);
           setUpgradeTargetPkg(null);
           setTillReference('');
@@ -744,11 +776,14 @@ export function RegisterAccountModal({
         return;
       }
 
+      const targetPkg = checkoutTargetPkg ?? profile.packageId;
+      const expectedPkg = getPackageById(targetPkg);
       const res = await fetch(
         `/api/selcom/order-status?orderId=${encodeURIComponent(profile.lastOrderId)}`,
       );
       const data = (await res.json().catch(() => ({}))) as {
         status?: string;
+        amount?: number | null;
         error?: string;
       };
 
@@ -758,15 +793,26 @@ export function RegisterAccountModal({
       }
 
       if (data.status === 'COMPLETED') {
-        await onActivated(profile.lastOrderId, checkoutTargetPkg ?? profile.packageId);
+        if (typeof data.amount === 'number' && data.amount < expectedPkg.priceTsh) {
+          setPayError(
+            `Kiasi cha oda (TSh ${data.amount.toLocaleString('en-US')}/=) ni chini ya bei ya kifurushi (${expectedPkg.priceTsh.toLocaleString('en-US')}/=).`,
+          );
+          return;
+        }
+        await onActivated(profile.lastOrderId, targetPkg);
         setUpgradeTargetPkg(null);
         setGatewayCheckoutUrl(null);
         setPayMessage('Malipo yamethibitishwa! Akaunti yako imewashwa.');
       } else {
         setPayMessage(`Hali ya malipo: ${data.status || 'PENDING'} — kamilisha kwenye simu yako.`);
       }
-    } catch {
-      setPayError('Imeshindwa kuwasiliana na seva kukagua malipo.');
+    } catch (error) {
+      setPayError(
+        formatMutationError(
+          error,
+          'Imeshindwa kuwasiliana na seva kukagua malipo.',
+        ),
+      );
     } finally {
       setCheckingStatus(false);
     }
@@ -807,16 +853,36 @@ export function RegisterAccountModal({
         const res = await fetch(
           `/api/selcom/order-status?orderId=${encodeURIComponent(orderId)}`,
         );
-        const data = (await res.json().catch(() => ({}))) as { status?: string };
+        const data = (await res.json().catch(() => ({}))) as {
+          status?: string;
+          amount?: number | null;
+        };
         if (cancelled) return;
 
         if (res.ok && data.status === 'COMPLETED') {
+          const expectedPkg = getPackageById(targetPkg);
+          if (typeof data.amount === 'number' && data.amount < expectedPkg.priceTsh) {
+            setAutoPollingSelcom(false);
+            setPayError(
+              `Kiasi cha malipo (TSh ${data.amount.toLocaleString('en-US')}/=) hakitoshi kuwasha kifurushi cha ${expectedPkg.name} (TSh ${expectedPkg.priceTsh.toLocaleString('en-US')}/=).`,
+            );
+            return;
+          }
           setAutoPollingSelcom(false);
           setPayError(null);
           setGatewayCheckoutUrl(null);
-          await onActivatedRef.current(orderId, targetPkg);
-          setUpgradeTargetPkg(null);
-          setPayMessage('Malipo yamethibitishwa moja kwa moja! Akaunti yako imewashwa.');
+          try {
+            await onActivatedRef.current(orderId, targetPkg);
+            setUpgradeTargetPkg(null);
+            setPayMessage('Malipo yamethibitishwa moja kwa moja! Akaunti yako imewashwa.');
+          } catch (activationErr) {
+            setPayError(
+              formatMutationError(
+                activationErr,
+                'Malipo yamekamilika lakini imeshindwa kuwasha akaunti kwa muda. Bonyeza Kagua Malipo kujaribu tena.',
+              ),
+            );
+          }
           return;
         }
 
@@ -1309,7 +1375,20 @@ export function RegisterAccountModal({
                               <button
                                 key={pkg.id}
                                 type="button"
-                                onClick={() => void onUpdatePackage(pkg.id)}
+                                onClick={async () => {
+                                  setPayError(null);
+                                  setPayMessage(null);
+                                  try {
+                                    await onUpdatePackage(pkg.id);
+                                  } catch (error) {
+                                    setPayError(
+                                      formatMutationError(
+                                        error,
+                                        'Imeshindwa kubadili package kwa sasa. Tafadhali jaribu tena.',
+                                      ),
+                                    );
+                                  }
+                                }}
                                 className={`relative min-h-[44px] rounded-[14px] px-2 py-2 text-center transition-colors ${
                                   selected
                                     ? 'text-[#0A192F]'
@@ -2318,31 +2397,27 @@ export function RegisterAccountModal({
                             </span>
                           </div>
                         ) : (
-                          <label
-                            htmlFor="reg-invite"
-                            className={`flex min-h-[56px] items-center gap-3.5 px-4 py-2.5 focus-within:bg-[#F8FAFF] ${
+                          <div
+                            className={`flex min-h-[56px] items-center gap-3.5 bg-[#F8FAFF] px-4 py-2.5 ${
                               !needsProfileSetup ? 'border-b border-slate-100' : ''
                             }`}
                           >
                             <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#EEF3FC] text-[#155EEF]">
-                              <Users className="size-4" aria-hidden="true" />
+                              <ShieldCheck className="size-4" aria-hidden="true" />
                             </span>
                             <div className="min-w-0 flex-1">
                               <span className="block text-[11px] font-semibold text-slate-500">
-                                Username ya Aliyekualika (Hiari)
+                                Usajili Kupitia Link ya Mfumo (System)
                               </span>
-                              <input
-                                id="reg-invite"
-                                type="text"
-                                autoCapitalize="none"
-                                autoCorrect="off"
-                                value={inviteCode}
-                                onChange={(e) => setInviteCode(normalizeUsername(e.target.value))}
-                                placeholder="Mfano: demo30 (kama umealikwa)"
-                                className="mt-0.5 w-full bg-transparent font-mono text-[15px] font-semibold text-[#0A192F] outline-none placeholder:font-sans placeholder:font-normal placeholder:text-slate-400"
-                              />
+                              <p className="mt-0.5 truncate font-mono text-[15px] font-bold text-[#0A192F]">
+                                Mfumo Mkuu · Direct
+                              </p>
                             </div>
-                          </label>
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#E6EEFE] px-2.5 py-1 text-[11px] font-bold text-[#155EEF]">
+                              <Lock className="size-3" aria-hidden="true" />
+                              <span>Imefungwa</span>
+                            </span>
+                          </div>
                         ))}
 
                       {/* Password */}

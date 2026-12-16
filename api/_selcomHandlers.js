@@ -164,7 +164,11 @@ export async function handleSelcomOrderStatus(req, res) {
       return;
     }
 
-    res.status(200).json({ orderId, status: statusCheck.paymentStatus || 'PENDING' });
+    res.status(200).json({
+      orderId,
+      status: statusCheck.paymentStatus || 'PENDING',
+      amount: statusCheck.amount ?? null,
+    });
   } catch {
     res.status(500).json({ error: 'Imeshindwa kukagua hali ya malipo.' });
   }

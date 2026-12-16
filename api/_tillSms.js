@@ -158,33 +158,41 @@ const CODE_STOPWORDS = new Set([
   'TRANSID',
 ]);
 
+function extractEarliestAmount(segment) {
+  const amountPatterns = [
+    /(?:tzs|tsh|shs?)\.?\s*([0-9][0-9,]{2,10})(?:\.\d{1,2})?/gi,
+    /([0-9][0-9,]{2,10})(?:\.\d{1,2})?\s*(?:\/=|tzs|tsh)\b/gi,
+    /(?:kiasi|amount)\s*[:=-]?\s*(?:tzs|tsh|shs?)?\.?\s*([0-9][0-9,]{2,10})/gi,
+  ];
+  let best = null;
+  for (const pattern of amountPatterns) {
+    for (const m of segment.matchAll(pattern)) {
+      if (!m?.[1] || typeof m.index !== 'number') continue;
+      const parsedInt = Number(m[1].replace(/,/g, ''));
+      if (
+        Number.isFinite(parsedInt) &&
+        parsedInt >= 100 &&
+        String(parsedInt) !== SELCOM_TILL_NUMBER
+      ) {
+        if (!best || m.index < best.index) {
+          best = { index: m.index, amount: Math.round(parsedInt) };
+        }
+      }
+    }
+  }
+  return best ? best.amount : null;
+}
+
 export function parseTillPaymentSms(rawMessage, sender = '') {
   const normalizedMsg = String(rawMessage || '').replace(/\s+/g, ' ').trim();
   const combinedSource = `${sender} ${normalizedMsg}`;
 
   const headPart =
-    normalizedMsg.split(/\b(?:salio(?:\s+jipya)?|new\s+balance|current\s+balance)\b/i)[0] ||
-    normalizedMsg;
+    normalizedMsg.split(
+      /\b(?:salio(?:\s+\w+){0,2}|new\s+(?:[a-z0-9-]+\s+){0,3}balance|current\s+balance|available\s+balance|balance\s*[:=-]?|bal\s*[:=-]?|makato|tozo|fee|commission)\b/i,
+    )[0] || normalizedMsg;
 
-  let amount = null;
-  const amountPatterns = [
-    /(?:tzs|tsh|shs?)\.?\s*([0-9][0-9,]{2,10})(?:\.\d{1,2})?/i,
-    /([0-9][0-9,]{2,10})(?:\.\d{1,2})?\s*(?:\/=|tzs|tsh)\b/i,
-    /(?:kiasi|amount)\s*[:=-]?\s*(?:tzs|tsh|shs?)?\.?\s*([0-9][0-9,]{2,10})/i,
-  ];
-  for (const segment of [headPart, normalizedMsg]) {
-    for (const pattern of amountPatterns) {
-      const m = segment.match(pattern);
-      if (m?.[1]) {
-        const parsedInt = Number(m[1].replace(/,/g, ''));
-        if (Number.isFinite(parsedInt) && parsedInt >= 1000 && String(parsedInt) !== SELCOM_TILL_NUMBER) {
-          amount = Math.round(parsedInt);
-          break;
-        }
-      }
-    }
-    if (amount !== null) break;
-  }
+  const amount = extractEarliestAmount(headPart);
 
   let packageId = null;
   if (amount !== null) {
@@ -282,11 +290,20 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
       normalizedMsg,
     );
   const hasFailureOrOutgoing =
-    /(?:imeshindwa|failed|reversed|imerudishwa|cancelled|umemtumia|umetuma)/i.test(normalizedMsg) &&
-    !/(?:umepokea|received|imepokelewa|61251618|nextwave)/i.test(normalizedMsg);
+    /(?:imeshindwa|failed|reversed|imerudishwa|refund|cancelled|umemtumia|umetuma|umetolewa|withdrawn|kutolewa)/i.test(
+      normalizedMsg,
+    );
+  const tillMention = normalizedMsg.match(
+    /\b(?:merchant#?|lipa\s*namba|till(?:\s*no)?)\s*[:.#-]?\s*(\d{5,10})\b/i,
+  );
+  const isWrongTill = Boolean(tillMention?.[1] && tillMention[1] !== SELCOM_TILL_NUMBER);
 
   const isIncomingPayment = Boolean(
-    amount && amount >= PACKAGE_PRICES.starter && hasPositiveKeyword && !hasFailureOrOutgoing,
+    amount !== null &&
+      amount >= PACKAGE_PRICES.starter &&
+      hasPositiveKeyword &&
+      !hasFailureOrOutgoing &&
+      !isWrongTill,
   );
 
   return {
@@ -427,8 +444,11 @@ export function matchAndClaimTillPayment(params) {
   const profileLocalPhone = params.payerPhone ? toLocalTzPhoneDigits(params.payerPhone) : null;
 
   const matchIdx = store.records.findIndex((r) => {
-    if (r.status !== 'unmatched' || !r.parsed.isIncomingPayment) return false;
-    if ((r.parsed.amount ?? 0) < expectedAmount) return false;
+    if (r.status !== 'unmatched' || !r.parsed.isIncomingPayment || r.isSimulation) return false;
+    const recordAmount = Number(r.parsed.amount ?? 0);
+    if (!Number.isFinite(recordAmount) || recordAmount < expectedAmount || recordAmount < PACKAGE_PRICES.starter) {
+      return false;
+    }
 
     const recordReceipt = r.parsed.receiptCode ? normalizeRefToken(r.parsed.receiptCode) : '';
     const recordTransNorm = r.parsed.transId ? normalizeRefToken(r.parsed.transId) : '';
@@ -440,19 +460,14 @@ export function matchAndClaimTillPayment(params) {
       cleanRef,
       pastedParsed?.receiptCode ? normalizeRefToken(pastedParsed.receiptCode) : '',
       pastedParsed?.transId ? normalizeRefToken(pastedParsed.transId) : '',
-    ].filter((t) => t.length >= 5);
+    ].filter((t) => t.length >= 6);
 
     const tokenMatched = candidateTokens.some(
       (tok) =>
-        (recordReceipt &&
-          (recordReceipt === tok ||
-            (tok.length >= 7 && recordReceipt.includes(tok)) ||
-            (recordReceipt.length >= 7 && tok.includes(recordReceipt)))) ||
+        (recordReceipt && recordReceipt === tok) ||
         (recordTransNorm &&
-          (recordTransNorm === tok ||
-            recordTransNorm.endsWith(tok) ||
-            (tok.length >= 7 && recordTransNorm.includes(tok)))) ||
-        (recordTransTail.length >= 5 && recordTransTail === tok),
+          (recordTransNorm === tok || (tok.length >= 10 && recordTransNorm.endsWith(tok)))) ||
+        (recordTransTail.length >= 6 && recordTransTail === tok),
     );
 
     const exactPhoneMatched =
@@ -460,15 +475,28 @@ export function matchAndClaimTillPayment(params) {
       ((Boolean(refMsisdn) && r.parsed.payerPhone === refMsisdn) ||
         (Boolean(profileMsisdn) && r.parsed.payerPhone === profileMsisdn));
 
-    const maskedPhoneMatched =
-      phoneMatchesMasked(refLocalPhone, r.parsed.maskedPhone) ||
-      phoneMatchesMasked(profileLocalPhone, r.parsed.maskedPhone);
+    const maskedRefMatched = phoneMatchesMasked(refLocalPhone, r.parsed.maskedPhone);
+    const maskedProfileMatched = phoneMatchesMasked(profileLocalPhone, r.parsed.maskedPhone);
+    const maskedPhoneMatched = maskedRefMatched || maskedProfileMatched;
 
-    const nameMatched =
-      payerNameMatches(rawInput, r.parsed.payerName) ||
-      (!rawInput && payerNameMatches(params.fullName, r.parsed.payerName));
+    if (!rawInput) {
+      return (
+        exactPhoneMatched ||
+        (maskedProfileMatched && payerNameMatches(params.fullName, r.parsed.payerName))
+      );
+    }
 
-    return tokenMatched || exactPhoneMatched || maskedPhoneMatched || nameMatched;
+    const typedNameMatched = payerNameMatches(rawInput, r.parsed.payerName);
+    const profileNameMatched = payerNameMatches(params.fullName, r.parsed.payerName);
+
+    const strictMaskedMatch =
+      maskedPhoneMatched &&
+      (maskedRefMatched || typedNameMatched || profileNameMatched);
+
+    const strictTypedNameMatch =
+      typedNameMatched && (!r.parsed.maskedPhone || !refLocalPhone || maskedRefMatched);
+
+    return tokenMatched || exactPhoneMatched || strictMaskedMatch || strictTypedNameMatch;
   });
 
   if (matchIdx === -1) {
@@ -501,13 +529,22 @@ export function matchAndClaimTillPayment(params) {
 export function setTillSmsRecordStatus(id, status) {
   const store = readStoreFile();
   const idx = store.records.findIndex((r) => r.id === id);
-  if (idx === -1) return false;
+  if (idx === -1) return { ok: false, reason: 'not_found' };
+  const target = store.records[idx];
+  if (
+    status === 'unmatched' &&
+    (!target.parsed?.isIncomingPayment ||
+      Number(target.parsed?.amount ?? 0) < PACKAGE_PRICES.starter ||
+      target.isSimulation)
+  ) {
+    return { ok: false, reason: 'invalid_amount' };
+  }
   store.records[idx] = {
-    ...store.records[idx],
+    ...target,
     status,
   };
   writeStoreFile(store);
-  return true;
+  return { ok: true };
 }
 
 export function markTillSmsRecordClaimed(params) {
@@ -640,8 +677,11 @@ export async function matchAndClaimTillPaymentAsync(params) {
   const profileLocalPhone = params.payerPhone ? toLocalTzPhoneDigits(params.payerPhone) : null;
 
   const matchIdx = store.records.findIndex((r) => {
-    if (r.status !== 'unmatched' || !r.parsed.isIncomingPayment) return false;
-    if ((r.parsed.amount ?? 0) < expectedAmount) return false;
+    if (r.status !== 'unmatched' || !r.parsed.isIncomingPayment || r.isSimulation) return false;
+    const recordAmount = Number(r.parsed.amount ?? 0);
+    if (!Number.isFinite(recordAmount) || recordAmount < expectedAmount || recordAmount < PACKAGE_PRICES.starter) {
+      return false;
+    }
 
     const recordReceipt = r.parsed.receiptCode ? normalizeRefToken(r.parsed.receiptCode) : '';
     const recordTransNorm = r.parsed.transId ? normalizeRefToken(r.parsed.transId) : '';
@@ -653,19 +693,14 @@ export async function matchAndClaimTillPaymentAsync(params) {
       cleanRef,
       pastedParsed?.receiptCode ? normalizeRefToken(pastedParsed.receiptCode) : '',
       pastedParsed?.transId ? normalizeRefToken(pastedParsed.transId) : '',
-    ].filter((t) => t.length >= 5);
+    ].filter((t) => t.length >= 6);
 
     const tokenMatched = candidateTokens.some(
       (tok) =>
-        (recordReceipt &&
-          (recordReceipt === tok ||
-            (tok.length >= 7 && recordReceipt.includes(tok)) ||
-            (recordReceipt.length >= 7 && tok.includes(recordReceipt)))) ||
+        (recordReceipt && recordReceipt === tok) ||
         (recordTransNorm &&
-          (recordTransNorm === tok ||
-            recordTransNorm.endsWith(tok) ||
-            (tok.length >= 7 && recordTransNorm.includes(tok)))) ||
-        (recordTransTail.length >= 5 && recordTransTail === tok),
+          (recordTransNorm === tok || (tok.length >= 10 && recordTransNorm.endsWith(tok)))) ||
+        (recordTransTail.length >= 6 && recordTransTail === tok),
     );
 
     const exactPhoneMatched =
@@ -673,15 +708,28 @@ export async function matchAndClaimTillPaymentAsync(params) {
       ((Boolean(refMsisdn) && r.parsed.payerPhone === refMsisdn) ||
         (Boolean(profileMsisdn) && r.parsed.payerPhone === profileMsisdn));
 
-    const maskedPhoneMatched =
-      phoneMatchesMasked(refLocalPhone, r.parsed.maskedPhone) ||
-      phoneMatchesMasked(profileLocalPhone, r.parsed.maskedPhone);
+    const maskedRefMatched = phoneMatchesMasked(refLocalPhone, r.parsed.maskedPhone);
+    const maskedProfileMatched = phoneMatchesMasked(profileLocalPhone, r.parsed.maskedPhone);
+    const maskedPhoneMatched = maskedRefMatched || maskedProfileMatched;
 
-    const nameMatched =
-      payerNameMatches(rawInput, r.parsed.payerName) ||
-      (!rawInput && payerNameMatches(params.fullName, r.parsed.payerName));
+    if (!rawInput) {
+      return (
+        exactPhoneMatched ||
+        (maskedProfileMatched && payerNameMatches(params.fullName, r.parsed.payerName))
+      );
+    }
 
-    return tokenMatched || exactPhoneMatched || maskedPhoneMatched || nameMatched;
+    const typedNameMatched = payerNameMatches(rawInput, r.parsed.payerName);
+    const profileNameMatched = payerNameMatches(params.fullName, r.parsed.payerName);
+
+    const strictMaskedMatch =
+      maskedPhoneMatched &&
+      (maskedRefMatched || typedNameMatched || profileNameMatched);
+
+    const strictTypedNameMatch =
+      typedNameMatched && (!r.parsed.maskedPhone || !refLocalPhone || maskedRefMatched);
+
+    return tokenMatched || exactPhoneMatched || strictMaskedMatch || strictTypedNameMatch;
   });
 
   if (matchIdx === -1) {
@@ -714,13 +762,22 @@ export async function matchAndClaimTillPaymentAsync(params) {
 export async function setTillSmsRecordStatusAsync(id, status) {
   const store = await readStoreAsync();
   const idx = store.records.findIndex((r) => r.id === id);
-  if (idx === -1) return false;
+  if (idx === -1) return { ok: false, reason: 'not_found' };
+  const target = store.records[idx];
+  if (
+    status === 'unmatched' &&
+    (!target.parsed?.isIncomingPayment ||
+      Number(target.parsed?.amount ?? 0) < PACKAGE_PRICES.starter ||
+      target.isSimulation)
+  ) {
+    return { ok: false, reason: 'invalid_amount' };
+  }
   store.records[idx] = {
-    ...store.records[idx],
+    ...target,
     status,
   };
   await writeStoreAsync(store);
-  return true;
+  return { ok: true };
 }
 
 export async function markTillSmsRecordClaimedAsync(params) {

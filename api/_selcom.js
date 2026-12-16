@@ -546,9 +546,13 @@ export async function fetchSelcomOrderStatus(creds, orderId) {
     extractGatewayErrorText(statusJson) ||
     (!statusRes.ok ? `HTTP ${statusRes.status}${textSnippet ? ` — ${textSnippet}` : ''}` : undefined);
 
+  const rawAmt = Number(statusJson.data?.[0]?.amount);
+  const amount = Number.isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt) : null;
+
   return {
     ok: statusRes.ok && statusJson.result !== 'FAIL',
     paymentStatus: statusJson.data?.[0]?.payment_status || null,
+    amount,
     message: extractedMsg,
     resultcode: statusJson.resultcode,
     httpStatus: statusRes.status,

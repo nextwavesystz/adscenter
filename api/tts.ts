@@ -49,7 +49,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
-    const cacheKey = `${VOICE_NAME}:${rawText}`;
+    const cleanText = rawText
+      .replace(/<breath>/gi, ',')
+      .replace(/\s+,/g, ',')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (!cleanText) {
+      res.status(400).json({ error: 'Maandishi ya sauti si sahihi.' });
+      return;
+    }
+
+    const cacheKey = `${VOICE_NAME}:${cleanText}`;
     const cached = audioCache.get(cacheKey);
     if (cached) {
       res.setHeader('Content-Type', 'audio/wav');
@@ -83,7 +93,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           role: 'user',
           parts: [
             {
-              text: rawText,
+              text: cleanText,
               speechMetadata: {
                 style: VOICE_STYLE,
               },

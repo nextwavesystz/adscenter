@@ -4,10 +4,24 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
-registerSW({
+const hadController =
+  typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+    ? Boolean(navigator.serviceWorker.controller)
+    : false;
+let reloadedForSwUpdate = false;
+
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloadedForSwUpdate) return;
+    reloadedForSwUpdate = true;
+    window.location.reload();
+  });
+}
+
+const updateSW = registerSW({
   immediate: true,
-  onNeedReload() {
-    // Keep active user session undisturbed; updated assets apply cleanly on next fresh visit
+  onNeedRefresh() {
+    void updateSW(true);
   },
 });
 

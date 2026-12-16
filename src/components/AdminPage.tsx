@@ -9,18 +9,24 @@ import {
   collectionGroup,
   deleteField,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type DocumentReference,
   type FieldValue,
-  type Timestamp,
+  type Query,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   Activity,
@@ -74,6 +80,7 @@ import {
   auth,
   db,
   googleProvider,
+  isFirestoreQuotaError,
   isFirestoreUnavailableError,
 } from '../lib/firebase';
 import { OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT, triggerHapticTap } from '../utils/motion';
@@ -219,8 +226,17 @@ function maskPublicPhone(rawPhone: string): string {
 }
 
 const EAT_TIME_ZONE = 'Africa/Dar_es_Salaam';
-const ADMIN_SNAPSHOT_CACHE_PREFIX = 'adscenter:admin_snapshot_v1:';
-const ADMIN_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
+const ADMIN_SNAPSHOT_CACHE_PREFIX = 'adscenter:admin_snapshot_v3:';
+const ADMIN_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
+const ADMIN_DELTA_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const ADMIN_PAGE_SIZE = 500;
+const ADMIN_USER_MAX_PAGES = 6;
+const ADMIN_MAX_PAGES = 20;
+
+interface ServerUserCounts {
+  total: number;
+  active: number;
+}
 
 interface AdminSnapshotCache {
   cachedAt: number;
@@ -228,9 +244,100 @@ interface AdminSnapshotCache {
   members: MemberProfile[];
   withdrawals: AdminWithdrawalRow[];
   commissions: CommissionRecord[];
+  serverUserCounts?: ServerUserCounts | null;
 }
 
-function readAdminSnapshotCache(uid: string): AdminSnapshotCache | null {
+const memorySnapshotCache = new Map<string, AdminSnapshotCache>();
+
+function parseMemberDoc(dSnap: QueryDocumentSnapshot<DocumentData>): MemberProfile {
+  const d = dSnap.data();
+  return {
+    uid: String(d.uid ?? dSnap.id),
+    username: String(d.username ?? ''),
+    email: typeof d.email === 'string' ? d.email : undefined,
+    fullName: String(d.fullName ?? ''),
+    phone: String(d.phone ?? ''),
+    packageId: (d.packageId as PackageId) ?? 'starter',
+    activationStatus: (d.activationStatus as MemberProfile['activationStatus']) ?? 'unpaid',
+    lastOrderId: typeof d.lastOrderId === 'string' ? d.lastOrderId : undefined,
+    invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
+    commissionEarned: typeof d.commissionEarned === 'number' ? d.commissionEarned : 0,
+    lastClaimedCommissionId:
+      typeof d.lastClaimedCommissionId === 'string' ? d.lastClaimedCommissionId : undefined,
+    profit: typeof d.profit === 'number' ? d.profit : 0,
+    balance: typeof d.balance === 'number' ? d.balance : 0,
+    watchedIds: Array.isArray(d.watchedIds)
+      ? d.watchedIds.filter((id): id is number => typeof id === 'number')
+      : [],
+    videoWithdrawAllowed: d.videoWithdrawAllowed === true,
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
+  };
+}
+
+function parseWithdrawalDoc(
+  dSnap: QueryDocumentSnapshot<DocumentData>,
+  fallbackUserId = '',
+): AdminWithdrawalRow {
+  const d = dSnap.data();
+  const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
+  const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
+  const storedNet = typeof d.netAmount === 'number' ? d.netAmount : undefined;
+  const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee, storedNet);
+  return {
+    id: String(d.id ?? dSnap.id),
+    userId: String(d.userId ?? dSnap.ref.parent.parent?.id ?? fallbackUserId),
+    amount: rawAmount,
+    fee: feeAmount,
+    netAmount,
+    payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
+    phone: String(d.phone ?? ''),
+    status: d.status === 'approved' ? 'approved' : 'pending',
+    createdAt: tsToIso(d.createdAt),
+  };
+}
+
+function parseCommissionDoc(dSnap: QueryDocumentSnapshot<DocumentData>): CommissionRecord {
+  const d = dSnap.data();
+  const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
+  return {
+    id: String(d.id ?? dSnap.id),
+    recipientUid: String(d.recipientUid ?? ''),
+    buyerUid: String(d.buyerUid ?? ''),
+    buyerUsername: String(d.buyerUsername ?? ''),
+    packageId: (d.packageId as PackageId) ?? 'starter',
+    level: lvl,
+    amount: typeof d.amount === 'number' ? d.amount : 0,
+    orderId: String(d.orderId ?? ''),
+    status: d.status === 'claimed' ? 'claimed' : 'earned',
+    createdAt: tsToIso(d.createdAt),
+  };
+}
+
+async function fetchAllQueryDocs(
+  buildQuery: (cursor?: QueryDocumentSnapshot<DocumentData>) => Query<DocumentData>,
+  pageSize = ADMIN_PAGE_SIZE,
+  maxPages = ADMIN_MAX_PAGES,
+): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | undefined;
+  for (let page = 0; page < maxPages; page += 1) {
+    const snap = await getDocs(buildQuery(cursor));
+    allDocs.push(...snap.docs);
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return allDocs;
+}
+
+function readAdminSnapshotCache(
+  uid: string,
+  maxAgeMs = ADMIN_SNAPSHOT_TTL_MS,
+): AdminSnapshotCache | null {
+  const mem = memorySnapshotCache.get(uid);
+  if (mem && Date.now() - mem.cachedAt <= maxAgeMs) {
+    return mem;
+  }
   try {
     const raw = window.localStorage.getItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
@@ -244,7 +351,8 @@ function readAdminSnapshotCache(uid: string): AdminSnapshotCache | null {
     ) {
       return null;
     }
-    if (Date.now() - parsed.cachedAt > ADMIN_SNAPSHOT_TTL_MS) return null;
+    if (Date.now() - parsed.cachedAt > maxAgeMs) return null;
+    memorySnapshotCache.set(uid, parsed);
     return parsed;
   } catch {
     return null;
@@ -252,22 +360,35 @@ function readAdminSnapshotCache(uid: string): AdminSnapshotCache | null {
 }
 
 function writeAdminSnapshotCache(uid: string, payload: Omit<AdminSnapshotCache, 'cachedAt'>): void {
+  const data: AdminSnapshotCache = {
+    ...payload,
+    cachedAt: Date.now(),
+  };
+  memorySnapshotCache.set(uid, data);
   try {
-    const data: AdminSnapshotCache = {
-      ...payload,
-      cachedAt: Date.now(),
-    };
     window.localStorage.setItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`, JSON.stringify(data));
   } catch {
-    // Ignore storage quota errors cleanly
+    // Ignore storage quota errors cleanly; memorySnapshotCache keeps session data warm
   }
 }
 
-function clearAdminSnapshotCache(uid: string): void {
+function patchAdminSnapshotCache(
+  uid: string,
+  updater: (prev: AdminSnapshotCache) => Partial<AdminSnapshotCache>,
+): void {
+  const existing = readAdminSnapshotCache(uid, ADMIN_DELTA_MAX_AGE_MS);
+  if (!existing) return;
+  const nextPartial = updater(existing);
+  const next: AdminSnapshotCache = {
+    ...existing,
+    ...nextPartial,
+    cachedAt: Date.now(),
+  };
+  memorySnapshotCache.set(uid, next);
   try {
-    window.localStorage.removeItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`);
+    window.localStorage.setItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`, JSON.stringify(next));
   } catch {
-    // Ignore storage access errors
+    // Ignore storage quota errors cleanly
   }
 }
 
@@ -401,8 +522,9 @@ export function AdminPage({
   const [diagLoading, setDiagLoading] = useState(false);
   const [diagResult, setDiagResult] = useState<SelcomDiagnosticResult | null>(null);
 
-  // Firestore admin collections state (bounded reads + manual & quota-safe 60s auto-refresh)
+  // Firestore admin collections state (bounded reads + live server counts via getCountFromServer)
   const [members, setMembers] = useState<MemberProfile[]>([]);
+  const [serverUserCounts, setServerUserCounts] = useState<ServerUserCounts | null>(null);
   const [withdrawals, setWithdrawals] = useState<AdminWithdrawalRow[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
   const [adminDataLoading, setAdminDataLoading] = useState(false);
@@ -637,9 +759,14 @@ export function AdminPage({
   }, [adminToken, fetchOverview]);
 
   const loadAdminFirestoreData = useCallback(
-    async (forceRefreshToken = false, bypassCache = forceRefreshToken) => {
+    async (
+      forceRefreshToken = false,
+      bypassCache = forceRefreshToken,
+      forceFullResync = false,
+    ) => {
       if (!adminToken || !isOwnerGoogleVerified) {
         setMembers([]);
+        setServerUserCounts(null);
         setWithdrawals([]);
         setCommissions([]);
         setFirestoreError(null);
@@ -649,18 +776,23 @@ export function AdminPage({
 
       const adminUid = firebaseUser?.uid ?? 'owner';
       if (!bypassCache) {
-        const cached = readAdminSnapshotCache(adminUid);
-        if (cached) {
-          setMembers(cached.members);
-          setWithdrawals(cached.withdrawals);
-          setCommissions(cached.commissions);
+        const freshCached = readAdminSnapshotCache(adminUid, ADMIN_SNAPSHOT_TTL_MS);
+        if (freshCached) {
+          setMembers(freshCached.members);
+          setServerUserCounts(freshCached.serverUserCounts ?? null);
+          setWithdrawals(freshCached.withdrawals);
+          setCommissions(freshCached.commissions);
           setFirestoreError(null);
           setFirestoreQuotaExceeded(false);
-          lastSyncedAtRef.current = cached.syncedIso;
-          setLastSyncedAt(cached.syncedIso);
+          lastSyncedAtRef.current = freshCached.syncedIso;
+          setLastSyncedAt(freshCached.syncedIso);
           return;
         }
       }
+
+      const deltaBase = !forceFullResync
+        ? readAdminSnapshotCache(adminUid, ADMIN_DELTA_MAX_AGE_MS)
+        : null;
 
       setAdminDataLoading(true);
       setFirestoreError(null);
@@ -671,46 +803,135 @@ export function AdminPage({
           await auth.currentUser.getIdToken(true).catch(() => {});
         }
 
-        const [usersRes, withdrawalsRes, commissionsRes] = await Promise.allSettled([
-          getDocs(query(collection(db, 'users'), limit(1500))),
-          getDocs(query(collectionGroup(db, 'withdrawals'), limit(1500))),
-          getDocs(query(collection(db, 'commissions'), limit(1500))),
+        const fetchLiveUserCounts = async (): Promise<ServerUserCounts | null> => {
+          const [totalRes, activeRes] = await Promise.allSettled([
+            getCountFromServer(collection(db, 'users')),
+            getCountFromServer(
+              query(collection(db, 'users'), where('activationStatus', '==', 'active')),
+            ),
+          ]);
+          if (totalRes.status !== 'fulfilled') return null;
+          const total = totalRes.value.data().count;
+          const active = activeRes.status === 'fulfilled' ? activeRes.value.data().count : 0;
+          return { total, active };
+        };
+
+        const fetchAllUsersPaginated = async (
+          expectedTotal: number | null,
+        ): Promise<MemberProfile[]> => {
+          const orderedDocs = await fetchAllQueryDocs(
+            (cursor) =>
+              cursor
+                ? query(
+                    collection(db, 'users'),
+                    orderBy('createdAt', 'desc'),
+                    limit(ADMIN_PAGE_SIZE),
+                    startAfter(cursor),
+                  )
+                : query(
+                    collection(db, 'users'),
+                    orderBy('createdAt', 'desc'),
+                    limit(ADMIN_PAGE_SIZE),
+                  ),
+            ADMIN_PAGE_SIZE,
+            ADMIN_USER_MAX_PAGES,
+          );
+
+          const maxLoadedCap = ADMIN_PAGE_SIZE * ADMIN_USER_MAX_PAGES;
+          // Safety fallback if any legacy document lacked createdAt
+          if (
+            expectedTotal !== null &&
+            orderedDocs.length < Math.min(expectedTotal, maxLoadedCap)
+          ) {
+            const rawDocs = await fetchAllQueryDocs(
+              (cursor) =>
+                cursor
+                  ? query(collection(db, 'users'), limit(ADMIN_PAGE_SIZE), startAfter(cursor))
+                  : query(collection(db, 'users'), limit(ADMIN_PAGE_SIZE)),
+              ADMIN_PAGE_SIZE,
+              ADMIN_USER_MAX_PAGES,
+            );
+            return rawDocs.map(parseMemberDoc);
+          }
+          return orderedDocs.map(parseMemberDoc);
+        };
+
+        const fetchUsersSmart = async (
+          liveCounts: ServerUserCounts | null,
+        ): Promise<MemberProfile[]> => {
+          const expectedTotal = liveCounts?.total ?? null;
+          const maxLoadedCap = ADMIN_PAGE_SIZE * ADMIN_USER_MAX_PAGES;
+          if (deltaBase && deltaBase.members.length > 0 && deltaBase.syncedIso) {
+            const sinceMs = new Date(deltaBase.syncedIso).getTime();
+            if (!Number.isNaN(sinceMs)) {
+              const sinceTs = Timestamp.fromMillis(Math.max(0, sinceMs - 120_000));
+              const deltaRes = await getDocs(
+                query(
+                  collection(db, 'users'),
+                  where('updatedAt', '>=', sinceTs),
+                  limit(ADMIN_PAGE_SIZE),
+                ),
+              );
+              if (deltaRes.docs.length < ADMIN_PAGE_SIZE) {
+                const byUid = new Map<string, MemberProfile>();
+                for (const existing of deltaBase.members) {
+                  byUid.set(existing.uid, existing);
+                }
+                for (const dSnap of deltaRes.docs) {
+                  const updatedMember = parseMemberDoc(dSnap);
+                  byUid.set(updatedMember.uid, updatedMember);
+                }
+                const merged = Array.from(byUid.values());
+                if (
+                  expectedTotal === null ||
+                  (expectedTotal <= maxLoadedCap
+                    ? merged.length === expectedTotal
+                    : merged.length >= maxLoadedCap)
+                ) {
+                  return merged;
+                }
+              }
+            }
+          }
+          return fetchAllUsersPaginated(expectedTotal);
+        };
+
+        const liveCountsPromise = fetchLiveUserCounts();
+        const [liveCountsRes, usersRes, withdrawalsRes, commissionsRes] = await Promise.allSettled([
+          liveCountsPromise,
+          liveCountsPromise.then((counts) => fetchUsersSmart(counts)),
+          fetchAllQueryDocs((cursor) =>
+            cursor
+              ? query(
+                  collectionGroup(db, 'withdrawals'),
+                  limit(ADMIN_PAGE_SIZE),
+                  startAfter(cursor),
+                )
+              : query(collectionGroup(db, 'withdrawals'), limit(ADMIN_PAGE_SIZE)),
+          ),
+          fetchAllQueryDocs((cursor) =>
+            cursor
+              ? query(
+                  collection(db, 'commissions'),
+                  orderBy('createdAt', 'desc'),
+                  limit(ADMIN_PAGE_SIZE),
+                  startAfter(cursor),
+                )
+              : query(
+                  collection(db, 'commissions'),
+                  orderBy('createdAt', 'desc'),
+                  limit(ADMIN_PAGE_SIZE),
+                ),
+          ),
         ]);
 
         let parsedMembers: MemberProfile[] = [];
         let parsedWithdrawals: AdminWithdrawalRow[] = [];
         let parsedCommissions: CommissionRecord[] = [];
         let hitQuota = false;
+
         if (usersRes.status === 'fulfilled') {
-          parsedMembers = usersRes.value.docs.map((dSnap) => {
-            const d = dSnap.data();
-            return {
-              uid: String(d.uid ?? dSnap.id),
-              username: String(d.username ?? ''),
-              email: typeof d.email === 'string' ? d.email : undefined,
-              fullName: String(d.fullName ?? ''),
-              phone: String(d.phone ?? ''),
-              packageId: (d.packageId as PackageId) ?? 'starter',
-              activationStatus:
-                (d.activationStatus as MemberProfile['activationStatus']) ?? 'unpaid',
-              lastOrderId: typeof d.lastOrderId === 'string' ? d.lastOrderId : undefined,
-              invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
-              commissionEarned: typeof d.commissionEarned === 'number' ? d.commissionEarned : 0,
-              lastClaimedCommissionId:
-                typeof d.lastClaimedCommissionId === 'string'
-                  ? d.lastClaimedCommissionId
-                  : undefined,
-              profit: typeof d.profit === 'number' ? d.profit : 0,
-              balance: typeof d.balance === 'number' ? d.balance : 0,
-              watchedIds: Array.isArray(d.watchedIds)
-                ? d.watchedIds.filter((id): id is number => typeof id === 'number')
-                : [],
-              videoWithdrawAllowed: d.videoWithdrawAllowed === true,
-              createdAt: tsToIso(d.createdAt),
-              updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
-            };
-          });
-          parsedMembers.sort(
+          parsedMembers = [...usersRes.value].sort(
             (a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime(),
           );
           setMembers(parsedMembers);
@@ -742,24 +963,9 @@ export function AdminPage({
         }
 
         if (withdrawalsRes.status === 'fulfilled') {
-          const list: AdminWithdrawalRow[] = withdrawalsRes.value.docs.map((dSnap) => {
-            const d = dSnap.data();
-            const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
-            const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
-            const storedNet = typeof d.netAmount === 'number' ? d.netAmount : undefined;
-            const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee, storedNet);
-            return {
-              id: String(d.id ?? dSnap.id),
-              userId: String(d.userId ?? dSnap.ref.parent.parent?.id ?? ''),
-              amount: rawAmount,
-              fee: feeAmount,
-              netAmount,
-              payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
-              phone: String(d.phone ?? ''),
-              status: d.status === 'approved' ? 'approved' : 'pending',
-              createdAt: tsToIso(d.createdAt),
-            };
-          });
+          const list: AdminWithdrawalRow[] = withdrawalsRes.value.map((dSnap) =>
+            parseWithdrawalDoc(dSnap),
+          );
           list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           parsedWithdrawals = list;
           setWithdrawals(list);
@@ -791,22 +997,7 @@ export function AdminPage({
               if (res.status !== 'fulfilled') return;
               const memberUid = parsedMembers[idx]?.uid ?? '';
               for (const dSnap of res.value.docs) {
-                const d = dSnap.data();
-                const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
-                const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
-                const storedNet = typeof d.netAmount === 'number' ? d.netAmount : undefined;
-                const { feeAmount, netAmount } = getWithdrawBreakdown(rawAmount, storedFee, storedNet);
-                merged.push({
-                  id: String(d.id ?? dSnap.id),
-                  userId: String(d.userId ?? memberUid),
-                  amount: rawAmount,
-                  fee: feeAmount,
-                  netAmount,
-                  payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
-                  phone: String(d.phone ?? ''),
-                  status: d.status === 'approved' ? 'approved' : 'pending',
-                  createdAt: tsToIso(d.createdAt),
-                });
+                merged.push(parseWithdrawalDoc(dSnap, memberUid));
               }
             });
             merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -818,22 +1009,7 @@ export function AdminPage({
         }
 
         if (commissionsRes.status === 'fulfilled') {
-          const list: CommissionRecord[] = commissionsRes.value.docs.map((dSnap) => {
-            const d = dSnap.data();
-            const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
-            return {
-              id: String(d.id ?? dSnap.id),
-              recipientUid: String(d.recipientUid ?? ''),
-              buyerUid: String(d.buyerUid ?? ''),
-              buyerUsername: String(d.buyerUsername ?? ''),
-              packageId: (d.packageId as PackageId) ?? 'starter',
-              level: lvl,
-              amount: typeof d.amount === 'number' ? d.amount : 0,
-              orderId: String(d.orderId ?? ''),
-              status: d.status === 'claimed' ? 'claimed' : 'earned',
-              createdAt: tsToIso(d.createdAt),
-            };
-          });
+          const list: CommissionRecord[] = commissionsRes.value.map(parseCommissionDoc);
           list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           parsedCommissions = list;
           setCommissions(list);
@@ -858,6 +1034,14 @@ export function AdminPage({
             console.error('Admin commissions read error:', commErr);
           }
         }
+        const resolvedCounts =
+          liveCountsRes.status === 'fulfilled' && liveCountsRes.value
+            ? liveCountsRes.value
+            : (deltaBase?.serverUserCounts ?? null);
+        if (resolvedCounts) {
+          setServerUserCounts(resolvedCounts);
+        }
+
         const nowIso = new Date().toISOString();
         lastSyncedAtRef.current = nowIso;
         setLastSyncedAt(nowIso);
@@ -865,8 +1049,15 @@ export function AdminPage({
           writeAdminSnapshotCache(adminUid, {
             syncedIso: nowIso,
             members: parsedMembers,
-            withdrawals: parsedWithdrawals,
-            commissions: parsedCommissions,
+            serverUserCounts: resolvedCounts,
+            withdrawals:
+              withdrawalsRes.status === 'fulfilled' || parsedWithdrawals.length > 0
+                ? parsedWithdrawals
+                : (deltaBase?.withdrawals ?? []),
+            commissions:
+              commissionsRes.status === 'fulfilled'
+                ? parsedCommissions
+                : (deltaBase?.commissions ?? []),
           });
         }
       } finally {
@@ -1023,10 +1214,18 @@ export function AdminPage({
     for (const c of commissions) {
       totalCommissionSum += c.amount;
     }
+    const totalMembers =
+      serverUserCounts !== null
+        ? Math.max(serverUserCounts.total, members.length)
+        : members.length;
+    const effectiveActiveCount =
+      serverUserCounts !== null
+        ? Math.max(serverUserCounts.active, activeCount)
+        : activeCount;
     return {
-      totalMembers: members.length,
-      activeCount,
-      pendingCount: members.length - activeCount,
+      totalMembers,
+      activeCount: effectiveActiveCount,
+      pendingCount: Math.max(0, totalMembers - effectiveActiveCount),
       totalBalance,
       totalPackageRevenue,
       pendingWithdrawCount,
@@ -1037,7 +1236,7 @@ export function AdminPage({
       totalApprovedNet,
       totalCommissionSum,
     };
-  }, [members, withdrawals, commissions, isWithdrawalApprovable]);
+  }, [members, serverUserCounts, withdrawals, commissions, isWithdrawalApprovable]);
 
   const filteredMembers = useMemo(() => {
     return members.filter((m) => {
@@ -1691,6 +1890,18 @@ export function AdminPage({
     }
   };
 
+  const handleAdminWriteError = (error: unknown, fallbackMessage: string) => {
+    if (isFirestoreQuotaError(error)) {
+      setFirestoreQuotaExceeded(true);
+      pushToast(
+        'err',
+        'Kikomo cha bure cha database kwa leo kimefikiwa. Mabadiliko yamesimamishwa kwa muda.',
+      );
+      return;
+    }
+    pushToast('err', fallbackMessage);
+  };
+
   const handleAdminActivateOrUpgrade = async (
     member: MemberProfile,
     targetPkg: PackageId,
@@ -1730,6 +1941,8 @@ export function AdminPage({
       }
 
       // Issue deterministic L1-L3 upline commissions on initial activation or upgrade (skip on downgrade)
+      const createdCommissions: CommissionRecord[] = [];
+      const nowIso = new Date().toISOString();
       if (!isDowngrade) {
         const schedule = PACKAGE_COMMISSIONS[targetPkg];
         const amounts: [number, number, number] = [
@@ -1765,6 +1978,18 @@ export function AdminPage({
                 status: 'earned',
                 createdAt: serverTimestamp(),
               });
+              createdCommissions.push({
+                id: commissionId,
+                recipientUid,
+                buyerUid: member.uid,
+                buyerUsername: member.username,
+                packageId: targetPkg,
+                level,
+                amount: amounts[idx],
+                orderId,
+                status: 'earned',
+                createdAt: nowIso,
+              });
             }
           }
           nextCode = typeof refData.parentCode === 'string' ? refData.parentCode : undefined;
@@ -1780,15 +2005,50 @@ export function AdminPage({
                 activationStatus: 'active',
                 packageId: targetPkg,
                 lastOrderId: orderId,
-                updatedAt: new Date().toISOString(),
+                updatedAt: nowIso,
               }
             : item,
         ),
       );
-      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
-      if (!isDowngrade) {
-        void loadAdminFirestoreData(false, true);
+      if (createdCommissions.length > 0) {
+        setCommissions((prev) => {
+          const existingIds = new Set(prev.map((c) => c.id));
+          const uniqueNew = createdCommissions.filter((c) => !existingIds.has(c.id));
+          return uniqueNew.length > 0 ? [...uniqueNew, ...prev] : prev;
+        });
       }
+      if (!isAlreadyActive) {
+        setServerUserCounts((prev) =>
+          prev ? { ...prev, active: prev.active + 1 } : prev,
+        );
+      }
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => {
+        const nextMembers = cached.members.map((item) =>
+          item.uid === member.uid
+            ? {
+                ...item,
+                activationStatus: 'active' as const,
+                packageId: targetPkg,
+                lastOrderId: orderId,
+                updatedAt: nowIso,
+              }
+            : item,
+        );
+        const existingCommIds = new Set(cached.commissions.map((c) => c.id));
+        const uniqueNew = createdCommissions.filter((c) => !existingCommIds.has(c.id));
+        const nextCounts =
+          cached.serverUserCounts && !isAlreadyActive
+            ? {
+                ...cached.serverUserCounts,
+                active: cached.serverUserCounts.active + 1,
+              }
+            : cached.serverUserCounts;
+        return {
+          members: nextMembers,
+          serverUserCounts: nextCounts,
+          commissions: uniqueNew.length > 0 ? [...uniqueNew, ...cached.commissions] : cached.commissions,
+        };
+      });
       const targetPkgName = getPackageById(targetPkg).name;
       pushToast(
         'ok',
@@ -1801,7 +2061,10 @@ export function AdminPage({
       return true;
     } catch (error) {
       console.error('Admin activation/package change error:', error);
-      pushToast('err', 'Imeshindwa kusasisha akaunti. Hakikisha umeunganisha Google ya mmiliki.');
+      handleAdminWriteError(
+        error,
+        'Imeshindwa kusasisha akaunti. Hakikisha umeunganisha Google ya mmiliki.',
+      );
       return false;
     } finally {
       setActionBusyKey(null);
@@ -1828,19 +2091,38 @@ export function AdminPage({
       }
 
       await batch.commit();
+      const nowIso = new Date().toISOString();
       setMembers((prev) =>
         prev.map((item) =>
           item.uid === member.uid
-            ? { ...item, activationStatus: 'unpaid', updatedAt: new Date().toISOString() }
+            ? { ...item, activationStatus: 'unpaid', updatedAt: nowIso }
             : item,
         ),
       );
-      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
+      setServerUserCounts((prev) =>
+        prev ? { ...prev, active: Math.max(0, prev.active - 1) } : prev,
+      );
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        members: cached.members.map((item) =>
+          item.uid === member.uid
+            ? { ...item, activationStatus: 'unpaid', updatedAt: nowIso }
+            : item,
+        ),
+        serverUserCounts: cached.serverUserCounts
+          ? {
+              ...cached.serverUserCounts,
+              active: Math.max(0, cached.serverUserCounts.active - 1),
+            }
+          : cached.serverUserCounts,
+      }));
       pushToast('ok', `@${member.username} amezimwa (Deactivated).`);
       return true;
     } catch (error) {
       console.error('Admin deactivation error:', error);
-      pushToast('err', 'Imeshindwa kuzima akaunti. Hakikisha umeunganisha Google ya mmiliki.');
+      handleAdminWriteError(
+        error,
+        'Imeshindwa kuzima akaunti. Hakikisha umeunganisha Google ya mmiliki.',
+      );
       return false;
     } finally {
       setActionBusyKey(null);
@@ -1863,14 +2145,21 @@ export function AdminPage({
         videoWithdrawAllowed: allow,
         updatedAt: serverTimestamp(),
       });
+      const nowIso = new Date().toISOString();
       setMembers((prev) =>
         prev.map((item) =>
           item.uid === member.uid
-            ? { ...item, videoWithdrawAllowed: allow, updatedAt: new Date().toISOString() }
+            ? { ...item, videoWithdrawAllowed: allow, updatedAt: nowIso }
             : item,
         ),
       );
-      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        members: cached.members.map((item) =>
+          item.uid === member.uid
+            ? { ...item, videoWithdrawAllowed: allow, updatedAt: nowIso }
+            : item,
+        ),
+      }));
       pushToast(
         'ok',
         allow
@@ -1880,7 +2169,7 @@ export function AdminPage({
       return true;
     } catch (error) {
       console.error('Admin toggle video access error:', error);
-      pushToast('err', 'Imeshindwa kubadili ruhusa maalum ya video.');
+      handleAdminWriteError(error, 'Imeshindwa kubadili ruhusa maalum ya video.');
       return false;
     } finally {
       setActionBusyKey(null);
@@ -2037,18 +2326,29 @@ export function AdminPage({
       }
 
       await batch.commit();
+      const nowIso = new Date().toISOString();
       setMembers((prev) =>
         prev.map((item) =>
           item.uid === member.uid
             ? {
                 ...item,
                 invitedByCode: cleanTarget || undefined,
-                updatedAt: new Date().toISOString(),
+                updatedAt: nowIso,
               }
             : item,
         ),
       );
-      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        members: cached.members.map((item) =>
+          item.uid === member.uid
+            ? {
+                ...item,
+                invitedByCode: cleanTarget || undefined,
+                updatedAt: nowIso,
+              }
+            : item,
+        ),
+      }));
       setReassignMemberUid(null);
       setReassignTargetCode('');
       setReassignSponsorQuery('');
@@ -2060,8 +2360,8 @@ export function AdminPage({
       );
     } catch (error) {
       console.error('Admin reassign sponsor error:', error);
-      pushToast(
-        'err',
+      handleAdminWriteError(
+        error,
         'Imeshindwa kuhamisha mwanachama. Hakikisha Google ya mmiliki imethibitishwa na Firestore Rules ziko tayari.',
       );
     } finally {
@@ -2119,15 +2419,38 @@ export function AdminPage({
       setCommissions((prev) =>
         prev.filter((c) => c.buyerUid !== member.uid && c.recipientUid !== member.uid),
       );
-      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
+      const wasActive = member.activationStatus === 'active';
+      setServerUserCounts((prev) =>
+        prev
+          ? {
+              total: Math.max(0, prev.total - 1),
+              active: wasActive ? Math.max(0, prev.active - 1) : prev.active,
+            }
+          : prev,
+      );
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        members: cached.members.filter((item) => item.uid !== member.uid),
+        serverUserCounts: cached.serverUserCounts
+          ? {
+              total: Math.max(0, cached.serverUserCounts.total - 1),
+              active: wasActive
+                ? Math.max(0, cached.serverUserCounts.active - 1)
+                : cached.serverUserCounts.active,
+            }
+          : cached.serverUserCounts,
+        withdrawals: cached.withdrawals.filter((w) => w.userId !== member.uid),
+        commissions: cached.commissions.filter(
+          (c) => c.buyerUid !== member.uid && c.recipientUid !== member.uid,
+        ),
+      }));
       pushToast(
         'ok',
         `Mtumiaji @${member.username} amefutwa! Sasa unaweza kusajili tena kwa namba hiyohiyo (tumia username mpya kama @${member.username}2).`,
       );
     } catch (error) {
       console.error('Admin delete member error:', error);
-      pushToast(
-        'err',
+      handleAdminWriteError(
+        error,
         'Imeshindwa kufuta mtumiaji. Hakikisha Google ya mmiliki imethibitishwa na jaribu tena.',
       );
     } finally {
@@ -2143,12 +2466,24 @@ export function AdminPage({
       const res = await fetch(
         `/api/selcom/order-status?orderId=${encodeURIComponent(member.lastOrderId)}`,
       );
-      const data = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        status?: string;
+        amount?: number | null;
+        error?: string;
+      };
       if (!res.ok) {
         pushToast('err', data.error || 'Imeshindwa kukagua hali ya oda.');
         return;
       }
       if (data.status === 'COMPLETED' && member.activationStatus !== 'active') {
+        const expectedPkg = getPackageById(member.packageId);
+        if (typeof data.amount === 'number' && data.amount < expectedPkg.priceTsh) {
+          pushToast(
+            'err',
+            `Oda ${member.lastOrderId} ililipwa TSh ${data.amount.toLocaleString('en-US')}/= tu, chini ya bei ya ${expectedPkg.name} (TSh ${expectedPkg.priceTsh.toLocaleString('en-US')}/=).`,
+          );
+          return;
+        }
         await handleAdminActivateOrUpgrade(member, member.packageId);
       } else {
         pushToast('ok', `Oda ${member.lastOrderId}: ${data.status || 'PENDING'}`);
@@ -2206,7 +2541,11 @@ export function AdminPage({
       setWithdrawals((prev) =>
         prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
       );
-      clearAdminSnapshotCache(firebaseUser?.uid ?? 'owner');
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        withdrawals: cached.withdrawals.map((item) =>
+          item.id === row.id ? { ...item, status: 'approved' } : item,
+        ),
+      }));
       pushToast(
         'ok',
         isSpecialVideo
@@ -2215,7 +2554,7 @@ export function AdminPage({
       );
     } catch (error) {
       console.error('Admin approve withdrawal error:', error);
-      pushToast('err', 'Imeshindwa kuthibitisha ombi la kutoa pesa.');
+      handleAdminWriteError(error, 'Imeshindwa kuthibitisha ombi la kutoa pesa.');
     } finally {
       setActionBusyKey(null);
     }
@@ -2859,7 +3198,7 @@ export function AdminPage({
                 >
                   {(
                     [
-                      { id: 'members', label: `Wanachama (${members.length})` },
+                      { id: 'members', label: `Wanachama (${stats.totalMembers})` },
                       {
                         id: 'referral_balances',
                         label: `User Balances (${referralBalanceData.earnersCount})`,
@@ -2944,7 +3283,7 @@ export function AdminPage({
                     <div className="flex flex-wrap items-center gap-2">
                       {(
                         [
-                          { id: 'all', label: `Wote (${members.length})` },
+                          { id: 'all', label: `Wote (${stats.totalMembers})` },
                           { id: 'active', label: `Active (${stats.activeCount})` },
                           { id: 'pending', label: `Hawajalipia (${stats.pendingCount})` },
                         ] as const
