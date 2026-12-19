@@ -33,8 +33,9 @@ export const TILL_NETWORK_PROCEDURES: TillNetworkProcedure[] = [
     steps: (amountTsh) => [
       'Bonyeza *150*00#',
       'Chagua Lipa kwa M-PESA',
-      'Chagua LIPA KWA SIMU',
-      'Chagua (7) SELCOM PAY',
+      'Chagua (1) LIPA KWA SIMU',
+      'Chagua (1) Ingiza Lipa number',
+      'Chagua (6) SELCOM PAY',
       `Weka LIPA NAMBA: ${SELCOM_LIPA_NAMBA}`,
       `Weka kiasi: ${formatKiasi(amountTsh)}`,
       `Weka namba yako ya siri (${SELCOM_BUSINESS_NAME})`,
