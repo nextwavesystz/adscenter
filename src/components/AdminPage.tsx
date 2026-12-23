@@ -83,6 +83,11 @@ import {
   isFirestoreQuotaError,
   isFirestoreUnavailableError,
 } from '../lib/firebase';
+import {
+  clearLegacyAdminLocalSnapshots,
+  idbGetAdminSnapshot,
+  idbSetAdminSnapshot,
+} from '../utils/adminSnapshotDb';
 import { OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT, triggerHapticTap } from '../utils/motion';
 import { AdminTillSmsPanel } from './AdminTillSmsPanel';
 import { LiveSpringCard } from './LiveSpringCard';
@@ -227,11 +232,112 @@ function maskPublicPhone(rawPhone: string): string {
 
 const EAT_TIME_ZONE = 'Africa/Dar_es_Salaam';
 const ADMIN_SNAPSHOT_CACHE_PREFIX = 'adscenter:admin_snapshot_v3:';
-const ADMIN_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
-const ADMIN_DELTA_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const ADMIN_SNAPSHOT_TTL_MS = 45 * 60 * 1000;
+const ADMIN_DELTA_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_STORAGE_KEY = 'adscenter:admin_session_v1';
+const ADMIN_IDLE_LOCK_MS = 10 * 60 * 1000; // Auto-lock Admin after 10 minutes of inactivity
 const ADMIN_PAGE_SIZE = 500;
 const ADMIN_USER_MAX_PAGES = 6;
 const ADMIN_MAX_PAGES = 20;
+
+interface PersistedAdminSession {
+  token: string;
+  username: string;
+  lastActiveAt: number;
+}
+
+function clearPersistedAdminSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+  try {
+    window.sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+function parsePersistedAdminSession(raw: string | null): PersistedAdminSession | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedAdminSession>;
+    if (
+      !parsed ||
+      typeof parsed.token !== 'string' ||
+      !parsed.token.trim() ||
+      typeof parsed.lastActiveAt !== 'number' ||
+      !Number.isFinite(parsed.lastActiveAt)
+    ) {
+      return null;
+    }
+    if (Date.now() - parsed.lastActiveAt > ADMIN_IDLE_LOCK_MS) {
+      return null;
+    }
+    return {
+      token: parsed.token,
+      username: typeof parsed.username === 'string' ? parsed.username : '',
+      lastActiveAt: parsed.lastActiveAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readPersistedAdminSession(): PersistedAdminSession | null {
+  if (typeof window === 'undefined') return null;
+  let localRaw: string | null = null;
+  let sessionRaw: string | null = null;
+  try {
+    localRaw = window.localStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+  } catch {
+    localRaw = null;
+  }
+  try {
+    sessionRaw = window.sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+  } catch {
+    sessionRaw = null;
+  }
+  const fromLocal = parsePersistedAdminSession(localRaw);
+  const fromSession = parsePersistedAdminSession(sessionRaw);
+  if (fromLocal && fromSession) {
+    return fromSession.lastActiveAt > fromLocal.lastActiveAt ? fromSession : fromLocal;
+  }
+  if (fromLocal) return fromLocal;
+  if (fromSession) return fromSession;
+  if (localRaw || sessionRaw) {
+    clearPersistedAdminSession();
+  }
+  return null;
+}
+
+function writePersistedAdminSession(token: string, username: string, lastActiveAt = Date.now()): void {
+  if (typeof window === 'undefined') return;
+  const serialized = JSON.stringify({ token, username, lastActiveAt } satisfies PersistedAdminSession);
+  try {
+    window.localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, serialized);
+  } catch {
+    // If localStorage is full (e.g. large member snapshot cache), drop stale snapshots and retry once
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith(ADMIN_SNAPSHOT_CACHE_PREFIX)) keysToRemove.push(k);
+      }
+      for (const k of keysToRemove) window.localStorage.removeItem(k);
+      window.localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, serialized);
+    } catch {
+      // Fall back to sessionStorage below
+    }
+  }
+  try {
+    window.sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY, serialized);
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
 
 interface ServerUserCounts {
   total: number;
@@ -330,6 +436,17 @@ async function fetchAllQueryDocs(
   return allDocs;
 }
 
+function isValidAdminSnapshotCache(parsed: unknown): parsed is AdminSnapshotCache {
+  if (!parsed || typeof parsed !== 'object') return false;
+  const candidate = parsed as Partial<AdminSnapshotCache>;
+  return (
+    typeof candidate.cachedAt === 'number' &&
+    Array.isArray(candidate.members) &&
+    Array.isArray(candidate.withdrawals) &&
+    Array.isArray(candidate.commissions)
+  );
+}
+
 function readAdminSnapshotCache(
   uid: string,
   maxAgeMs = ADMIN_SNAPSHOT_TTL_MS,
@@ -341,22 +458,34 @@ function readAdminSnapshotCache(
   try {
     const raw = window.localStorage.getItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as AdminSnapshotCache;
-    if (
-      !parsed ||
-      typeof parsed.cachedAt !== 'number' ||
-      !Array.isArray(parsed.members) ||
-      !Array.isArray(parsed.withdrawals) ||
-      !Array.isArray(parsed.commissions)
-    ) {
-      return null;
-    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isValidAdminSnapshotCache(parsed)) return null;
     if (Date.now() - parsed.cachedAt > maxAgeMs) return null;
     memorySnapshotCache.set(uid, parsed);
+    // Migrate legacy localStorage snapshot into IndexedDB and free localStorage immediately
+    void idbSetAdminSnapshot(uid, parsed);
     return parsed;
   } catch {
     return null;
   }
+}
+
+async function readAdminSnapshotCacheAsync(
+  uid: string,
+  maxAgeMs = ADMIN_SNAPSHOT_TTL_MS,
+): Promise<AdminSnapshotCache | null> {
+  const syncHit = readAdminSnapshotCache(uid, maxAgeMs);
+  if (syncHit) return syncHit;
+
+  const idbHit = await idbGetAdminSnapshot<AdminSnapshotCache>(uid);
+  if (idbHit && isValidAdminSnapshotCache(idbHit)) {
+    if (Date.now() - idbHit.cachedAt <= maxAgeMs) {
+      memorySnapshotCache.set(uid, idbHit);
+      clearLegacyAdminLocalSnapshots();
+      return idbHit;
+    }
+  }
+  return null;
 }
 
 function writeAdminSnapshotCache(uid: string, payload: Omit<AdminSnapshotCache, 'cachedAt'>): void {
@@ -365,11 +494,7 @@ function writeAdminSnapshotCache(uid: string, payload: Omit<AdminSnapshotCache, 
     cachedAt: Date.now(),
   };
   memorySnapshotCache.set(uid, data);
-  try {
-    window.localStorage.setItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`, JSON.stringify(data));
-  } catch {
-    // Ignore storage quota errors cleanly; memorySnapshotCache keeps session data warm
-  }
+  void idbSetAdminSnapshot(uid, data);
 }
 
 function patchAdminSnapshotCache(
@@ -385,11 +510,7 @@ function patchAdminSnapshotCache(
     cachedAt: Date.now(),
   };
   memorySnapshotCache.set(uid, next);
-  try {
-    window.localStorage.setItem(`${ADMIN_SNAPSHOT_CACHE_PREFIX}${uid}`, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota errors cleanly
-  }
+  void idbSetAdminSnapshot(uid, next);
 }
 
 function toEatDateKey(iso?: string): string {
@@ -475,14 +596,94 @@ export function AdminPage({
   onAdminSessionChange,
   onSecureLoginMember,
 }: AdminPageProps) {
-  // Server-verified session token kept strictly in React memory (never persisted in Web Storage)
-  const [adminToken, setAdminToken] = useState<string | null>(initialAdminToken);
-  const [adminUsername, setAdminUsername] = useState<string>(initialAdminUsername);
+  // Server-verified session token persisted across app switches/reloads, auto-locked after 10 minutes idle
+  const [adminToken, setAdminToken] = useState<string | null>(() => {
+    if (initialAdminToken) return initialAdminToken;
+    return readPersistedAdminSession()?.token ?? null;
+  });
+  const [adminUsername, setAdminUsername] = useState<string>(() => {
+    if (initialAdminUsername) return initialAdminUsername;
+    return readPersistedAdminSession()?.username ?? '';
+  });
   const [envLocked, setEnvLocked] = useState(false);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastPersistedActivityWriteRef = useRef<number>(0);
 
   useEffect(() => {
     onAdminSessionChange?.(adminToken, adminUsername);
   }, [adminToken, adminUsername, onAdminSessionChange]);
+
+  // Keep Admin unlocked across brief switches (e.g. checking Selcom SMS) and auto-lock only after 10 minutes idle
+  useEffect(() => {
+    if (!adminToken) return;
+
+    const existing = readPersistedAdminSession();
+    const initialActiveAt =
+      existing && existing.token === adminToken ? existing.lastActiveAt : Date.now();
+    lastActivityRef.current = initialActiveAt;
+    writePersistedAdminSession(adminToken, adminUsername, initialActiveAt);
+    lastPersistedActivityWriteRef.current = Date.now();
+
+    const lockForInactivity = () => {
+      clearPersistedAdminSession();
+      setAdminToken(null);
+      setAdminUsername('');
+      setAuthError('Kwa usalama, Admin imejifunga baada ya dakika 10 bila kutumika. Ingia tena kuendelea.');
+    };
+
+    const markActive = () => {
+      const now = Date.now();
+      if (now - lastActivityRef.current > ADMIN_IDLE_LOCK_MS) {
+        lockForInactivity();
+        return;
+      }
+      lastActivityRef.current = now;
+      if (now - lastPersistedActivityWriteRef.current >= 15_000) {
+        lastPersistedActivityWriteRef.current = now;
+        writePersistedAdminSession(adminToken, adminUsername, now);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        writePersistedAdminSession(adminToken, adminUsername, lastActivityRef.current);
+        lastPersistedActivityWriteRef.current = Date.now();
+        return;
+      }
+      const saved = readPersistedAdminSession();
+      const latestActive =
+        saved && saved.token === adminToken
+          ? Math.max(saved.lastActiveAt, lastActivityRef.current)
+          : lastActivityRef.current;
+      if (Date.now() - latestActive > ADMIN_IDLE_LOCK_MS) {
+        lockForInactivity();
+      } else {
+        const now = Date.now();
+        lastActivityRef.current = now;
+        lastPersistedActivityWriteRef.current = now;
+        writePersistedAdminSession(adminToken, adminUsername, now);
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    for (const evt of events) {
+      window.addEventListener(evt, markActive, { passive: true });
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current > ADMIN_IDLE_LOCK_MS) {
+        lockForInactivity();
+      }
+    }, 30_000);
+
+    return () => {
+      for (const evt of events) {
+        window.removeEventListener(evt, markActive);
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [adminToken, adminUsername]);
 
   const [statusLoading, setStatusLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
@@ -723,6 +924,7 @@ export function AdminPage({
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401) {
+        clearPersistedAdminSession();
         setAdminToken(null);
         return;
       }
@@ -776,7 +978,7 @@ export function AdminPage({
 
       const adminUid = firebaseUser?.uid ?? 'owner';
       if (!bypassCache) {
-        const freshCached = readAdminSnapshotCache(adminUid, ADMIN_SNAPSHOT_TTL_MS);
+        const freshCached = await readAdminSnapshotCacheAsync(adminUid, ADMIN_SNAPSHOT_TTL_MS);
         if (freshCached) {
           setMembers(freshCached.members);
           setServerUserCounts(freshCached.serverUserCounts ?? null);
@@ -791,8 +993,18 @@ export function AdminPage({
       }
 
       const deltaBase = !forceFullResync
-        ? readAdminSnapshotCache(adminUid, ADMIN_DELTA_MAX_AGE_MS)
+        ? await readAdminSnapshotCacheAsync(adminUid, ADMIN_DELTA_MAX_AGE_MS)
         : null;
+
+      // Paint warm IndexedDB data immediately so UI stays responsive even on slow network or daily quota limits
+      if (deltaBase && deltaBase.members.length > 0) {
+        setMembers(deltaBase.members);
+        if (deltaBase.serverUserCounts) setServerUserCounts(deltaBase.serverUserCounts);
+        setWithdrawals(deltaBase.withdrawals);
+        setCommissions(deltaBase.commissions);
+        lastSyncedAtRef.current = deltaBase.syncedIso;
+        setLastSyncedAt(deltaBase.syncedIso);
+      }
 
       setAdminDataLoading(true);
       setFirestoreError(null);
@@ -864,7 +1076,7 @@ export function AdminPage({
           if (deltaBase && deltaBase.members.length > 0 && deltaBase.syncedIso) {
             const sinceMs = new Date(deltaBase.syncedIso).getTime();
             if (!Number.isNaN(sinceMs)) {
-              const sinceTs = Timestamp.fromMillis(Math.max(0, sinceMs - 120_000));
+              const sinceTs = Timestamp.fromMillis(Math.max(0, sinceMs - 180_000));
               const deltaRes = await getDocs(
                 query(
                   collection(db, 'users'),
@@ -882,12 +1094,13 @@ export function AdminPage({
                   byUid.set(updatedMember.uid, updatedMember);
                 }
                 const merged = Array.from(byUid.values());
-                if (
+                // Avoid catastrophic 2,269+ read full rescan when count differs only slightly (e.g. a deleted test doc)
+                const withinTolerance =
                   expectedTotal === null ||
                   (expectedTotal <= maxLoadedCap
-                    ? merged.length === expectedTotal
-                    : merged.length >= maxLoadedCap)
-                ) {
+                    ? Math.abs(merged.length - expectedTotal) <= 50
+                    : merged.length >= maxLoadedCap - 50);
+                if (withinTolerance) {
                   return merged;
                 }
               }
@@ -896,11 +1109,66 @@ export function AdminPage({
           return fetchAllUsersPaginated(expectedTotal);
         };
 
-        const liveCountsPromise = fetchLiveUserCounts();
-        const [liveCountsRes, usersRes, withdrawalsRes, commissionsRes] = await Promise.allSettled([
-          liveCountsPromise,
-          liveCountsPromise.then((counts) => fetchUsersSmart(counts)),
-          fetchAllQueryDocs((cursor) =>
+        const fetchWithdrawalsSmart = async (): Promise<AdminWithdrawalRow[]> => {
+          if (deltaBase && deltaBase.withdrawals.length > 0 && deltaBase.syncedIso) {
+            const sinceMs = new Date(deltaBase.syncedIso).getTime();
+            if (!Number.isNaN(sinceMs)) {
+              const sinceTs = Timestamp.fromMillis(Math.max(0, sinceMs - 180_000));
+              try {
+                const [pendingSnap, recentSnap] = await Promise.all([
+                  getDocs(
+                    query(
+                      collectionGroup(db, 'withdrawals'),
+                      where('status', '==', 'pending'),
+                      limit(200),
+                    ),
+                  ),
+                  getDocs(
+                    query(
+                      collectionGroup(db, 'withdrawals'),
+                      where('createdAt', '>=', sinceTs),
+                      limit(200),
+                    ),
+                  ),
+                ]);
+                if (pendingSnap.docs.length < 200 && recentSnap.docs.length < 200) {
+                  const livePendingIds = new Set<string>();
+                  const byKey = new Map<string, AdminWithdrawalRow>();
+                  for (const existing of deltaBase.withdrawals) {
+                    byKey.set(`${existing.userId}:${existing.id}`, existing);
+                  }
+                  for (const dSnap of recentSnap.docs) {
+                    const row = parseWithdrawalDoc(dSnap);
+                    byKey.set(`${row.userId}:${row.id}`, row);
+                    if (row.status === 'pending') livePendingIds.add(`${row.userId}:${row.id}`);
+                  }
+                  for (const dSnap of pendingSnap.docs) {
+                    const row = parseWithdrawalDoc(dSnap);
+                    const key = `${row.userId}:${row.id}`;
+                    byKey.set(key, row);
+                    livePendingIds.add(key);
+                  }
+                  // Any previously-pending row absent from the complete live pending query was approved elsewhere
+                  for (const [key, row] of byKey.entries()) {
+                    if (row.status === 'pending' && !livePendingIds.has(key)) {
+                      byKey.set(key, { ...row, status: 'approved' });
+                    }
+                  }
+                  return Array.from(byKey.values());
+                }
+              } catch (err) {
+                const code =
+                  typeof err === 'object' && err !== null && 'code' in err
+                    ? String((err as { code?: unknown }).code)
+                    : '';
+                // Only fall through to full scan if collectionGroup lacks a single-field index
+                if (code !== 'failed-precondition') {
+                  throw err;
+                }
+              }
+            }
+          }
+          const docs = await fetchAllQueryDocs((cursor) =>
             cursor
               ? query(
                   collectionGroup(db, 'withdrawals'),
@@ -908,8 +1176,36 @@ export function AdminPage({
                   startAfter(cursor),
                 )
               : query(collectionGroup(db, 'withdrawals'), limit(ADMIN_PAGE_SIZE)),
-          ),
-          fetchAllQueryDocs((cursor) =>
+          );
+          return docs.map((dSnap) => parseWithdrawalDoc(dSnap));
+        };
+
+        const fetchCommissionsSmart = async (): Promise<CommissionRecord[]> => {
+          if (deltaBase && deltaBase.commissions.length > 0 && deltaBase.syncedIso) {
+            const sinceMs = new Date(deltaBase.syncedIso).getTime();
+            if (!Number.isNaN(sinceMs)) {
+              const sinceTs = Timestamp.fromMillis(Math.max(0, sinceMs - 180_000));
+              const deltaSnap = await getDocs(
+                query(
+                  collection(db, 'commissions'),
+                  where('createdAt', '>=', sinceTs),
+                  limit(ADMIN_PAGE_SIZE),
+                ),
+              );
+              if (deltaSnap.docs.length < ADMIN_PAGE_SIZE) {
+                const byId = new Map<string, CommissionRecord>();
+                for (const existing of deltaBase.commissions) {
+                  byId.set(existing.id, existing);
+                }
+                for (const dSnap of deltaSnap.docs) {
+                  const row = parseCommissionDoc(dSnap);
+                  byId.set(row.id, row);
+                }
+                return Array.from(byId.values());
+              }
+            }
+          }
+          const docs = await fetchAllQueryDocs((cursor) =>
             cursor
               ? query(
                   collection(db, 'commissions'),
@@ -922,7 +1218,16 @@ export function AdminPage({
                   orderBy('createdAt', 'desc'),
                   limit(ADMIN_PAGE_SIZE),
                 ),
-          ),
+          );
+          return docs.map(parseCommissionDoc);
+        };
+
+        const liveCountsPromise = fetchLiveUserCounts();
+        const [liveCountsRes, usersRes, withdrawalsRes, commissionsRes] = await Promise.allSettled([
+          liveCountsPromise,
+          liveCountsPromise.then((counts) => fetchUsersSmart(counts)),
+          fetchWithdrawalsSmart(),
+          fetchCommissionsSmart(),
         ]);
 
         let parsedMembers: MemberProfile[] = [];
@@ -963,9 +1268,7 @@ export function AdminPage({
         }
 
         if (withdrawalsRes.status === 'fulfilled') {
-          const list: AdminWithdrawalRow[] = withdrawalsRes.value.map((dSnap) =>
-            parseWithdrawalDoc(dSnap),
-          );
+          const list: AdminWithdrawalRow[] = [...withdrawalsRes.value];
           list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           parsedWithdrawals = list;
           setWithdrawals(list);
@@ -1009,7 +1312,7 @@ export function AdminPage({
         }
 
         if (commissionsRes.status === 'fulfilled') {
-          const list: CommissionRecord[] = commissionsRes.value.map(parseCommissionDoc);
+          const list: CommissionRecord[] = [...commissionsRes.value];
           list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           parsedCommissions = list;
           setCommissions(list);
@@ -1043,8 +1346,10 @@ export function AdminPage({
         }
 
         const nowIso = new Date().toISOString();
-        lastSyncedAtRef.current = nowIso;
-        setLastSyncedAt(nowIso);
+        if (!hitQuota) {
+          lastSyncedAtRef.current = nowIso;
+          setLastSyncedAt(nowIso);
+        }
         if (!hitQuota && usersRes.status === 'fulfilled') {
           writeAdminSnapshotCache(adminUid, {
             syncedIso: nowIso,
@@ -1114,11 +1419,11 @@ export function AdminPage({
       void loadAdminFirestoreData(false, true);
     };
 
-    const intervalId = window.setInterval(tick, 180_000);
+    const intervalId = window.setInterval(tick, 600_000);
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         const lastMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
-        if (Date.now() - lastMs >= 165_000) {
+        if (Date.now() - lastMs >= 585_000) {
           tick();
         }
       }
@@ -1694,12 +1999,18 @@ export function AdminPage({
       }
 
       if (data.token) {
+        const nextUsername = data.username || cleanUser;
+        const now = Date.now();
+        lastActivityRef.current = now;
+        lastPersistedActivityWriteRef.current = now;
+        writePersistedAdminSession(data.token, nextUsername, now);
         setAdminToken(data.token);
-        setAdminUsername(data.username || cleanUser);
+        setAdminUsername(nextUsername);
         setEnvLocked(Boolean(data.envLocked));
         setNeedsSetup(false);
         setPasswordInput('');
         setConfirmPasswordInput('');
+        setAuthError(null);
       }
     } catch (err) {
       const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
@@ -1721,6 +2032,7 @@ export function AdminPage({
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
     }
+    clearPersistedAdminSession();
     setAdminToken(null);
     setAdminUsername('');
     setPasswordInput('');
@@ -3182,7 +3494,7 @@ export function AdminPage({
                   />
                   <span>
                     {autoRefreshEnabled && !firestoreQuotaExceeded
-                      ? 'Auto-Refresh: Kila 3m'
+                      ? 'Auto-Refresh: Kila 10m'
                       : 'Auto-Refresh: Imezimwa'}
                   </span>
                 </span>

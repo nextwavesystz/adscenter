@@ -331,20 +331,21 @@ function mapUserDocToProfile(uid: string, data: Record<string, unknown>): Member
 }
 
 const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
-const MEMBER_AUX_CACHE_PREFIX = 'adscenter:member_aux_v1:';
-const MEMBER_AUX_CACHE_TTL_MS = 5 * 60 * 1000;
+const MEMBER_AUX_CACHE_PREFIX = 'adscenter:member_aux_v2:';
+const MEMBER_AUX_CACHE_TTL_MS = 20 * 60 * 1000;
 
 interface MemberAuxCachePayload {
   cachedAt: number;
   withdrawals?: WithdrawRecord[];
   commissions?: CommissionRecord[];
+  l1?: TeamMemberRecord[];
   l2?: TeamMemberRecord[];
   l3?: TeamMemberRecord[];
 }
 
 function readMemberAuxCache(uid: string): MemberAuxCachePayload | null {
   try {
-    const raw = window.sessionStorage.getItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`);
+    const raw = window.localStorage.getItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as MemberAuxCachePayload;
     if (!parsed || typeof parsed.cachedAt !== 'number') return null;
@@ -363,7 +364,7 @@ function writeMemberAuxCache(uid: string, patch: Partial<MemberAuxCachePayload>)
       ...patch,
       cachedAt: Date.now(),
     };
-    window.sessionStorage.setItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`, JSON.stringify(next));
+    window.localStorage.setItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`, JSON.stringify(next));
   } catch {
     // Ignore storage quota errors
   }
@@ -371,7 +372,7 @@ function writeMemberAuxCache(uid: string, patch: Partial<MemberAuxCachePayload>)
 
 function clearMemberAuxCache(uid: string): void {
   try {
-    window.sessionStorage.removeItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`);
+    window.localStorage.removeItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`);
   } catch {
     // Ignore storage errors
   }
@@ -601,9 +602,10 @@ export function useMemberSession(options?: {
       l3: nextL3 ?? prev.l3,
     }));
     const cachePatch: Partial<MemberAuxCachePayload> = {};
+    if (nextL1 !== null) cachePatch.l1 = nextL1;
     if (nextL2 !== null) cachePatch.l2 = nextL2;
     if (nextL3 !== null) cachePatch.l3 = nextL3;
-    if (nextL2 !== null || nextL3 !== null) {
+    if (nextL1 !== null || nextL2 !== null || nextL3 !== null) {
       writeMemberAuxCache(uid, cachePatch);
     }
   }, []);
@@ -623,7 +625,7 @@ export function useMemberSession(options?: {
     setMemberWithdrawals(cachedAux?.withdrawals ?? []);
     setCommissions(cachedAux?.commissions ?? []);
     setTeamByLevel({
-      l1: [],
+      l1: cachedAux?.l1 ?? [],
       l2: cachedAux?.l2 ?? [],
       l3: cachedAux?.l3 ?? [],
     });
@@ -749,7 +751,7 @@ export function useMemberSession(options?: {
       lastCommissionSumRef.current = profileCommissionEarned;
       clearMemberAuxCache(effectiveUid);
       lastTeamTabFetchAtRef.current = Date.now();
-      void Promise.allSettled([fetchTeamData(effectiveUid, false), fetchCommissions(effectiveUid)]);
+      void Promise.allSettled([fetchTeamData(effectiveUid, true), fetchCommissions(effectiveUid)]);
     }
   }, [
     enabled,
@@ -762,7 +764,7 @@ export function useMemberSession(options?: {
     fetchCommissions,
   ]);
 
-  // Keep direct Level 1 referrals live-synced so the top Bell badge updates immediately when someone registers via your direct link
+  // Load L1 via cached one-time fetch on dashboard, and only open a live L1 onSnapshot when Updates/Team view is active
   useEffect(() => {
     if (
       !enabled ||
@@ -771,6 +773,14 @@ export function useMemberSession(options?: {
       quotaExceeded ||
       profileActivationStatus !== 'active'
     ) {
+      return;
+    }
+
+    if (!liveTeamSync) {
+      const cachedAux = readMemberAuxCache(effectiveUid);
+      if (!cachedAux?.l1) {
+        void fetchTeamData(effectiveUid, true);
+      }
       return;
     }
 
@@ -797,7 +807,11 @@ export function useMemberSession(options?: {
 
     const unsub1 = onSnapshot(
       query(collection(db, 'team_members'), where('upline1Uid', '==', effectiveUid), limit(50)),
-      (snap) => setTeamByLevel((prev) => ({ ...prev, l1: mapLiveL1(snap.docs) })),
+      (snap) => {
+        const nextL1 = mapLiveL1(snap.docs);
+        setTeamByLevel((prev) => ({ ...prev, l1: nextL1 }));
+        writeMemberAuxCache(effectiveUid, { l1: nextL1 });
+      },
       (err) => {
         if (isFirestoreUnavailableError(err)) return;
         if (isFirestoreQuotaError(err)) {
@@ -812,7 +826,7 @@ export function useMemberSession(options?: {
     return () => {
       unsub1();
     };
-  }, [enabled, authReady, effectiveUid, quotaExceeded, profileActivationStatus]);
+  }, [enabled, liveTeamSync, authReady, effectiveUid, quotaExceeded, profileActivationStatus, fetchTeamData]);
 
   // Load L2/L3 & refresh commissions lazily when user opens Updates & Timu Yangu (throttled to avoid tab-switch read spikes)
   useEffect(() => {
@@ -833,7 +847,7 @@ export function useMemberSession(options?: {
       cachedAux?.l2 &&
       cachedAux?.l3 &&
       teamLoadedForUidRef.current === effectiveUid &&
-      now - lastTeamTabFetchAtRef.current < 180_000
+      now - lastTeamTabFetchAtRef.current < 600_000
     ) {
       return;
     }

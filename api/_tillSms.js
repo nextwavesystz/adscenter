@@ -62,7 +62,7 @@ async function readStoreAsync() {
   const envSecret = process.env.SMS_WEBHOOK_SECRET?.trim() || '';
   if (isSharedKvConfigured()) {
     const kv = await kvGetJson(TILL_KV_KEY);
-    if (kv) {
+    if (kv && typeof kv === 'object' && !Array.isArray(kv)) {
       const storedSecret =
         typeof kv.webhookSecret === 'string' && kv.webhookSecret.length >= 16
           ? kv.webhookSecret
@@ -160,15 +160,16 @@ const CODE_STOPWORDS = new Set([
 
 function extractEarliestAmount(segment) {
   const amountPatterns = [
-    /(?:tzs|tsh|shs?)\.?\s*([0-9][0-9,]{2,10})(?:\.\d{1,2})?/gi,
-    /([0-9][0-9,]{2,10})(?:\.\d{1,2})?\s*(?:\/=|tzs|tsh)\b/gi,
-    /(?:kiasi|amount)\s*[:=-]?\s*(?:tzs|tsh|shs?)?\.?\s*([0-9][0-9,]{2,10})/gi,
+    /(?:tzs|tshs?|shs?)\.?\s*([0-9][0-9,\s]{2,11})(?:\.\d{1,2})?/gi,
+    /([0-9][0-9,]{2,10})(?:\.\d{1,2})?\s*(?:\/=|tzs|tshs?|shs?)\b/gi,
+    /(?:kiasi|amount)\s*[:=-]?\s*(?:tzs|tshs?|shs?)?\.?\s*([0-9][0-9,\s]{2,11})/gi,
   ];
   let best = null;
   for (const pattern of amountPatterns) {
     for (const m of segment.matchAll(pattern)) {
       if (!m?.[1] || typeof m.index !== 'number') continue;
-      const parsedInt = Number(m[1].replace(/,/g, ''));
+      const digits = m[1].replace(/[,\s]/g, '');
+      const parsedInt = Number(digits);
       if (
         Number.isFinite(parsedInt) &&
         parsedInt >= 100 &&
@@ -192,7 +193,7 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
       /\b(?:salio(?:\s+\w+){0,2}|new\s+(?:[a-z0-9-]+\s+){0,3}balance|current\s+balance|available\s+balance|balance\s*[:=-]?|bal\s*[:=-]?|makato|tozo|fee|commission)\b/i,
     )[0] || normalizedMsg;
 
-  const amount = extractEarliestAmount(headPart);
+  const amount = extractEarliestAmount(headPart) ?? extractEarliestAmount(normalizedMsg);
 
   let packageId = null;
   if (amount !== null) {
@@ -202,44 +203,52 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
   }
 
   let maskedPhone = null;
-  const maskedMatch = normalizedMsg.match(/\b((?:0|255)[67]\d{2})\*{2,5}(\d{3,4})\b/);
+  const maskedMatch = normalizedMsg.match(
+    /(?:^|[^\d])((?:\+?255|0)?[67]\d{2})[\s-]*[*xX#]{2,6}[\s-]*(\d{2,4})(?!\d)/,
+  );
   if (maskedMatch?.[1] && maskedMatch?.[2]) {
-    const rawPrefix = maskedMatch[1];
-    const prefixLocal = rawPrefix.startsWith('255') ? `0${rawPrefix.slice(3)}` : rawPrefix;
+    const rawPrefix = maskedMatch[1].replace(/\D/g, '');
+    const prefixLocal = rawPrefix.startsWith('255')
+      ? `0${rawPrefix.slice(3)}`
+      : rawPrefix.startsWith('0')
+        ? rawPrefix
+        : `0${rawPrefix}`;
     maskedPhone = {
       prefixLocal,
       suffix: maskedMatch[2],
-      raw: maskedMatch[0],
+      raw: maskedMatch[0].trim(),
     };
   }
 
-  let payerPhone = null;
-  const phoneCandidates = normalizedMsg.match(/(?:\+?255|0)[67][\d\s-]{7,10}\d/g) || [];
+  const payerPhones = [];
+  const phoneCandidates =
+    normalizedMsg.match(/(?:\+?255[\s-]?|0)?[67][\d\s-]{7,10}\d/g) || [];
   for (const cand of phoneCandidates) {
     const digitsOnly = cand.replace(/\D/g, '');
     if (digitsOnly === SELCOM_TILL_NUMBER) continue;
     const msisdn = normalizeTzMsisdn(digitsOnly);
-    if (msisdn) {
-      payerPhone = msisdn;
-      break;
+    if (msisdn && !payerPhones.includes(msisdn)) {
+      payerPhones.push(msisdn);
     }
   }
+  const payerPhone = payerPhones[0] ?? null;
 
   let payerName = null;
-  const payerLineMatch = String(rawMessage || '').match(
-    /\bPayer\s*[:#-]?\s*([A-Za-z][A-Za-z\s.'-]{2,60}?)(?:\s*\(|\r?\n|$)/i,
-  );
-  if (payerLineMatch?.[1]) {
-    const cleaned = payerLineMatch[1].replace(/\s+/g, ' ').trim();
-    if (cleaned.length >= 3) {
-      payerName = cleaned.toUpperCase();
-    }
-  } else {
-    const mpesaNameMatch = normalizedMsg.match(
-      /kutoka\s+(?:\+?255|0)[67]\d{8}\s*[-–]\s*([A-Za-z][A-Za-z\s.'-]{2,50}?)(?:\s+kwenda|\s+salio|\.)/i,
-    );
-    if (mpesaNameMatch?.[1]) {
-      payerName = mpesaNameMatch[1].replace(/\s+/g, ' ').trim().toUpperCase();
+  const rawText = String(rawMessage || '');
+  const labeledNamePatterns = [
+    /\b(?:Payer|Mlipaji|Mteja|Customer|Name|Jina|By)\s*[:#-]?\s*([A-Za-z][A-Za-z\s.'-]{2,60}?)(?:\s*\(|\s*[-–]\s*(?:\+?255|0)?[67]|\r?\n|,|\.|$)/i,
+    /\bkutoka\s+(?:\+?255|0)?[67][\d\s*-]{6,12}\s*[-–]\s*([A-Za-z][A-Za-z\s.'-]{2,50}?)(?:\s+kwenda|\s+salio|\s*\(|\s*,|\.|$)/i,
+    /\b(?:kutoka|from)\s+(?:kwa\s+)?([A-Za-z][A-Za-z\s.'-]{3,50}?)(?:\s*\(|\s*[-–]|\s+tarehe|\s+on\s|\s+kwenda|\s+salio|\s+ref|\s+trans|\s*,|\.|$)/i,
+  ];
+  for (const pattern of labeledNamePatterns) {
+    const match = rawText.match(pattern) || normalizedMsg.match(pattern);
+    if (match?.[1]) {
+      const cleaned = match[1].replace(/\s+/g, ' ').trim();
+      const words = normalizeNameWords(cleaned);
+      if (words.length >= 2 && !/^(SELCOM|NEXTWAVE|MPESA|TIGOPESA|AIRTEL|HALOPESA|TANQR)$/i.test(words[0])) {
+        payerName = cleaned.toUpperCase();
+        break;
+      }
     }
   }
 
@@ -267,7 +276,7 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
     for (const rawTok of tokenMatches) {
       const upper = rawTok.toUpperCase();
       if (upper === SELCOM_TILL_NUMBER || CODE_STOPWORDS.has(upper)) continue;
-      if (payerPhone && (upper.includes(payerPhone) || upper === `0${payerPhone.slice(3)}`)) continue;
+      if (payerPhones.some((p) => upper.includes(p) || upper === `0${p.slice(3)}`)) continue;
       if (/[A-Z]/.test(upper) && /\d/.test(upper)) {
         receiptCode = upper;
         break;
@@ -293,10 +302,14 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
     /(?:imeshindwa|failed|reversed|imerudishwa|refund|cancelled|umemtumia|umetuma|umetolewa|withdrawn|kutolewa)/i.test(
       normalizedMsg,
     );
+  const mentionsOurTill =
+    normalizedMsg.includes(SELCOM_TILL_NUMBER) || /nextwave\s*store/i.test(normalizedMsg);
   const tillMention = normalizedMsg.match(
     /\b(?:merchant#?|lipa\s*namba|till(?:\s*no)?)\s*[:.#-]?\s*(\d{5,10})\b/i,
   );
-  const isWrongTill = Boolean(tillMention?.[1] && tillMention[1] !== SELCOM_TILL_NUMBER);
+  const isWrongTill = Boolean(
+    !mentionsOurTill && tillMention?.[1] && tillMention[1] !== SELCOM_TILL_NUMBER,
+  );
 
   const isIncomingPayment = Boolean(
     amount !== null &&
@@ -312,6 +325,7 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
     transId,
     payerName,
     payerPhone,
+    payerPhones,
     maskedPhone,
     network,
     packageId,
@@ -470,10 +484,15 @@ export function matchAndClaimTillPayment(params) {
         (recordTransTail.length >= 6 && recordTransTail === tok),
     );
 
+    const recordPhones = Array.isArray(r.parsed.payerPhones) && r.parsed.payerPhones.length > 0
+      ? r.parsed.payerPhones
+      : r.parsed.payerPhone
+        ? [r.parsed.payerPhone]
+        : [];
     const exactPhoneMatched =
-      Boolean(r.parsed.payerPhone) &&
-      ((Boolean(refMsisdn) && r.parsed.payerPhone === refMsisdn) ||
-        (Boolean(profileMsisdn) && r.parsed.payerPhone === profileMsisdn));
+      recordPhones.length > 0 &&
+      ((Boolean(refMsisdn) && recordPhones.includes(refMsisdn)) ||
+        (Boolean(profileMsisdn) && recordPhones.includes(profileMsisdn)));
 
     const maskedRefMatched = phoneMatchesMasked(refLocalPhone, r.parsed.maskedPhone);
     const maskedProfileMatched = phoneMatchesMasked(profileLocalPhone, r.parsed.maskedPhone);
@@ -568,10 +587,22 @@ export async function getTillWebhookSecretAsync() {
   if (envSecret) {
     return { secret: envSecret, envLocked: true };
   }
-  const store = await readStoreAsync();
   if (isSharedKvConfigured()) {
+    const kv = await kvGetJson(TILL_KV_KEY);
+    if (
+      kv &&
+      typeof kv === 'object' &&
+      !Array.isArray(kv) &&
+      typeof kv.webhookSecret === 'string' &&
+      kv.webhookSecret.length >= 16
+    ) {
+      return { secret: kv.webhookSecret, envLocked: false };
+    }
+    const store = readStoreFile();
     await writeStoreAsync(store);
+    return { secret: store.webhookSecret, envLocked: false };
   }
+  const store = readStoreFile();
   return { secret: store.webhookSecret, envLocked: false };
 }
 
@@ -703,10 +734,15 @@ export async function matchAndClaimTillPaymentAsync(params) {
         (recordTransTail.length >= 6 && recordTransTail === tok),
     );
 
+    const recordPhones = Array.isArray(r.parsed.payerPhones) && r.parsed.payerPhones.length > 0
+      ? r.parsed.payerPhones
+      : r.parsed.payerPhone
+        ? [r.parsed.payerPhone]
+        : [];
     const exactPhoneMatched =
-      Boolean(r.parsed.payerPhone) &&
-      ((Boolean(refMsisdn) && r.parsed.payerPhone === refMsisdn) ||
-        (Boolean(profileMsisdn) && r.parsed.payerPhone === profileMsisdn));
+      recordPhones.length > 0 &&
+      ((Boolean(refMsisdn) && recordPhones.includes(refMsisdn)) ||
+        (Boolean(profileMsisdn) && recordPhones.includes(profileMsisdn)));
 
     const maskedRefMatched = phoneMatchesMasked(refLocalPhone, r.parsed.maskedPhone);
     const maskedProfileMatched = phoneMatchesMasked(profileLocalPhone, r.parsed.maskedPhone);

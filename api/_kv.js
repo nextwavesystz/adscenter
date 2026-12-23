@@ -46,10 +46,15 @@ export async function kvGetJson(key) {
     if (!res.ok) return null;
     const json = await res.json().catch(() => null);
     if (!json || json.result === null || json.result === undefined) return null;
-    if (typeof json.result === 'string') {
-      return JSON.parse(json.result);
+    let parsed = json.result;
+    for (let i = 0; i < 2 && typeof parsed === 'string'; i += 1) {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        break;
+      }
     }
-    return json.result;
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
     return null;
   }
@@ -66,7 +71,7 @@ export async function kvSetJson(key, value) {
         Authorization: `Bearer ${cfg.token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(serialized),
+      body: serialized,
     });
     return res.ok;
   } catch {

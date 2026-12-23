@@ -55,8 +55,18 @@ const selcomOrders = new Map<string, { status: string; amount: number; phone: st
 // Admin security state (HMAC session secret + scrypt credentials store + rate limiting)
 const ADMIN_AUTH_DIR = path.resolve(__dirname, '.data');
 const ADMIN_AUTH_FILE = path.join(ADMIN_AUTH_DIR, 'admin-auth.json');
-const ADMIN_SESSION_SECRET =
-  process.env.ADMIN_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const ADMIN_SESSION_SECRET = (() => {
+  const explicit = process.env.ADMIN_SESSION_SECRET?.trim();
+  if (explicit && explicit.length >= 16) return explicit;
+  const seed = [
+    process.env.ADMIN_PASSWORD?.trim() || '',
+    process.env.SELCOM_API_SECRET?.trim() || '',
+    process.env.GEMINI_API_KEY?.trim() || '',
+    process.env.SMS_WEBHOOK_SECRET?.trim() || '',
+    'adscenter-vercel-admin-session-v1',
+  ].join('|');
+  return crypto.createHash('sha256').update(seed, 'utf8').digest('hex');
+})();
 const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const revokedAdminTokens = new Set<string>();
 const adminLoginAttempts = new Map<string, { count: number; resetAt: number }>();
