@@ -397,8 +397,11 @@ service cloud.firestore {
           && incoming().status == 'pending'
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId))
-          && (!('payoutSource' in incoming())
-            || incoming().payoutSource == 'referral'
+          && get(/databases/$(database)/documents/users/$(userId)).data.balance >= incoming().amount
+          && getAfter(/databases/$(database)/documents/users/$(userId)).data.balance == (get(/databases/$(database)/documents/users/$(userId)).data.balance - incoming().amount)
+          && (((!('payoutSource' in incoming()) || incoming().payoutSource == 'referral')
+              && get(/databases/$(database)/documents/users/$(userId)).data.activationStatus == 'active'
+              && incoming().amount <= get(/databases/$(database)/documents/users/$(userId)).data.commissionEarned)
             || (incoming().payoutSource == 'video_special'
               && 'videoWithdrawAllowed' in get(/databases/$(database)/documents/users/$(userId)).data
               && get(/databases/$(database)/documents/users/$(userId)).data.videoWithdrawAllowed == true));

@@ -20,23 +20,29 @@ const FIRST_NAMES = [
   'Mariam', 'Hassan', 'Jumanne', 'Kuria', 'Julie', 'Neema', 'Baraka', 'Asha', 'Grace', 'Rajabu',
   'Halima', 'Emmanuel', 'Kelvin', 'Hamisi', 'Salma', 'Ibrahimu', 'Joyce', 'Mohamed', 'Upendo', 'Daniel',
   'Zuhura', 'Godfrey', 'Farida', 'Paschal', 'Mwajuma', 'Elias', 'Nasra', 'Jackson', 'Beatrice', 'Yusuph',
-  'Erick', 'Pendo', 'Ramadhani', 'Fatuma', 'Josephat', 'Rukia', 'Dickson', 'Subira', 'Omary', 'Janeth',
+  'Erick', 'Pendo', 'Ramadhani', 'Fatuma', 'Josephat', 'Rukia', 'Dickson', 'Subira', 'Haji', 'Janeth',
   'Benedict', 'Agnes', 'Irene', 'Steven', 'Sophia', 'Esther', 'Joseph', 'Zainabu', 'Bakari', 'Victor',
-  'Khadija', 'Hussein', 'Mwanahamisi', 'Frank', 'Ally', 'Hadija', 'Said', 'Mariamu', 'Ismail', 'Veronica',
+  'Khadija', 'Hussein', 'Mwanahamisi', 'Frank', 'Ally', 'Latifa', 'Said', 'Saumu', 'Ismail', 'Veronica',
   'Shaban', 'Gloria', 'Rashid', 'Mwanaidi', 'Peter', 'Lilian', 'Issa', 'Nuru', 'Clement', 'Bahati',
   'Zuberi', 'Wema', 'Selemani', 'Happy', 'Mustafa', 'Fadhila', 'Paul', 'Jackline', 'Haruna', 'Marietha',
+  'Samson', 'Tumaini', 'Athumani', 'Devotha', 'Daudi', 'Mwanajuma', 'Gideon', 'Tabitha', 'Iddi', 'Zakia',
+  'Boniface', 'Sabrina', 'Yahaya', 'Hilda', 'Meshack', 'Flora', 'Twaha', 'Prisca', 'Kassim', 'Jesca',
+  'Charles', 'Edna', 'Mikidadi', 'Stella', 'Festo', 'Mwanahawa', 'Nuhu', 'Zena', 'Ezekiel', 'Christina',
 ];
 
 const SURNAMES = [
   'Mushi', 'Massawe', 'Kimaro', 'Mwakalindile', 'Msigwa', 'Mwenda', 'Mkumbwa', 'Mapunda', 'Shayo', 'Chacha',
-  'Mbwambo', 'Ally', 'Nassoro', 'Shirima', 'Ndomba', 'Omari', 'Lyimo', 'Selemani', 'Nyoni', 'Shabani',
-  'Mwakalinga', 'Mhando', 'Tarimo', 'Mwinuka', 'Mfugale', 'Mwasote', 'Kessy', 'Salum', 'Komba', 'Issa',
-  'Magesa', 'Rashid', 'Mkude', 'Mgaya', 'Maulid', 'Mosha', 'Nkwabi', 'Mfinanga', 'Ngowi', 'Lema',
-  'Kondo', 'Mwandambo', 'Temba', 'Msuya', 'Mgonja', 'Kiwelu', 'Makame', 'Nanyaro', 'Ndunguru', 'Pallangyo',
-  'Mwambene', 'Kileo', 'Mariki', 'Swai', 'Kaaya', 'Mrema', 'Mbise', 'Kitomari', 'Mnzava', 'Mchomvu',
-  'Mtui', 'Khamis', 'Mdoe', 'Kagoma', 'Mwansasu', 'Ngalawa', 'Sanga', 'Kapinga', 'Lugome', 'Mbilinyi',
-  'Kiula', 'Nchimbi', 'Mrope', 'Kipingu', 'Mwakyusa', 'Ngalla', 'Kibona', 'Semfuko', 'Mwambe', 'Kombo',
-  'Mlay', 'Ndosi', 'Suleiman', 'Mkandawile', 'Minja', 'Mtei', 'Ngonyani', 'Kijazi',
+  'Mbwambo', 'Ally', 'Nassoro', 'Shirima', 'Ndomba', 'Lyimo', 'Selemani', 'Nyoni', 'Shabani', 'Mwakalinga',
+  'Mhando', 'Tarimo', 'Mwinuka', 'Mfugale', 'Mwasote', 'Kessy', 'Salum', 'Komba', 'Issa', 'Magesa',
+  'Rashid', 'Mkude', 'Mgaya', 'Maulid', 'Mosha', 'Nkwabi', 'Mfinanga', 'Ngowi', 'Lema', 'Kondo',
+  'Mwandambo', 'Temba', 'Msuya', 'Mgonja', 'Kiwelu', 'Makame', 'Nanyaro', 'Ndunguru', 'Pallangyo', 'Mwambene',
+  'Kileo', 'Mariki', 'Swai', 'Kaaya', 'Mrema', 'Mbise', 'Kitomari', 'Mnzava', 'Mchomvu', 'Mtui',
+  'Khamis', 'Mdoe', 'Kagoma', 'Mwansasu', 'Ngalawa', 'Sanga', 'Kapinga', 'Lugome', 'Mbilinyi', 'Kiula',
+  'Nchimbi', 'Mrope', 'Kipingu', 'Mwakyusa', 'Ngalla', 'Kibona', 'Semfuko', 'Mwambe', 'Kombo', 'Mlay',
+  'Ndosi', 'Suleiman', 'Mkandawile', 'Minja', 'Mtei', 'Ngonyani', 'Kijazi', 'Mwakipesile', 'Kweka', 'Masoud',
+  'Mlawa', 'Mhagama', 'Kitaly', 'Nyangusi', 'Mwakilama', 'Mtenga', 'Lukumay', 'Mponda', 'Chambua', 'Kibiki',
+  'Senguo', 'Mwalimu', 'Mavunde', 'Kikwete', 'Ntandu', 'Mollel', 'Siyame', 'Bwiru', 'Masanja', 'Mnyika',
+  'Katunzi', 'Mwakagenda', 'Msambwa', 'Mkapa', 'Lusewa', 'Mwita', 'Haule', 'Kazimoto', 'Mgumba', 'Mussa',
 ];
 
 const PLACES = [
@@ -93,7 +99,10 @@ const PREFIXES = [
   '786', '712', '755', '763', '678', '745', '718', '765', '754', '655', '784',
   '688', '742', '625', '714', '693', '758',
 ];
-const SEEN_PAIRS_KEY = 'adscenter_toast_seen_pairs_v5';
+const SEEN_PAIRS_KEY = 'adscenter_toast_seen_pairs_v6';
+const SHOWN_REAL_IDS_KEY = 'adscenter_toast_shown_real_ids_v2';
+const MAX_STORED_SEEN_NAMES = 800;
+const MAX_STORED_REAL_IDS = 300;
 
 interface RealPublicPayout {
   id: string;
@@ -134,10 +143,14 @@ function drawFromDeck<T>(deckRef: { current: T[] }, source: readonly T[], lastVa
   return deckRef.current.shift() as T;
 }
 
-function loadSeenPairs(): Set<string> {
+function normalizeNameKey(rawName: string): string {
+  return rawName.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function loadPersistedSet(key: string): Set<string> {
   if (typeof window === 'undefined') return new Set();
   try {
-    const raw = window.sessionStorage.getItem(SEEN_PAIRS_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed)
@@ -148,10 +161,10 @@ function loadSeenPairs(): Set<string> {
   }
 }
 
-function saveSeenPairs(seen: Set<string>): void {
+function savePersistedSet(key: string, values: Set<string>, maxItems: number): void {
   if (typeof window === 'undefined') return;
   try {
-    window.sessionStorage.setItem(SEEN_PAIRS_KEY, JSON.stringify([...seen].slice(-300)));
+    window.localStorage.setItem(key, JSON.stringify([...values].slice(-maxItems)));
   } catch {
     // Ignore storage errors
   }
@@ -262,23 +275,23 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
   const timeDeckRef = useRef<string[]>([]);
   const lastFirstRef = useRef<string | undefined>(undefined);
   const lastSurnameRef = useRef<string | undefined>(undefined);
+  const recentFirstsRef = useRef<string[]>([]);
+  const recentSurnamesRef = useRef<string[]>([]);
   const lastPlaceRef = useRef<string | undefined>(undefined);
   const lastBracketRef = useRef<AmountBracket | undefined>(undefined);
   const lastTimeRef = useRef<string | undefined>(undefined);
   const recentAmountsRef = useRef<number[]>([]);
   const seenPairsRef = useRef<Set<string> | null>(null);
+  const shownRealIdsRef = useRef<Set<string> | null>(null);
   // Start with at least 4-7 normal payouts before any rare 1M+ highlight appears
   const forceNormalAfterMillionRef = useRef<number>(randomInt(4, 7));
   const nextTimerRef = useRef<number | undefined>(undefined);
   const hideTimerRef = useRef<number | undefined>(undefined);
   const scheduleAfterGapRef = useRef<((delayMs: number) => void) | null>(null);
 
-  // Real approved member payouts state (from non-PII Firestore public_payouts)
-  const realPoolRef = useRef<RealPublicPayout[]>([]);
+  // Real approved member payouts state (each real payout/name is shown at most ONCE per device)
   const priorityQueueRef = useRef<RealPublicPayout[]>([]);
-  const announcedRealIdsRef = useRef<Set<string>>(new Set());
-  const initialSnapshotDoneRef = useRef(false);
-  const realRotationDeckRef = useRef<RealPublicPayout[]>([]);
+  const queuedRealIdsRef = useRef<Set<string>>(new Set());
 
   // Fetch approved member payouts safely with a 45m local cache to conserve daily Firestore reads
   useEffect(() => {
@@ -286,26 +299,32 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     const PAYOUT_CACHE_KEY = 'adscenter:public_payouts_cache_v1';
     const PAYOUT_CACHE_TTL_MS = 45 * 60 * 1000;
 
-    const applyList = (list: RealPublicPayout[]) => {
-      realPoolRef.current = list;
-      realRotationDeckRef.current = shuffleArray(list);
+    if (!seenPairsRef.current) {
+      seenPairsRef.current = loadPersistedSet(SEEN_PAIRS_KEY);
+    }
+    if (!shownRealIdsRef.current) {
+      shownRealIdsRef.current = loadPersistedSet(SHOWN_REAL_IDS_KEY);
+    }
 
-      if (!initialSnapshotDoneRef.current) {
-        initialSnapshotDoneRef.current = true;
-        for (const item of list.slice(0, 3)) {
-          if (!announcedRealIdsRef.current.has(item.id)) {
-            announcedRealIdsRef.current.add(item.id);
-            priorityQueueRef.current.push(item);
-          }
-        }
-        return;
-      }
+    const applyList = (list: RealPublicPayout[]) => {
+      const shownIds = shownRealIdsRef.current ?? new Set<string>();
+      const seenNames = seenPairsRef.current ?? new Set<string>();
+      const queuedNames = new Set(priorityQueueRef.current.map((p) => normalizeNameKey(p.memberName)));
 
       for (const item of list) {
-        if (!announcedRealIdsRef.current.has(item.id)) {
-          announcedRealIdsRef.current.add(item.id);
-          priorityQueueRef.current.unshift(item);
+        const nameKey = normalizeNameKey(item.memberName);
+        if (
+          !nameKey ||
+          shownIds.has(item.id) ||
+          queuedRealIdsRef.current.has(item.id) ||
+          seenNames.has(nameKey) ||
+          queuedNames.has(nameKey)
+        ) {
+          continue;
         }
+        queuedRealIdsRef.current.add(item.id);
+        queuedNames.add(nameKey);
+        priorityQueueRef.current.push(item);
       }
     };
 
@@ -409,7 +428,10 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     }
 
     if (!seenPairsRef.current) {
-      seenPairsRef.current = loadSeenPairs();
+      seenPairsRef.current = loadPersistedSet(SEEN_PAIRS_KEY);
+    }
+    if (!shownRealIdsRef.current) {
+      shownRealIdsRef.current = loadPersistedSet(SHOWN_REAL_IDS_KEY);
     }
 
     let cancelled = false;
@@ -441,61 +463,74 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
 
     const computeNextRandomGap = (wasLargeHighlight: boolean): number => {
       if (wasLargeHighlight) {
-        // Longer natural quiet breather after a rare big payout (15s – 28s)
-        return randomInt(15000, 28000);
+        // Long, natural breather after a rare big payout (50s – 80s)
+        return randomInt(50000, 80000);
       }
       const r = Math.random();
       if (r < 0.45) {
-        return randomInt(8000, 13500);
+        return randomInt(28000, 42000);
       }
-      if (r < 0.82) {
-        return randomInt(13500, 19500);
+      if (r < 0.8) {
+        return randomInt(42000, 58000);
       }
-      if (r < 0.92) {
-        return randomInt(6500, 8200);
-      }
-      return randomInt(19500, 26000);
+      return randomInt(58000, 75000);
     };
 
     const createMixedNotice = (): PayoutNotice => {
-      // 1. Live or newly arrived real approved referral member payout always goes first
-      const liveReal = priorityQueueRef.current.shift();
-      if (liveReal) {
-        return createNoticeFromReal(liveReal, true);
-      }
-
-      // 2. Periodically feature existing real approved members alongside the live stream
-      if (realPoolRef.current.length > 0 && Math.random() < 0.28) {
-        if (realRotationDeckRef.current.length === 0) {
-          realRotationDeckRef.current = shuffleArray(realPoolRef.current);
-        }
-        const real = realRotationDeckRef.current.shift();
-        if (real) {
-          return createNoticeFromReal(real, false);
-        }
-      }
-
       const seen = seenPairsRef.current ?? new Set<string>();
+      const shownRealIds = shownRealIdsRef.current ?? new Set<string>();
+
+      // 1. Show each real approved payout AT MOST ONCE per browser/device (never repeat old real names)
+      while (priorityQueueRef.current.length > 0) {
+        const liveReal = priorityQueueRef.current.shift();
+        if (!liveReal) break;
+        const nameKey = normalizeNameKey(liveReal.memberName);
+        if (!nameKey || shownRealIds.has(liveReal.id) || seen.has(nameKey)) {
+          continue;
+        }
+        shownRealIds.add(liveReal.id);
+        savePersistedSet(SHOWN_REAL_IDS_KEY, shownRealIds, MAX_STORED_REAL_IDS);
+        seen.add(nameKey);
+        savePersistedSet(SEEN_PAIRS_KEY, seen, MAX_STORED_SEEN_NAMES);
+        const isFresh = Date.now() - liveReal.createdAtMs < 10 * 60 * 1000;
+        return createNoticeFromReal(liveReal, isFresh);
+      }
+
+      // 2. Diverse Tanzanian names with persistent full-name memory + recent first/surname cooldowns
+      let chosenFirst = '';
+      let chosenSurname = '';
       let fullName = '';
 
-      for (let i = 0; i < 18; i += 1) {
+      for (let i = 0; i < 40; i += 1) {
         const first = drawFromDeck(firstDeckRef, FIRST_NAMES, lastFirstRef.current);
         let surname = drawFromDeck(surnameDeckRef, SURNAMES, lastSurnameRef.current);
         if (first.toLowerCase() === surname.toLowerCase()) {
           surname = drawFromDeck(surnameDeckRef, SURNAMES, surname);
         }
         const candidate = `${first} ${surname}`;
-        lastFirstRef.current = first;
-        lastSurnameRef.current = surname;
-        if (!seen.has(candidate)) {
-          fullName = candidate;
+        const candidateKey = normalizeNameKey(candidate);
+        const firstRecent = recentFirstsRef.current.includes(first);
+        const surnameRecent = recentSurnamesRef.current.includes(surname);
+
+        chosenFirst = first;
+        chosenSurname = surname;
+        fullName = candidate;
+
+        if (!seen.has(candidateKey) && !firstRecent && !surnameRecent) {
           break;
         }
-        fullName = candidate;
+        if (i >= 24 && !seen.has(candidateKey)) {
+          break;
+        }
       }
 
-      seen.add(fullName);
-      saveSeenPairs(seen);
+      lastFirstRef.current = chosenFirst;
+      lastSurnameRef.current = chosenSurname;
+      recentFirstsRef.current = [chosenFirst, ...recentFirstsRef.current].slice(0, 30);
+      recentSurnamesRef.current = [chosenSurname, ...recentSurnamesRef.current].slice(0, 30);
+
+      seen.add(normalizeNameKey(fullName));
+      savePersistedSet(SEEN_PAIRS_KEY, seen, MAX_STORED_SEEN_NAMES);
 
       const place = drawFromDeck(placeDeckRef, PLACES, lastPlaceRef.current);
       lastPlaceRef.current = place;
@@ -532,10 +567,10 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
         setNotice(nextItem);
         playNotificationChime();
 
-        // Generous stationary display duration (4.2–4.9s normal, 5.0–5.8s rare million) so first-time readers have 3+ full seconds after animation settles
+        // Comfortable stationary display duration (5.0–6.0s normal, 5.8–6.8s rare million)
         const visibleDuration = nextItem.isLargeHighlight
-          ? randomInt(5000, 5800)
-          : randomInt(4200, 4900);
+          ? randomInt(5800, 6800)
+          : randomInt(5000, 6000);
 
         hideTimerRef.current = window.setTimeout(() => {
           hideTimerRef.current = undefined;
@@ -547,8 +582,8 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     };
 
     scheduleAfterGapRef.current = scheduleNext;
-    // Calm initial entrance (2.4s – 4.2s after dashboard opens)
-    scheduleNext(randomInt(2400, 4200));
+    // Calm, unhurried initial entrance (12s – 20s after dashboard opens)
+    scheduleNext(randomInt(12000, 20000));
 
     return () => {
       cancelled = true;
@@ -567,7 +602,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     const wasLarge = Boolean(notice?.isLargeHighlight);
     setNotice(null);
     if (scheduleAfterGapRef.current) {
-      scheduleAfterGapRef.current(wasLarge ? randomInt(14000, 24000) : randomInt(8500, 17500));
+      scheduleAfterGapRef.current(wasLarge ? randomInt(55000, 85000) : randomInt(38000, 62000));
     }
   };
 

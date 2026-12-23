@@ -1165,14 +1165,64 @@ export function AdminPage({
     return map;
   }, [members, withdrawals]);
 
+  const withdrawalReservationState = useMemo(() => {
+    const getCreatedMs = (iso: string) => {
+      const ms = new Date(iso).getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    const pendingByUid = new Map<string, AdminWithdrawalRow[]>();
+    for (const w of withdrawals) {
+      if (w.status === 'pending' && w.payoutSource !== 'video_special') {
+        const list = pendingByUid.get(w.userId) ?? [];
+        list.push(w);
+        pendingByUid.set(w.userId, list);
+      }
+    }
+    const approvablePendingKeys = new Set<string>();
+    const blockedReasonByKey = new Map<string, 'exceeds_reserved' | 'exceeds_commission' | 'video_only'>();
+    const reservedPendingByUid = new Map<string, number>();
+
+    for (const [uid, list] of pendingByUid.entries()) {
+      const member = membersByUid.get(uid);
+      const commissionEarned = member?.commissionEarned ?? 0;
+      const remainingAfterApproved = payableCommissionByUid.get(uid) ?? 0;
+      const sorted = [...list].sort(
+        (a, b) => getCreatedMs(a.createdAt) - getCreatedMs(b.createdAt) || a.id.localeCompare(b.id),
+      );
+      let runningAllowance = remainingAfterApproved;
+      let reservedSum = 0;
+
+      for (const w of sorted) {
+        const key = `${w.userId}::${w.id}`;
+        if (w.amount > 0 && w.amount <= runningAllowance) {
+          approvablePendingKeys.add(key);
+          runningAllowance -= w.amount;
+          reservedSum += w.amount;
+        } else if (remainingAfterApproved >= w.amount && w.amount > 0) {
+          blockedReasonByKey.set(key, 'exceeds_reserved');
+        } else if (commissionEarned > 0) {
+          blockedReasonByKey.set(key, 'exceeds_commission');
+        } else {
+          blockedReasonByKey.set(key, 'video_only');
+        }
+      }
+      reservedPendingByUid.set(uid, reservedSum);
+    }
+
+    return { approvablePendingKeys, blockedReasonByKey, reservedPendingByUid };
+  }, [withdrawals, membersByUid, payableCommissionByUid]);
+
   const isWithdrawalApprovable = useCallback(
     (w: AdminWithdrawalRow) => {
       if (w.payoutSource === 'video_special') {
         return Boolean(membersByUid.get(w.userId)?.videoWithdrawAllowed);
       }
+      if (w.status === 'pending') {
+        return withdrawalReservationState.approvablePendingKeys.has(`${w.userId}::${w.id}`);
+      }
       return (payableCommissionByUid.get(w.userId) ?? 0) >= w.amount;
     },
-    [membersByUid, payableCommissionByUid],
+    [membersByUid, payableCommissionByUid, withdrawalReservationState.approvablePendingKeys],
   );
 
   const stats = useMemo(() => {
@@ -1344,7 +1394,12 @@ export function AdminPage({
 
       let remainingAllowance = owedBalance;
       let pendingPayableSum = 0;
-      for (const w of pendingByUid.get(m.uid) ?? []) {
+      const sortedPending = [...(pendingByUid.get(m.uid) ?? [])].sort((a, b) => {
+        const aMs = new Date(a.createdAt).getTime();
+        const bMs = new Date(b.createdAt).getTime();
+        return (Number.isFinite(aMs) ? aMs : 0) - (Number.isFinite(bMs) ? bMs : 0) || a.id.localeCompare(b.id);
+      });
+      for (const w of sortedPending) {
         if (w.amount > 0 && w.amount <= remainingAllowance) {
           pendingPayableSum += w.amount;
           remainingAllowance -= w.amount;
@@ -2500,25 +2555,101 @@ export function AdminPage({
     const member = membersByUid.get(row.userId);
     const payableRemaining = payableCommissionByUid.get(row.userId) ?? 0;
 
-    if (isSpecialVideo) {
-      if (!member?.videoWithdrawAllowed) {
+    if (!isWithdrawalApprovable(row)) {
+      const reason = withdrawalReservationState.blockedReasonByKey.get(`${row.userId}::${row.id}`);
+      if (isSpecialVideo) {
         pushToast(
           'err',
           'Akaunti hii haina ruhusa maalum ya kutoa salio la video (Special Video Access).',
         );
-        return;
+      } else if (reason === 'exceeds_reserved') {
+        pushToast(
+          'err',
+          `Ombi hili limezuiwa: kamisheni ya ${formatTsh(payableRemaining)} tayari imehifadhiwa na maombi ya awali (pending). Usilipe ombi hili.`,
+        );
+      } else {
+        pushToast(
+          'err',
+          `Ombi hili haliwezi kulipwa: kamisheni halali inayoweza kutoka ni ${formatTsh(payableRemaining)} pekee (fedha za video hazitoki).`,
+        );
       }
-    } else if (row.amount > payableRemaining) {
-      pushToast(
-        'err',
-        `Ombi hili haliwezi kulipwa: kamisheni halali inayoweza kutoka ni ${formatTsh(payableRemaining)} pekee (fedha za video hazitoki).`,
-      );
       return;
     }
 
     const busyKey = `wd-${row.id}`;
     setActionBusyKey(busyKey);
     try {
+      // Re-verify fresh Firestore state right before approving to prevent multi-tab or stale-cache double payouts
+      const [freshWdSnap, freshUserSnap, freshUserWdsSnap] = await Promise.all([
+        getDoc(doc(db, 'users', row.userId, 'withdrawals', row.id)),
+        getDoc(doc(db, 'users', row.userId)),
+        isSpecialVideo
+          ? Promise.resolve(null)
+          : getDocs(
+              query(
+                collection(db, 'users', row.userId, 'withdrawals'),
+                where('userId', '==', row.userId),
+                limit(500),
+              ),
+            ),
+      ]);
+
+      if (!freshWdSnap.exists()) {
+        pushToast('err', 'Ombi hili halipatikani tena kwenye database.');
+        return;
+      }
+      const freshWdData = freshWdSnap.data() as Record<string, unknown>;
+      if (freshWdData.status === 'approved') {
+        setWithdrawals((prev) =>
+          prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
+        );
+        patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+          withdrawals: cached.withdrawals.map((item) =>
+            item.id === row.id ? { ...item, status: 'approved' } : item,
+          ),
+        }));
+        pushToast('err', `Ombi #${row.id} tayari lilishathibitishwa (Approved).`);
+        return;
+      }
+
+      if (!freshUserSnap.exists()) {
+        pushToast('err', 'Akaunti ya mteja haijapatikana kwenye database.');
+        return;
+      }
+      const freshUserData = freshUserSnap.data() as Record<string, unknown>;
+      const freshCommissionEarned =
+        typeof freshUserData.commissionEarned === 'number' &&
+        Number.isFinite(freshUserData.commissionEarned)
+          ? Math.max(0, freshUserData.commissionEarned)
+          : 0;
+      const freshVideoAllowed = freshUserData.videoWithdrawAllowed === true;
+
+      if (isSpecialVideo) {
+        if (!freshVideoAllowed) {
+          pushToast(
+            'err',
+            'Akaunti hii haina ruhusa maalum ya kutoa salio la video (Special Video Access).',
+          );
+          return;
+        }
+      } else {
+        const freshApprovedSum = (freshUserWdsSnap?.docs ?? []).reduce((sum, docSnap) => {
+          const d = docSnap.data();
+          if (d.status === 'approved' && d.payoutSource !== 'video_special') {
+            return sum + (typeof d.amount === 'number' && Number.isFinite(d.amount) ? d.amount : 0);
+          }
+          return sum;
+        }, 0);
+        const freshRemaining = Math.max(0, freshCommissionEarned - freshApprovedSum);
+        if (row.amount > freshRemaining) {
+          pushToast(
+            'err',
+            `IMEZUIWA (Database): Kamisheni iliyobaki kwa @${member?.username ?? row.userId} ni ${formatTsh(freshRemaining)} pekee (tayari ilishalipwa ${formatTsh(freshApprovedSum)} kati ya ${formatTsh(freshCommissionEarned)}). Ombi hili la ${formatTsh(row.amount)} haliruhusiwi kulipwa!`,
+          );
+          return;
+        }
+      }
+
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', row.userId, 'withdrawals', row.id), {
         status: 'approved',
@@ -2529,7 +2660,13 @@ export function AdminPage({
         if (!existingPub?.exists()) {
           batch.set(pubRef, {
             id: row.id,
-            memberName: (member?.fullName || 'Mwanachama AdsCenter').trim().slice(0, 80),
+            memberName: (
+              (typeof freshUserData.fullName === 'string' && freshUserData.fullName) ||
+              member?.fullName ||
+              'Mwanachama AdsCenter'
+            )
+              .trim()
+              .slice(0, 80),
             maskedPhone: maskPublicPhone(row.phone),
             amount: row.netAmount,
             createdAt: serverTimestamp(),
@@ -3955,6 +4092,11 @@ export function AdminPage({
                           const isApproved = w.status === 'approved';
                           const isSpecialVideo = w.payoutSource === 'video_special';
                           const payableRemaining = payableCommissionByUid.get(w.userId) ?? 0;
+                          const reservedPending =
+                            withdrawalReservationState.reservedPendingByUid.get(w.userId) ?? 0;
+                          const blockReason = withdrawalReservationState.blockedReasonByKey.get(
+                            `${w.userId}::${w.id}`,
+                          );
                           const isApprovable = isWithdrawalApprovable(w);
                           return (
                             <LiveSpringCard
@@ -3995,7 +4137,11 @@ export function AdminPage({
                                         ? 'Special Video Access · Test'
                                         : isApprovable
                                           ? 'Halali · Kamisheni'
-                                          : 'Hela za Video · Hazitoki'}
+                                          : blockReason === 'exceeds_reserved'
+                                            ? 'Inazidi Kamisheni · Pending Imejaa'
+                                            : blockReason === 'exceeds_commission'
+                                              ? 'Inazidi Kamisheni · Imezuiwa'
+                                              : 'Hela za Video · Hazitoki'}
                                   </span>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-slate-600">
@@ -4065,7 +4211,9 @@ export function AdminPage({
                                   <p className="text-[11px] font-semibold text-slate-500">
                                     {isSpecialVideo
                                       ? 'Ruhusa Maalum ya Video (Haihesabiwi kwenye Total Paid za Referral)'
-                                      : `Kamisheni inayoweza kulipwa: ${formatTsh(payableRemaining)}`}{' '}
+                                      : blockReason === 'exceeds_reserved'
+                                        ? `Kamisheni iliyobaki: ${formatTsh(payableRemaining)} · Tayari imehifadhiwa na pending: ${formatTsh(reservedPending)}`
+                                        : `Kamisheni inayoweza kulipwa: ${formatTsh(payableRemaining)}`}{' '}
                                     · Cha kumtumia:{' '}
                                     <span className="font-mono font-bold text-emerald-700">
                                       {formatTsh(w.netAmount)}
@@ -4090,7 +4238,13 @@ export function AdminPage({
                                 ) : (
                                   <span className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-bold text-rose-700">
                                     <Lock className="size-3.5" aria-hidden="true" />
-                                    <span>Imezuiwa (Video Pekee)</span>
+                                    <span>
+                                      {blockReason === 'exceeds_reserved'
+                                        ? 'Imezuiwa (Kamisheni Imejaa)'
+                                        : blockReason === 'exceeds_commission'
+                                          ? 'Imezuiwa (Inazidi Kamisheni)'
+                                          : 'Imezuiwa (Video Pekee)'}
+                                    </span>
                                   </span>
                                 ))}
                             </LiveSpringCard>

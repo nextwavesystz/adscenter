@@ -42,6 +42,7 @@ interface WithdrawModalProps {
   originPoint?: ModalOriginPoint | null;
   balance: number;
   withdrawableCommission?: number;
+  pendingReferralWithdrawalsSum?: number;
   registeredAccount?: MemberProfile | null;
   onClose: () => void;
   onRecordAttempt: (amount: number) => Promise<void> | void;
@@ -53,6 +54,7 @@ export function WithdrawModal({
   originPoint,
   balance,
   withdrawableCommission = 0,
+  pendingReferralWithdrawalsSum = 0,
   registeredAccount,
   onClose,
   onRecordAttempt,
@@ -61,6 +63,7 @@ export function WithdrawModal({
   const [step, setStep] = useState<'input' | 'processing' | 'warning'>('input');
   const [amountInput, setAmountInput] = useState('');
   const [submittedAmount, setSubmittedAmount] = useState(0);
+  const [submittedBackedByCommission, setSubmittedBackedByCommission] = useState(false);
   const [showFeeSchedule, setShowFeeSchedule] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -80,7 +83,11 @@ export function WithdrawModal({
   const isAccountActive = registeredAccount?.activationStatus === 'active';
   const isSpecialVideoAccess = registeredAccount?.videoWithdrawAllowed === true;
   const isWithdrawalUnlocked = isAccountActive || isSpecialVideoAccess;
-  const maxWithdrawablePayout = getMaxWithdrawablePayout(balance);
+  const isCommissionRestricted = isAccountActive && !isSpecialVideoAccess;
+  const effectiveWithdrawLimit = isCommissionRestricted
+    ? Math.min(balance, withdrawableCommission)
+    : balance;
+  const maxWithdrawablePayout = getMaxWithdrawablePayout(effectiveWithdrawLimit);
 
   useEffect(() => {
     if (open) {
@@ -94,6 +101,7 @@ export function WithdrawModal({
             : 0;
       setAmountInput(initialPayout > 0 ? String(initialPayout) : '');
       setSubmittedAmount(0);
+      setSubmittedBackedByCommission(false);
       setShowFeeSchedule(false);
       setSubmitting(false);
       setSubmitError(null);
@@ -129,13 +137,14 @@ export function WithdrawModal({
       : null;
   const isExceedingBalance =
     isWithdrawalUnlocked && liveCalc !== null && liveCalc.totalDeducted > balance;
-  const canSubmit = liveCalc !== null && !isExceedingBalance;
+  const isExceedingCommission =
+    isCommissionRestricted && liveCalc !== null && liveCalc.totalDeducted > withdrawableCommission;
+  const isExceedingLimit = isExceedingBalance || isExceedingCommission;
+  const canSubmit = liveCalc !== null && !isExceedingLimit;
   const submittedBreakdown =
     submittedAmount > 0 ? getPayoutWithFeeOnTop(submittedAmount) : null;
   const isCommissionBacked =
-    isAccountActive &&
-    submittedBreakdown !== null &&
-    withdrawableCommission >= submittedBreakdown.totalDeducted;
+    isAccountActive && submittedBreakdown !== null && submittedBackedByCommission;
   const isSpecialVideoBacked =
     isSpecialVideoAccess && submittedBreakdown !== null && !isCommissionBacked;
 
@@ -146,8 +155,11 @@ export function WithdrawModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSubmit || submitting) return;
+    if (!canSubmit || submitting || !liveCalc) return;
     setSubmitError(null);
+
+    const backedByCommission =
+      isAccountActive && withdrawableCommission >= liveCalc.totalDeducted;
 
     if (isWithdrawalUnlocked) {
       setSubmitting(true);
@@ -169,6 +181,7 @@ export function WithdrawModal({
       void loadVoiceTutorialUrl(WITHDRAW_INACTIVE_VOICE).catch(() => {});
     }
 
+    setSubmittedBackedByCommission(backedByCommission);
     setSubmittedAmount(numericAmount);
     setStep('processing');
     timerRef.current = window.setTimeout(() => {
@@ -264,11 +277,33 @@ export function WithdrawModal({
               <div className="max-h-[82vh] overflow-y-auto p-5">
                 {step === 'input' && (
                   <form onSubmit={handleSubmit} className="space-y-4">
-                    <div className="flex items-center justify-between rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] px-4 py-3">
-                      <span className="text-xs font-medium text-slate-600">Salio ulilonalo</span>
-                      <span className="font-mono text-base font-bold text-[#155EEF] tabular-nums">
-                        {formatTsh(balance)}
-                      </span>
+                    <div className="space-y-2 rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] px-4 py-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-slate-600">Salio ulilonalo</span>
+                        <span className="font-mono text-base font-bold text-[#155EEF] tabular-nums">
+                          {formatTsh(balance)}
+                        </span>
+                      </div>
+                      {isCommissionRestricted && (
+                        <>
+                          <div className="flex items-center justify-between border-t border-[#DDE6F4] pt-2">
+                            <span className="text-xs font-semibold text-[#0A192F]">
+                              Kamisheni inayoweza kutoka (Referral)
+                            </span>
+                            <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
+                              {formatTsh(withdrawableCommission)}
+                            </span>
+                          </div>
+                          {pendingReferralWithdrawalsSum > 0 && (
+                            <p className="text-[11px] font-semibold text-amber-800">
+                              Maombi yanayosubiri (Pending): {formatTsh(pendingReferralWithdrawalsSum)} — tayari yamehifadhiwa kwenye kamisheni yako.
+                            </p>
+                          )}
+                          <p className="text-[11px] text-slate-500">
+                            Kutoa pesa kunatumia kamisheni ya referral pekee (salio la video halitoki).
+                          </p>
+                        </>
+                      )}
                     </div>
 
                     <div>
@@ -294,17 +329,20 @@ export function WithdrawModal({
                       </div>
                       <p
                         className={`mt-1.5 text-[11px] font-semibold ${
-                          isExceedingBalance
+                          isExceedingLimit
                             ? 'text-rose-700'
                             : isBelowMinimum
                               ? 'text-amber-700'
                               : 'text-slate-500'
                         }`}
                       >
-                        {isExceedingBalance && liveCalc ? (
+                        {isExceedingLimit && liveCalc ? (
                           <span>
                             {formatTsh(liveCalc.payoutAmount)} + Transaction Fee ({formatTsh(liveCalc.feeAmount)}) ={' '}
-                            <strong>{formatTsh(liveCalc.totalDeducted)}</strong>, kinazidi salio lako ({formatTsh(balance)}).{' '}
+                            <strong>{formatTsh(liveCalc.totalDeducted)}</strong>,{' '}
+                            {isExceedingCommission && !isExceedingBalance
+                              ? `kinazidi kamisheni yako ya referral inayoweza kutoka (${formatTsh(withdrawableCommission)}).`
+                              : `kinazidi salio lako (${formatTsh(balance)}).`}{' '}
                             {maxWithdrawablePayout >= MIN_WITHDRAW_TSH ? (
                               <>
                                 Kiwango cha juu unachoweza kutoa ni{' '}
@@ -317,6 +355,8 @@ export function WithdrawModal({
                                 </button>
                                 .
                               </>
+                            ) : isCommissionRestricted ? (
+                              'Unahitaji angalau TSh 23,000/= za kamisheni ya referral (20,000 + makato 3,000). Alika marafiki zaidi kuongeza kamisheni.'
                             ) : (
                               'Unahitaji angalau TSh 23,000/= kwenye salio (20,000 + makato 3,000).'
                             )}
@@ -369,7 +409,7 @@ export function WithdrawModal({
                     {liveCalc && (
                       <div
                         className={`rounded-2xl border p-3.5 text-xs ${
-                          isExceedingBalance
+                          isExceedingLimit
                             ? 'border-rose-200 bg-rose-50/70'
                             : 'border-[#D5E0F0] bg-[#F4F7FC]'
                         }`}
@@ -394,7 +434,7 @@ export function WithdrawModal({
                           </span>
                           <span
                             className={`font-mono font-extrabold tabular-nums ${
-                              isExceedingBalance ? 'text-rose-700' : 'text-[#0A192F]'
+                              isExceedingLimit ? 'text-rose-700' : 'text-[#0A192F]'
                             }`}
                           >
                             {formatTsh(liveCalc.totalDeducted)}
@@ -461,7 +501,7 @@ export function WithdrawModal({
                           <Loader2 className="size-4 animate-spin" aria-hidden="true" />
                           <span>Inatuma ombi...</span>
                         </>
-                      ) : liveCalc && !isExceedingBalance ? (
+                      ) : liveCalc && !isExceedingLimit ? (
                         `Toa ${formatTsh(liveCalc.payoutAmount)} (Katwa ${formatTsh(liveCalc.totalDeducted)})`
                       ) : (
                         'Toa Pesa Sasa'

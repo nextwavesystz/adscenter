@@ -466,7 +466,7 @@ export function useMemberSession(options?: {
         query(
           collection(db, 'users', uid, 'withdrawals'),
           where('userId', '==', uid),
-          limit(25),
+          limit(100),
         ),
       );
       const items: WithdrawRecord[] = snap.docs.map((docSnap) => {
@@ -1537,53 +1537,132 @@ export function useMemberSession(options?: {
       const txId = `AC${Date.now().toString().slice(-7)}${rand}`;
 
       if (auth.currentUser && profile) {
-        if (profile.balance < totalDeducted) {
-          throw new Error(
-            `Salio halitoshi: kiasi pamoja na makato ni TSh ${totalDeducted.toLocaleString('en-US')}.`,
-          );
-        }
-        const approvedReferralWithdrawalsSum = memberWithdrawals
-          .filter((w) => w.status === 'approved' && w.payoutSource !== 'video_special')
-          .reduce((sum, w) => sum + w.amount, 0);
-        const remainingCommission = Math.max(
-          0,
-          profile.commissionEarned - approvedReferralWithdrawalsSum,
-        );
-        const payoutSource: 'referral' | 'video_special' =
-          profile.videoWithdrawAllowed === true && remainingCommission < totalDeducted
-            ? 'video_special'
-            : 'referral';
-        const batchPath = `users/${auth.currentUser.uid}/withdrawals/${txId}`;
+        const uid = auth.currentUser.uid;
+        const batchPath = `users/${uid}/withdrawals/${txId}`;
         try {
+          const [freshUserSnap, freshWithdrawalsSnap] = await Promise.all([
+            getDoc(doc(db, 'users', uid)),
+            getDocs(
+              query(
+                collection(db, 'users', uid, 'withdrawals'),
+                where('userId', '==', uid),
+                limit(500),
+              ),
+            ),
+          ]);
+          if (!freshUserSnap.exists()) {
+            throw new Error('Akaunti yako haijapatikana. Tafadhali ingia tena.');
+          }
+          const freshData = freshUserSnap.data() as Record<string, unknown>;
+          const freshActivationStatus = String(freshData.activationStatus ?? 'unpaid');
+          const freshVideoAllowed = freshData.videoWithdrawAllowed === true;
+          const freshBalance =
+            typeof freshData.balance === 'number' && Number.isFinite(freshData.balance)
+              ? Math.max(0, freshData.balance)
+              : 0;
+          const freshCommissionEarned =
+            typeof freshData.commissionEarned === 'number' &&
+            Number.isFinite(freshData.commissionEarned)
+              ? Math.max(0, freshData.commissionEarned)
+              : 0;
+          const freshPhone =
+            typeof freshData.phone === 'string' && freshData.phone.trim()
+              ? freshData.phone.trim()
+              : profile.phone;
+
+          if (freshActivationStatus !== 'active' && !freshVideoAllowed) {
+            throw new Error(
+              'Akaunti yako bado haijawashwa. Lipia package yako kwanza ili uweze kutoa pesa.',
+            );
+          }
+
+          if (freshBalance < totalDeducted) {
+            throw new Error(
+              `Salio halitoshi: kiasi pamoja na makato ni TSh ${totalDeducted.toLocaleString('en-US')}.`,
+            );
+          }
+
+          const freshWithdrawals: WithdrawRecord[] = freshWithdrawalsSnap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
+            const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
+            const storedNet = typeof d.netAmount === 'number' ? d.netAmount : undefined;
+            const { feeAmount: wFee, netAmount: wNet } = getWithdrawBreakdown(
+              rawAmount,
+              storedFee,
+              storedNet,
+            );
+            return {
+              id: String(d.id ?? docSnap.id),
+              amount: rawAmount,
+              fee: wFee,
+              netAmount: wNet,
+              payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
+              date: timestampToIso(d.createdAt),
+              status: d.status === 'approved' ? 'approved' : 'pending',
+            };
+          });
+
+          const approvedReferralWithdrawalsSum = freshWithdrawals
+            .filter((w) => w.status === 'approved' && w.payoutSource !== 'video_special')
+            .reduce((sum, w) => sum + w.amount, 0);
+          const pendingReferralWithdrawalsSum = freshWithdrawals
+            .filter((w) => w.status === 'pending' && w.payoutSource !== 'video_special')
+            .reduce((sum, w) => sum + w.amount, 0);
+          const remainingCommission = Math.max(
+            0,
+            freshCommissionEarned - approvedReferralWithdrawalsSum - pendingReferralWithdrawalsSum,
+          );
+
+          const payoutSource: 'referral' | 'video_special' =
+            freshVideoAllowed && remainingCommission < totalDeducted
+              ? 'video_special'
+              : 'referral';
+
+          if (payoutSource === 'referral' && totalDeducted > remainingCommission) {
+            const pendingNote =
+              pendingReferralWithdrawalsSum > 0
+                ? ` (TSh ${pendingReferralWithdrawalsSum.toLocaleString('en-US')} tayari ipo kwenye maombi yanayosubiri/pending.)`
+                : '';
+            throw new Error(
+              `Kamisheni yako ya referral inayoweza kutoka ni TSh ${remainingCommission.toLocaleString('en-US')} pekee${pendingNote} Pamoja na makato unahitaji TSh ${totalDeducted.toLocaleString('en-US')}. Fedha za video hazitoki — alika marafiki zaidi kuongeza kamisheni.`,
+            );
+          }
+
+          const nextBalance = Math.max(0, freshBalance - totalDeducted);
           const batch = writeBatch(db);
-          batch.set(doc(db, 'users', auth.currentUser.uid, 'withdrawals', txId), {
+          batch.set(doc(db, 'users', uid, 'withdrawals', txId), {
             id: txId,
-            userId: auth.currentUser.uid,
+            userId: uid,
             amount: totalDeducted,
             fee: feeAmount,
             netAmount: payoutAmount,
             payoutSource,
-            phone: profile.phone,
+            phone: freshPhone,
             status: 'pending',
             createdAt: serverTimestamp(),
           });
-          batch.update(doc(db, 'users', auth.currentUser.uid), {
-            balance: Math.max(0, profile.balance - totalDeducted),
+          batch.update(doc(db, 'users', uid), {
+            balance: nextBalance,
             updatedAt: serverTimestamp(),
           });
           await batch.commit();
-          setMemberWithdrawals((prev) => [
-            {
-              id: txId,
-              amount: totalDeducted,
-              fee: feeAmount,
-              netAmount: payoutAmount,
-              payoutSource,
-              date: new Date().toISOString(),
-              status: 'pending',
-            },
-            ...prev,
-          ]);
+
+          const newRecord: WithdrawRecord = {
+            id: txId,
+            amount: totalDeducted,
+            fee: feeAmount,
+            netAmount: payoutAmount,
+            payoutSource,
+            date: new Date().toISOString(),
+            status: 'pending',
+          };
+          const nextWithdrawals = [newRecord, ...freshWithdrawals].sort(
+            (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+          );
+          setMemberWithdrawals(nextWithdrawals);
+          writeMemberAuxCache(uid, { withdrawals: nextWithdrawals });
+          setProfile((prev) => (prev ? { ...prev, balance: nextBalance } : prev));
         } catch (error) {
           if (isFirestoreQuotaError(error)) {
             setQuotaExceeded(true);
@@ -1595,6 +1674,14 @@ export function useMemberSession(options?: {
             throw new Error(
               'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
             );
+          }
+          if (
+            error instanceof Error &&
+            !error.message.startsWith('{') &&
+            !error.message.startsWith('Firebase:') &&
+            !('code' in error)
+          ) {
+            throw error;
           }
           handleFirestoreError(error, OperationType.WRITE, batchPath);
         }
@@ -1616,7 +1703,7 @@ export function useMemberSession(options?: {
         withdrawHistory: [record, ...prev.withdrawHistory],
       }));
     },
-    [isImpersonating, profile, memberWithdrawals],
+    [isImpersonating, profile],
   );
 
   const refreshMemberData = useCallback(async () => {

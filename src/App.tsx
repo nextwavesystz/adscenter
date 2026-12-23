@@ -387,15 +387,26 @@ export default function App() {
   }, [watchedIds.length]);
 
   const firstName = profile?.fullName.trim().split(/\s+/)[0] || '';
-  const approvedWithdrawalsSum = useMemo(
+  const reservedReferralWithdrawalsSum = useMemo(
     () =>
       withdrawHistory
-        .filter((w) => w.status === 'approved' && w.payoutSource !== 'video_special')
+        .filter(
+          (w) =>
+            w.payoutSource !== 'video_special' &&
+            (w.status === 'approved' || w.status === 'pending'),
+        )
+        .reduce((sum, w) => sum + w.amount, 0),
+    [withdrawHistory],
+  );
+  const pendingReferralWithdrawalsSum = useMemo(
+    () =>
+      withdrawHistory
+        .filter((w) => w.payoutSource !== 'video_special' && w.status === 'pending')
         .reduce((sum, w) => sum + w.amount, 0),
     [withdrawHistory],
   );
   const withdrawableCommission = profile
-    ? Math.max(0, profile.commissionEarned - approvedWithdrawalsSum)
+    ? Math.max(0, profile.commissionEarned - reservedReferralWithdrawalsSum)
     : 0;
 
   const directTodayNotifications = useMemo(
@@ -1688,6 +1699,7 @@ export default function App() {
               originPoint={withdrawOrigin}
               balance={balance}
               withdrawableCommission={withdrawableCommission}
+              pendingReferralWithdrawalsSum={pendingReferralWithdrawalsSum}
               registeredAccount={profile}
               onClose={() => setWithdrawOpen(false)}
               onRecordAttempt={(amt) => recordWithdrawAttempt(amt)}
