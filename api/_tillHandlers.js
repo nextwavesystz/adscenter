@@ -209,7 +209,7 @@ export async function handleTillVerifyClaim(req, res) {
     });
 
     if (!match.verified) {
-      res.status(200).json({ verified: false });
+      res.status(200).json({ verified: false, reason: match.reason || 'no_match' });
       return;
     }
 

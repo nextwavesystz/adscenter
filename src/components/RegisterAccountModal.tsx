@@ -569,6 +569,7 @@ export function RegisterAccountModal({
       });
       const data = (await res.json().catch(() => ({}))) as {
         verified?: boolean;
+        reason?: string;
         orderId?: string;
         receiptCode?: string;
         amount?: number | null;
@@ -592,6 +593,25 @@ export function RegisterAccountModal({
         setTillReference('');
         setPayMessage(
           `Malipo yamethibitishwa moja kwa moja (${data.receiptCode || data.orderId})! Akaunti yako imewashwa.`,
+        );
+        return;
+      }
+
+      if (data.reason === 'need_name') {
+        setPayError(
+          'Kwa usalama wa akaunti, andika Jina kamili la aliyelipa pamoja na namba hiyo (mfano: Jina la Mlipaji 07XXXXXXXX) kisha bonyeza Thibitisha.',
+        );
+        return;
+      }
+      if (data.reason === 'amount_insufficient') {
+        setPayError(
+          `Malipo yaliyopokelewa hayatoshi kuwasha kifurushi cha ${checkoutTargetPackage.name} (TSh ${checkoutTargetPackage.priceTsh.toLocaleString('en-US')}/=). Wasiliana na Admin kama ni kosa.`,
+        );
+        return;
+      }
+      if (data.reason === 'already_claimed') {
+        setPayError(
+          'Malipo haya tayari yalishatumika kuwasha akaunti. Kama ni malipo yako mapya, hakikisha umeweka jina sahihi au wasiliana na Admin.',
         );
         return;
       }
@@ -749,6 +769,7 @@ export function RegisterAccountModal({
         });
         const data = (await res.json().catch(() => ({}))) as {
           verified?: boolean;
+          reason?: string;
           orderId?: string;
           receiptCode?: string;
           amount?: number | null;
@@ -767,6 +788,18 @@ export function RegisterAccountModal({
           setTillReference('');
           setPayMessage(
             `Malipo yamethibitishwa (${data.receiptCode || data.orderId})! Akaunti yako imewashwa.`,
+          );
+        } else if (data.reason === 'need_name') {
+          setPayError(
+            'Kwa usalama wa akaunti, andika Jina kamili la aliyelipa pamoja na namba hiyo kisha bonyeza Thibitisha.',
+          );
+        } else if (data.reason === 'amount_insufficient') {
+          setPayError(
+            `Malipo yaliyopokelewa hayatoshi kuwasha kifurushi cha ${expectedPkg.name} (TSh ${expectedPkg.priceTsh.toLocaleString('en-US')}/=).`,
+          );
+        } else if (data.reason === 'already_claimed') {
+          setPayError(
+            'Malipo haya tayari yalishatumika kuwasha akaunti. Wasiliana na Admin kama ni kosa.',
           );
         } else {
           setPayMessage(
