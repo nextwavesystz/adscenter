@@ -126,7 +126,7 @@ export function TeamPage({
   onNotificationsViewed,
 }: TeamPageProps) {
   const [activeSection, setActiveSection] = useState<'team' | 'notifications'>(preferredSection);
-  const [selectedLevel, setSelectedLevel] = useState<'all' | 1 | 2 | 3 | 'active_today'>('all');
+  const [selectedLevel, setSelectedLevel] = useState<'all' | 1 | 2 | 3 | 'active_today' | 'active_all'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'unpaid'>('all');
   const [notifFilter, setNotifFilter] = useState<
     'all' | 'direct' | 'active' | 'pending' | 'withdrawals'
@@ -276,6 +276,7 @@ export function TeamPage({
       l3Active,
       l3Unpaid: l3 - l3Active,
       activeToday,
+      activeAll: l1Active + l2Active + l3Active,
     };
   }, [teamMembers, activeTodayUidSet]);
 
@@ -283,6 +284,9 @@ export function TeamPage({
     return teamMembers.filter((m) => {
       if (selectedLevel === 'active_today') {
         return activeTodayUidSet.has(m.uid);
+      }
+      if (selectedLevel === 'active_all') {
+        return m.activationStatus === 'active';
       }
       if (selectedLevel !== 'all' && m.level !== selectedLevel) {
         return false;
@@ -1053,7 +1057,7 @@ export function TeamPage({
               transition={OS_SPRING_SOFT}
               className={`rounded-[24px] border border-[#DCE5F4] bg-white p-4 shadow-xs sm:p-6 ${cueHighlight('team-table')}`}
             >
-              {/* Search + Level Filter Controls (including Active Users Today at the end) */}
+              {/* Search + Level Filter Controls (including Active Users Today & Active Users at the end) */}
               <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-5 lg:flex-row lg:items-center">
                 <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-slate-200 bg-slate-50 p-1">
                   {(
@@ -1063,6 +1067,7 @@ export function TeamPage({
                       { id: 2, label: `Team Level 2 (${counts.l2})` },
                       { id: 3, label: `Team Level 3 (${counts.l3})` },
                       { id: 'active_today', label: `Active Users Today (${counts.activeToday})` },
+                      { id: 'active_all', label: `Active Users (${counts.activeAll})` },
                     ] as const
                   ).map((tab) => {
                     const active = selectedLevel === tab.id;
@@ -1073,7 +1078,12 @@ export function TeamPage({
                         pressScale={0.915}
                         swellScale={1.06}
                         type="button"
-                        onClick={() => setSelectedLevel(tab.id)}
+                        onClick={() => {
+                          setSelectedLevel(tab.id);
+                          if (tab.id === 'active_all') {
+                            setStatusFilter('all');
+                          }
+                        }}
                         className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
                           active ? 'text-white' : 'text-slate-600 hover:text-[#0A192F]'
                         }`}
@@ -1087,6 +1097,14 @@ export function TeamPage({
                         )}
                         {tab.id === 'active_today' && (
                           <Sparkles
+                            className={`relative z-10 size-3.5 ${
+                              active ? 'text-white' : 'text-emerald-600'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                        {tab.id === 'active_all' && (
+                          <CheckCircle2
                             className={`relative z-10 size-3.5 ${
                               active ? 'text-white' : 'text-emerald-600'
                             }`}
@@ -1166,16 +1184,20 @@ export function TeamPage({
                   <p className="font-display text-base font-bold text-[#0A192F]">
                     {selectedLevel === 'active_today'
                       ? 'Bado hakuna mwanachama aliyekuwa active leo'
-                      : teamMembers.length === 0
-                        ? 'Bado hujawa na mwanachama kwenye timu yako'
-                        : 'Hakuna mwanachama aliyelingana na utafutaji wako'}
+                      : selectedLevel === 'active_all'
+                        ? 'Bado hakuna mwanachama aliyekuwa active'
+                        : teamMembers.length === 0
+                          ? 'Bado hujawa na mwanachama kwenye timu yako'
+                          : 'Hakuna mwanachama aliyelingana na utafutaji wako'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     {selectedLevel === 'active_today'
                       ? 'Mtu yeyote akijiunga na kulipia leo ataonekana hapa moja kwa moja.'
-                      : teamMembers.length === 0
-                        ? 'Nakili link yako ya mwaliko hapo juu na uwatumie marafiki wajisajili.'
-                        : 'Jaribu kuandika username, package, au namba nyingine ya simu.'}
+                      : selectedLevel === 'active_all'
+                        ? 'Mwanachama yeyote kwenye timu yako akilipia na kuwa active ataonekana hapa.'
+                        : teamMembers.length === 0
+                          ? 'Nakili link yako ya mwaliko hapo juu na uwatumie marafiki wajisajili.'
+                          : 'Jaribu kuandika username, package, au namba nyingine ya simu.'}
                   </p>
                 </motion.div>
               ) : (
