@@ -5300,7 +5300,63 @@ export function AdminPage({
                         Bado hakuna kumbukumbu za kamisheni.
                       </p>
                     ) : (
-                      <table className="w-full min-w-[720px] text-left text-xs">
+                      <>
+                        {(() => {
+                          const q = searchQuery.trim().toLowerCase();
+                          const asRecipient = q
+                            ? filteredCommissions.filter(
+                                (c) =>
+                                  (membersByUid.get(c.recipientUid)?.username ?? '').toLowerCase() ===
+                                  q.replace(/^@/, ''),
+                              )
+                            : filteredCommissions;
+                          const sourceList = asRecipient.length > 0 ? asRecipient : filteredCommissions;
+                          let sumL1 = 0;
+                          let countL1 = 0;
+                          let sumL2 = 0;
+                          let countL2 = 0;
+                          let sumL3 = 0;
+                          let countL3 = 0;
+                          for (const c of sourceList) {
+                            if (c.level === 1) {
+                              sumL1 += c.amount;
+                              countL1 += 1;
+                            } else if (c.level === 2) {
+                              sumL2 += c.amount;
+                              countL2 += 1;
+                            } else {
+                              sumL3 += c.amount;
+                              countL3 += 1;
+                            }
+                          }
+                          const totalSum = sumL1 + sumL2 + sumL3;
+                          const labelPrefix =
+                            asRecipient.length > 0 && q
+                              ? `Mpokeaji @${q.replace(/^@/, '')}`
+                              : q
+                                ? `Matokeo "${searchQuery.trim()}"`
+                                : 'Kamisheni Zote';
+                          return (
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] px-3.5 py-2.5 text-[11px]">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-semibold text-slate-700">
+                                <span className="font-extrabold text-[#0A192F]">{labelPrefix}:</span>
+                                <span>
+                                  L1: <strong className="font-mono text-[#0A192F]">{countL1}</strong> ({formatTsh(sumL1)})
+                                </span>
+                                <span>
+                                  L2: <strong className="font-mono text-[#0A192F]">{countL2}</strong> ({formatTsh(sumL2)})
+                                </span>
+                                <span>
+                                  L3: <strong className="font-mono text-[#0A192F]">{countL3}</strong> ({formatTsh(sumL3)})
+                                </span>
+                              </div>
+                              <span className="font-mono text-xs font-extrabold text-emerald-700 tabular-nums">
+                                Jumla: {formatTsh(totalSum)}
+                              </span>
+                            </div>
+                          );
+                        })()}
+                        <table className="w-full min-w-[720px] text-left text-xs">
                         <thead>
                           <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
                             <th className="py-3 pr-4">Mpokeaji</th>
@@ -5347,6 +5403,7 @@ export function AdminPage({
                           })}
                         </tbody>
                       </table>
+                      </>
                     )}
                   </motion.div>
                 )}
@@ -5896,7 +5953,17 @@ export function AdminPage({
                                 Amejoin: {formatDateTime(row.member.createdAt)}
                               </span>
                               {' · '}
-                              <span>Miamala: {row.commissionTxCount}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReferralModalOpen(false);
+                                  setSearchQuery(row.member.username);
+                                  setActiveTab('commissions');
+                                }}
+                                className="font-bold text-[#155EEF] hover:underline"
+                              >
+                                Miamala: {row.commissionTxCount} · Angalia chanzo →
+                              </button>
                               {row.pendingPayableSum > 0 && (
                                 <>
                                   {' · '}

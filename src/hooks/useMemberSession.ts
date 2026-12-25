@@ -497,7 +497,7 @@ export function useMemberSession(options?: {
         query(
           collection(db, 'commissions'),
           where('recipientUid', '==', uid),
-          limit(25),
+          limit(100),
         ),
       );
       const items: CommissionRecord[] = snap.docs.map((docSnap) => {
@@ -556,12 +556,12 @@ export function useMemberSession(options?: {
     const [r2, r3, r1] = await Promise.allSettled([
       onlyL1
         ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', uid), limit(50))),
+        : getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', uid), limit(100))),
       onlyL1
         ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'team_members'), where('upline3Uid', '==', uid), limit(50))),
+        : getDocs(query(collection(db, 'team_members'), where('upline3Uid', '==', uid), limit(100))),
       includeL1 || onlyL1
-        ? getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', uid), limit(50)))
+        ? getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', uid), limit(100)))
         : Promise.resolve(null),
     ]);
 
