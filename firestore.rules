@@ -271,6 +271,22 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidRefLockId(lockId) {
+      return lockId is string && lockId.size() == 64 && lockId.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidPhoneRefLock(data, lockId) {
+      return data.keys().hasAll(['id', 'sponsorCode', 'lockedAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'sponsorCode', 'lockedAt', 'updatedAt'])
+        && data.id == lockId
+        && isValidRefLockId(data.id)
+        && data.sponsorCode is string
+        && data.sponsorCode.size() >= 3 && data.sponsorCode.size() <= 24
+        && (data.sponsorCode == '__none__' || isValidUsername(data.sponsorCode))
+        && data.lockedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Collection Group Read for Admin Withdrawal Payout Queue
     match /{path=**}/withdrawals/{withdrawalId} {
       allow read: if isAdmin();
@@ -579,6 +595,33 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
 
       allow update, delete: if false;
+    }
+
+    // Non-PII Phone-Hash Referral Lock (First signup locks upliner; only Admin can change)
+    match /phone_ref_locks/{lockId} {
+      allow get: if isSignedIn() && isValidRefLockId(lockId);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidRefLockId(lockId)
+        && isValidPhoneRefLock(incoming(), lockId)
+        && incoming().lockedAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().sponsorCode == '__none__'
+          || exists(/databases/$(database)/documents/referrals/$(incoming().sponsorCode)))
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isAdmin()
+        && isValidRefLockId(lockId)
+        && isValidPhoneRefLock(incoming(), lockId)
+        && incoming().id == existing().id
+        && incoming().lockedAt == existing().lockedAt
+        && incoming().updatedAt == request.time
+        && (incoming().sponsorCode == '__none__'
+          || exists(/databases/$(database)/documents/referrals/$(incoming().sponsorCode)))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sponsorCode', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidRefLockId(lockId);
     }
   }
 }

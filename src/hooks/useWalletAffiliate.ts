@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PackageId } from '../constants/packages';
+import { captureAndLockRef } from '../utils/referralLock';
 
 export interface AffiliateAccount {
   fullName: string;
@@ -13,7 +14,6 @@ export interface AffiliateAccount {
 }
 
 const ACCOUNT_STORAGE_KEY = 'adscenter_affiliate_account_v1';
-const REF_CAPTURE_KEY = 'adscenter_invited_by_v1';
 
 function generateReferralCode(phone: string): string {
   const digits = phone.replace(/\D/g, '');
@@ -43,18 +43,8 @@ export function normalizeTzPhone(input: string): string | null {
 }
 
 function captureUrlRef(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const refParam = params.get('ref')?.trim();
-    if (refParam && /^[A-Za-z0-9_-]{3,24}$/.test(refParam)) {
-      window.localStorage.setItem(REF_CAPTURE_KEY, refParam.toUpperCase());
-      return refParam.toUpperCase();
-    }
-    return window.localStorage.getItem(REF_CAPTURE_KEY);
-  } catch {
-    return null;
-  }
+  const locked = captureAndLockRef();
+  return locked ? locked.toUpperCase() : null;
 }
 
 function loadSavedAccount(): AffiliateAccount | null {

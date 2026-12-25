@@ -420,6 +420,38 @@
         }
       },
       "required": ["id", "memberName", "maskedPhone", "amount", "createdAt"]
+    },
+    "PhoneRefLock": {
+      "title": "PhoneRefLock",
+      "description": "Non-PII SHA-256 phone digest locking the first upliner across browsers and repeat signups. Only Admin may reassign.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "64-char lowercase hex SHA-256 digest of the peppered normalized phone number.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "sponsorCode": {
+          "type": "string",
+          "description": "Locked lowercase referrer username or '__none__' when originally registered with no upliner.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^(__none__|[a-z0-9_]{3,24})$"
+        },
+        "lockedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the initial lock."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest Admin update."
+        }
+      },
+      "required": ["id", "sponsorCode", "lockedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -458,6 +490,12 @@
         "$ref": "#/entities/PublicPayout"
       },
       "description": "Non-PII verified payout announcement stream populated solely by verified admin approvals."
+    },
+    "/phone_ref_locks/{lockId}": {
+      "schema": {
+        "$ref": "#/entities/PhoneRefLock"
+      },
+      "description": "Non-PII first-click/first-signup upliner lock keyed by SHA-256 phone digest; immutable to non-admins."
     }
   }
 }

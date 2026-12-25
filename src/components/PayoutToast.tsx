@@ -293,11 +293,11 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
   const priorityQueueRef = useRef<RealPublicPayout[]>([]);
   const queuedRealIdsRef = useRef<Set<string>>(new Set());
 
-  // Fetch approved member payouts safely with a 3h local cache to conserve daily Firestore reads
+  // Fetch approved member payouts safely with a 12h local cache to conserve daily Firestore reads
   useEffect(() => {
     let cancelled = false;
     const PAYOUT_CACHE_KEY = 'adscenter:public_payouts_cache_v1';
-    const PAYOUT_CACHE_TTL_MS = 3 * 60 * 60 * 1000;
+    const PAYOUT_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
     if (!seenPairsRef.current) {
       seenPairsRef.current = loadPersistedSet(SEEN_PAIRS_KEY);
@@ -351,7 +351,7 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
     const payoutsQuery = query(
       collection(db, 'public_payouts'),
       where('amount', '>', 0),
-      limit(6),
+      limit(3),
     );
 
     const loadPublicPayouts = async () => {

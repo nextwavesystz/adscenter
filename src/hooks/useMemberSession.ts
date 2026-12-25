@@ -41,6 +41,14 @@ import {
   isFirestoreUnavailableError,
   OperationType,
 } from '../lib/firebase';
+import {
+  captureAndLockRef,
+  forceSyncServerReferralLock,
+  hashPhoneForRefLock,
+  lockNoReferrerIfUnlocked,
+  lockReferrerIfUnlocked,
+  NO_REF_SENTINEL,
+} from '../utils/referralLock';
 
 export interface MemberProfile {
   uid: string;
@@ -172,7 +180,6 @@ export function formatMemberReferralLink(username: string): string {
 }
 
 const LOCAL_WALLET_KEY = 'adscenter_wallet_v2';
-const REF_CAPTURE_KEY = 'adscenter_invited_by_v1';
 export const SESSION_HINT_KEY = 'adscenter_has_session_v1';
 
 interface GuestWalletState {
@@ -214,24 +221,7 @@ export function normalizeUsername(input: string): string {
 }
 
 function captureUrlRef(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const queryRef = params.get('ref');
-    const pathMatch = window.location.pathname.match(/\/ref\/([^/?#]+)/i);
-    const rawRef = queryRef || (pathMatch ? pathMatch[1] : '');
-    if (rawRef) {
-      const clean = normalizeUsername(rawRef);
-      if (clean.length >= 3 && clean.length <= 24) {
-        window.localStorage.setItem(REF_CAPTURE_KEY, clean);
-        return clean;
-      }
-    }
-    const stored = window.localStorage.getItem(REF_CAPTURE_KEY);
-    return stored ? normalizeUsername(stored) : '';
-  } catch {
-    return '';
-  }
+  return captureAndLockRef();
 }
 
 function identifierToAuthEmail(identifier: string): string {
@@ -332,7 +322,7 @@ function mapUserDocToProfile(uid: string, data: Record<string, unknown>): Member
 
 const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
 const MEMBER_AUX_CACHE_PREFIX = 'adscenter:member_aux_v2:';
-const MEMBER_AUX_CACHE_TTL_MS = 20 * 60 * 1000;
+const MEMBER_AUX_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 interface MemberAuxCachePayload {
   cachedAt: number;
@@ -540,7 +530,7 @@ export function useMemberSession(options?: {
     }
   }, []);
 
-  const fetchTeamData = useCallback(async (uid: string, includeL1 = false) => {
+  const fetchTeamData = useCallback(async (uid: string, includeL1 = false, onlyL1 = false) => {
     const mapTeamSnap = (
       docs: Array<{ id: string; data: () => Record<string, unknown> }>,
       level: 1 | 2 | 3,
@@ -564,9 +554,13 @@ export function useMemberSession(options?: {
       });
 
     const [r2, r3, r1] = await Promise.allSettled([
-      getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', uid), limit(50))),
-      getDocs(query(collection(db, 'team_members'), where('upline3Uid', '==', uid), limit(50))),
-      includeL1
+      onlyL1
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', uid), limit(50))),
+      onlyL1
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'team_members'), where('upline3Uid', '==', uid), limit(50))),
+      includeL1 || onlyL1
         ? getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', uid), limit(50)))
         : Promise.resolve(null),
     ]);
@@ -585,10 +579,10 @@ export function useMemberSession(options?: {
       }
     }
 
-    const nextL2 = r2.status === 'fulfilled' ? mapTeamSnap(r2.value.docs, 2) : null;
-    const nextL3 = r3.status === 'fulfilled' ? mapTeamSnap(r3.value.docs, 3) : null;
+    const nextL2 = !onlyL1 && r2.status === 'fulfilled' && r2.value ? mapTeamSnap(r2.value.docs, 2) : null;
+    const nextL3 = !onlyL1 && r3.status === 'fulfilled' && r3.value ? mapTeamSnap(r3.value.docs, 3) : null;
     const nextL1 =
-      includeL1 && r1.status === 'fulfilled' && r1.value
+      (includeL1 || onlyL1) && r1.status === 'fulfilled' && r1.value
         ? mapTeamSnap(r1.value.docs, 1)
         : null;
 
@@ -642,7 +636,7 @@ export function useMemberSession(options?: {
         settled = true;
         setProfileLoading(false);
       }
-    }, 3500);
+    }, 4500);
 
     let fallbackGetDocTimer: number | undefined;
     const cancelFallbackTimer = () => {
@@ -667,7 +661,18 @@ export function useMemberSession(options?: {
         }
         settled = true;
         setProfileLoading(false);
-        setProfile(mapUserDocToProfile(effectiveUid, snap.data() as Record<string, unknown>));
+        const mappedProfile = mapUserDocToProfile(effectiveUid, snap.data() as Record<string, unknown>);
+        setProfile(mappedProfile);
+        if (
+          !isImpersonating &&
+          auth.currentUser?.email?.toLowerCase() !== OWNER_ADMIN_EMAIL
+        ) {
+          if (mappedProfile.invitedByCode) {
+            lockReferrerIfUnlocked(mappedProfile.invitedByCode);
+          } else {
+            lockNoReferrerIfUnlocked();
+          }
+        }
       },
       (error) => {
         cancelFallbackTimer();
@@ -700,7 +705,7 @@ export function useMemberSession(options?: {
         .catch(() => {
           // Let onSnapshot or safety timer settle on transient read error
         });
-    }, 1200);
+    }, 3000);
 
     return () => {
       window.clearTimeout(resolveSafetyTimer);
@@ -764,10 +769,11 @@ export function useMemberSession(options?: {
     fetchCommissions,
   ]);
 
-  // Load L1 via cached one-time fetch on dashboard, and only open a live L1 onSnapshot when Updates/Team view is active
+  // Load only L1 via cached one-time fetch on dashboard (skipping L2/L3 until Updates/Team tab opens)
   useEffect(() => {
     if (
       !enabled ||
+      liveTeamSync ||
       !authReady ||
       !effectiveUid ||
       quotaExceeded ||
@@ -776,59 +782,13 @@ export function useMemberSession(options?: {
       return;
     }
 
-    if (!liveTeamSync) {
-      const cachedAux = readMemberAuxCache(effectiveUid);
-      if (!cachedAux?.l1) {
-        void fetchTeamData(effectiveUid, true);
-      }
-      return;
+    const cachedAux = readMemberAuxCache(effectiveUid);
+    if (!cachedAux?.l1) {
+      void fetchTeamData(effectiveUid, true, true);
     }
-
-    const mapLiveL1 = (
-      docs: Array<{ id: string; data: () => Record<string, unknown> }>,
-    ): TeamMemberRecord[] =>
-      docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          uid: String(d.uid ?? docSnap.id),
-          username: String(d.username ?? ''),
-          fullName: String(d.fullName ?? ''),
-          phone: String(d.phone ?? ''),
-          email: String(d.email ?? `${String(d.username ?? 'member')}@adscentertz.site`),
-          packageId: (d.packageId as PackageId) ?? 'starter',
-          activationStatus:
-            (d.activationStatus as TeamMemberRecord['activationStatus']) ?? 'unpaid',
-          level: 1,
-          invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : undefined,
-          createdAt: timestampToIso(d.createdAt),
-          updatedAt: timestampToIso(d.updatedAt ?? d.createdAt),
-        };
-      });
-
-    const unsub1 = onSnapshot(
-      query(collection(db, 'team_members'), where('upline1Uid', '==', effectiveUid), limit(50)),
-      (snap) => {
-        const nextL1 = mapLiveL1(snap.docs);
-        setTeamByLevel((prev) => ({ ...prev, l1: nextL1 }));
-        writeMemberAuxCache(effectiveUid, { l1: nextL1 });
-      },
-      (err) => {
-        if (isFirestoreUnavailableError(err)) return;
-        if (isFirestoreQuotaError(err)) {
-          setQuotaExceeded(true);
-          console.warn('Firestore daily quota exceeded on live L1 listener.');
-          return;
-        }
-        handleFirestoreError(err, OperationType.LIST, 'team_members');
-      },
-    );
-
-    return () => {
-      unsub1();
-    };
   }, [enabled, liveTeamSync, authReady, effectiveUid, quotaExceeded, profileActivationStatus, fetchTeamData]);
 
-  // Load L2/L3 & refresh commissions lazily when user opens Updates & Timu Yangu (throttled to avoid tab-switch read spikes)
+  // Load L1/L2/L3 & refresh commissions lazily when user opens Updates & Timu Yangu (30m throttle, no live listener)
   useEffect(() => {
     if (
       !enabled ||
@@ -844,10 +804,11 @@ export function useMemberSession(options?: {
     const now = Date.now();
     const cachedAux = readMemberAuxCache(effectiveUid);
     if (
+      cachedAux?.l1 &&
       cachedAux?.l2 &&
       cachedAux?.l3 &&
       teamLoadedForUidRef.current === effectiveUid &&
-      now - lastTeamTabFetchAtRef.current < 600_000
+      now - lastTeamTabFetchAtRef.current < 1_800_000
     ) {
       return;
     }
@@ -855,7 +816,7 @@ export function useMemberSession(options?: {
     teamLoadedForUidRef.current = effectiveUid;
     lastTeamTabFetchAtRef.current = now;
     void Promise.allSettled([
-      fetchTeamData(effectiveUid, false),
+      fetchTeamData(effectiveUid, true, false),
       fetchCommissions(effectiveUid),
     ]);
   }, [
@@ -982,12 +943,54 @@ export function useMemberSession(options?: {
       let upline2Uid: string | undefined;
       let upline3Uid: string | undefined;
 
-      const rawInvite = normalizeUsername(capturedRef || payload.invitedByCode || '');
+      // Cross-browser / repeat-signup authoritative lock keyed by non-PII SHA-256 phone digest
+      const localLockedRef = captureAndLockRef();
+      const phoneLockId = await hashPhoneForRefLock(normalizedPhone);
+      let phoneLockStatus: 'exists' | 'missing' | 'unavailable' = 'unavailable';
+      let serverLockedSponsor: string | null = null;
+
+      if (phoneLockId) {
+        try {
+          const lockSnap = await raceWithTimeout(
+            getDoc(doc(db, 'phone_ref_locks', phoneLockId)),
+            2500,
+          );
+          if (lockSnap) {
+            if (lockSnap.exists()) {
+              phoneLockStatus = 'exists';
+              const rawSponsor = String(lockSnap.data().sponsorCode ?? '').trim().toLowerCase();
+              if (rawSponsor === NO_REF_SENTINEL) {
+                serverLockedSponsor = NO_REF_SENTINEL;
+              } else {
+                const cleanSponsor = normalizeUsername(rawSponsor);
+                if (cleanSponsor.length >= 3 && cleanSponsor.length <= 24) {
+                  serverLockedSponsor = cleanSponsor;
+                }
+              }
+            } else {
+              phoneLockStatus = 'missing';
+            }
+          }
+        } catch {
+          // Gracefully fall back to device-level permanent lock if lookup fails transiently
+          phoneLockStatus = 'unavailable';
+        }
+      }
+
+      let rawInvite = localLockedRef;
+      if (serverLockedSponsor === NO_REF_SENTINEL) {
+        rawInvite = '';
+        forceSyncServerReferralLock(NO_REF_SENTINEL);
+      } else if (serverLockedSponsor) {
+        rawInvite = serverLockedSponsor;
+        forceSyncServerReferralLock(serverLockedSponsor);
+      }
+
       if (rawInvite && rawInvite !== cleanUsername && rawInvite.length >= 3) {
         try {
           const ref1Snap = await raceWithTimeout(
             getDoc(doc(db, 'referrals', rawInvite)),
-            1800,
+            3000,
           );
           if (ref1Snap?.exists()) {
             const d1 = ref1Snap.data();
@@ -1000,7 +1003,7 @@ export function useMemberSession(options?: {
               if (p2Code) {
                 const ref2Snap = await raceWithTimeout(
                   getDoc(doc(db, 'referrals', p2Code)),
-                  1200,
+                  1800,
                 );
                 if (ref2Snap?.exists()) {
                   const d2 = ref2Snap.data();
@@ -1012,7 +1015,7 @@ export function useMemberSession(options?: {
                     if (p3Code) {
                       const ref3Snap = await raceWithTimeout(
                         getDoc(doc(db, 'referrals', p3Code)),
-                        1000,
+                        1500,
                       );
                       if (ref3Snap?.exists()) {
                         const d3 = ref3Snap.data();
@@ -1092,7 +1095,33 @@ export function useMemberSession(options?: {
         }
         batch.set(doc(db, 'team_members', uid), teamDoc);
 
+        // Lock phone hash atomically only on confirmed first registration (never overwrite on a lookup timeout)
+        if (phoneLockId && phoneLockStatus === 'missing' && (Boolean(validParentCode) || !rawInvite)) {
+          batch.set(doc(db, 'phone_ref_locks', phoneLockId), {
+            id: phoneLockId,
+            sponsorCode: validParentCode || NO_REF_SENTINEL,
+            lockedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
         await batch.commit();
+
+        if (validParentCode) {
+          if (serverLockedSponsor) {
+            forceSyncServerReferralLock(validParentCode);
+          } else {
+            lockReferrerIfUnlocked(validParentCode);
+          }
+          setCapturedRef(validParentCode);
+        } else if (!rawInvite) {
+          if (serverLockedSponsor === NO_REF_SENTINEL) {
+            forceSyncServerReferralLock(NO_REF_SENTINEL);
+          } else {
+            lockNoReferrerIfUnlocked();
+          }
+          setCapturedRef('');
+        }
 
         const nowIso = new Date().toISOString();
         setProfile({
@@ -1128,7 +1157,7 @@ export function useMemberSession(options?: {
         handleFirestoreError(error, OperationType.CREATE, userPath);
       }
     },
-    [capturedRef, guestWallet.balance, guestWallet.profit, guestWallet.watchedIds],
+    [guestWallet.balance, guestWallet.profit, guestWallet.watchedIds],
   );
 
   const signUpWithUsername = useCallback(

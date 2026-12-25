@@ -89,6 +89,7 @@ import {
   idbSetAdminSnapshot,
 } from '../utils/adminSnapshotDb';
 import { OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT, triggerHapticTap } from '../utils/motion';
+import { hashPhoneForRefLock, NO_REF_SENTINEL } from '../utils/referralLock';
 import { AdminTillSmsPanel } from './AdminTillSmsPanel';
 import { LiveSpringCard } from './LiveSpringCard';
 import { OneUITabButton } from './OneUITabButton';
@@ -232,12 +233,13 @@ function maskPublicPhone(rawPhone: string): string {
 
 const EAT_TIME_ZONE = 'Africa/Dar_es_Salaam';
 const ADMIN_SNAPSHOT_CACHE_PREFIX = 'adscenter:admin_snapshot_v3:';
-const ADMIN_SNAPSHOT_TTL_MS = 45 * 60 * 1000;
+const ADMIN_SNAPSHOT_TTL_MS = 2 * 60 * 60 * 1000;
 const ADMIN_DELTA_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const ADMIN_SESSION_STORAGE_KEY = 'adscenter:admin_session_v1';
 const ADMIN_IDLE_LOCK_MS = 10 * 60 * 1000; // Auto-lock Admin after 10 minutes of inactivity
 const ADMIN_PAGE_SIZE = 500;
 const ADMIN_USER_MAX_PAGES = 6;
+const ADMIN_INITIAL_AUX_MAX_PAGES = 6;
 const ADMIN_MAX_PAGES = 20;
 
 interface PersistedAdminSession {
@@ -1168,14 +1170,17 @@ export function AdminPage({
               }
             }
           }
-          const docs = await fetchAllQueryDocs((cursor) =>
-            cursor
-              ? query(
-                  collectionGroup(db, 'withdrawals'),
-                  limit(ADMIN_PAGE_SIZE),
-                  startAfter(cursor),
-                )
-              : query(collectionGroup(db, 'withdrawals'), limit(ADMIN_PAGE_SIZE)),
+          const docs = await fetchAllQueryDocs(
+            (cursor) =>
+              cursor
+                ? query(
+                    collectionGroup(db, 'withdrawals'),
+                    limit(ADMIN_PAGE_SIZE),
+                    startAfter(cursor),
+                  )
+                : query(collectionGroup(db, 'withdrawals'), limit(ADMIN_PAGE_SIZE)),
+            ADMIN_PAGE_SIZE,
+            ADMIN_INITIAL_AUX_MAX_PAGES,
           );
           return docs.map((dSnap) => parseWithdrawalDoc(dSnap));
         };
@@ -1205,19 +1210,22 @@ export function AdminPage({
               }
             }
           }
-          const docs = await fetchAllQueryDocs((cursor) =>
-            cursor
-              ? query(
-                  collection(db, 'commissions'),
-                  orderBy('createdAt', 'desc'),
-                  limit(ADMIN_PAGE_SIZE),
-                  startAfter(cursor),
-                )
-              : query(
-                  collection(db, 'commissions'),
-                  orderBy('createdAt', 'desc'),
-                  limit(ADMIN_PAGE_SIZE),
-                ),
+          const docs = await fetchAllQueryDocs(
+            (cursor) =>
+              cursor
+                ? query(
+                    collection(db, 'commissions'),
+                    orderBy('createdAt', 'desc'),
+                    limit(ADMIN_PAGE_SIZE),
+                    startAfter(cursor),
+                  )
+                : query(
+                    collection(db, 'commissions'),
+                    orderBy('createdAt', 'desc'),
+                    limit(ADMIN_PAGE_SIZE),
+                  ),
+            ADMIN_PAGE_SIZE,
+            ADMIN_INITIAL_AUX_MAX_PAGES,
           );
           return docs.map(parseCommissionDoc);
         };
@@ -2582,7 +2590,7 @@ export function AdminPage({
         const visited = new Set<string>([member.username, cleanTarget]);
         let cursor = typeof ref1Data.parentCode === 'string' ? ref1Data.parentCode : '';
         let hops = 0;
-        while (cursor && hops < 30) {
+        while (cursor && hops < 50) {
           if (cursor === member.username) {
             pushToast(
               'err',
@@ -2614,62 +2622,99 @@ export function AdminPage({
         }
       }
 
-      const batch = writeBatch(db);
+      // Queue all structural writes so large teams never exceed Firestore's 500-op batch limit
+      const batchOps: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
 
       // 1. Update primary user document
-      batch.update(doc(db, 'users', member.uid), {
-        invitedByCode: cleanTarget || deleteField(),
-        updatedAt: serverTimestamp(),
-      });
+      const memberUserRef = doc(db, 'users', member.uid);
+      batchOps.push((b) =>
+        b.update(memberUserRef, {
+          invitedByCode: cleanTarget || deleteField(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
 
-      // 2. Update referral tree parentCode if node exists
+      // 2. Fetch referral node, team node, phone lock, and L1/L2 downlines in parallel
       const memberRefDoc = doc(db, 'referrals', member.username);
-      const memberRefSnap = await getDoc(memberRefDoc);
+      const memberTeamDoc = doc(db, 'team_members', member.uid);
+      const phoneLockIdPromise = member.phone
+        ? hashPhoneForRefLock(member.phone)
+        : Promise.resolve(null);
+
+      const [memberRefSnap, memberTeamSnap, phoneLockId, directSnap, grandSnap] = await Promise.all([
+        getDoc(memberRefDoc),
+        getDoc(memberTeamDoc),
+        phoneLockIdPromise,
+        getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', member.uid))),
+        getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', member.uid))),
+      ]);
+
+      // 3. Update referral tree parentCode (moves the entire unlimited-depth subtree for future commissions)
       if (memberRefSnap.exists()) {
         const existingParent =
           typeof memberRefSnap.data().parentCode === 'string'
             ? memberRefSnap.data().parentCode
             : '';
         if (cleanTarget !== existingParent) {
-          batch.update(memberRefDoc, {
-            parentCode: cleanTarget || deleteField(),
-          });
+          batchOps.push((b) =>
+            b.update(memberRefDoc, {
+              parentCode: cleanTarget || deleteField(),
+            }),
+          );
         }
       }
 
-      // 3. Update member's own team_members doc
-      const memberTeamDoc = doc(db, 'team_members', member.uid);
-      const memberTeamSnap = await getDoc(memberTeamDoc);
+      // 4. Keep cross-browser phone_ref_locks aligned with Admin's mandate
+      if (phoneLockId) {
+        try {
+          const lockDocRef = doc(db, 'phone_ref_locks', phoneLockId);
+          const lockSnap = await getDoc(lockDocRef);
+          if (lockSnap.exists()) {
+            batchOps.push((b) =>
+              b.update(lockDocRef, {
+                sponsorCode: cleanTarget || NO_REF_SENTINEL,
+                updatedAt: serverTimestamp(),
+              }),
+            );
+          }
+        } catch {
+          // Non-blocking if phone_ref_locks doc does not exist yet
+        }
+      }
+
+      // 5. Update member's own team_members doc
       if (memberTeamSnap.exists()) {
         if (cleanTarget && newUpline1Uid) {
-          batch.update(memberTeamDoc, {
-            invitedByCode: cleanTarget,
-            upline1Uid: newUpline1Uid,
-            upline2Uid: newUpline2Uid ?? deleteField(),
-            upline3Uid: newUpline3Uid ?? deleteField(),
-            updatedAt: serverTimestamp(),
-          });
+          batchOps.push((b) =>
+            b.update(memberTeamDoc, {
+              invitedByCode: cleanTarget,
+              upline1Uid: newUpline1Uid,
+              upline2Uid: newUpline2Uid ?? deleteField(),
+              upline3Uid: newUpline3Uid ?? deleteField(),
+              updatedAt: serverTimestamp(),
+            }),
+          );
         } else {
-          batch.update(memberTeamDoc, {
-            invitedByCode: deleteField(),
-            upline1Uid: deleteField(),
-            upline2Uid: deleteField(),
-            upline3Uid: deleteField(),
-            updatedAt: serverTimestamp(),
-          });
+          batchOps.push((b) =>
+            b.update(memberTeamDoc, {
+              invitedByCode: deleteField(),
+              upline1Uid: deleteField(),
+              upline2Uid: deleteField(),
+              upline3Uid: deleteField(),
+              updatedAt: serverTimestamp(),
+            }),
+          );
         }
       }
 
-      // 4. Cascade upline shifts to existing L1 & L2 downlines of this member
-      const [directSnap, grandSnap] = await Promise.all([
-        getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', member.uid))),
-        getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', member.uid))),
-      ]);
-
+      // 6. Cascade upline shifts to existing L1 & L2 downlines of this member (L3 keeps member as upline3)
       const touchedTeamIds = new Set<string>([member.uid]);
+      let movedDownlinesCount = 0;
+
       for (const childDoc of directSnap.docs) {
         if (touchedTeamIds.has(childDoc.id)) continue;
         touchedTeamIds.add(childDoc.id);
+        movedDownlinesCount += 1;
         const childUpdate: Record<string, FieldValue | string> = {
           upline2Uid:
             newUpline1Uid && newUpline1Uid !== childDoc.id ? newUpline1Uid : deleteField(),
@@ -2679,21 +2724,148 @@ export function AdminPage({
               : deleteField(),
           updatedAt: serverTimestamp(),
         };
-        batch.update(childDoc.ref, childUpdate);
+        batchOps.push((b) => b.update(childDoc.ref, childUpdate));
       }
 
       for (const grandDoc of grandSnap.docs) {
         if (touchedTeamIds.has(grandDoc.id)) continue;
         touchedTeamIds.add(grandDoc.id);
-        batch.update(grandDoc.ref, {
-          upline3Uid:
-            newUpline1Uid && newUpline1Uid !== grandDoc.id ? newUpline1Uid : deleteField(),
-          updatedAt: serverTimestamp(),
-        });
+        movedDownlinesCount += 1;
+        batchOps.push((b) =>
+          b.update(grandDoc.ref, {
+            upline3Uid:
+              newUpline1Uid && newUpline1Uid !== grandDoc.id ? newUpline1Uid : deleteField(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
       }
 
-      await batch.commit();
+      // Commit structural transfer in safe chunks of 400 operations
+      for (let i = 0; i < batchOps.length; i += 400) {
+        const chunkBatch = writeBatch(db);
+        for (const applyOp of batchOps.slice(i, i + 400)) {
+          applyOp(chunkBatch);
+        }
+        await chunkBatch.commit();
+      }
+
+      // 7. Issue any missing retroactive L1–L3 commissions for this member & their active moved team immediately
+      const createdCommissions: CommissionRecord[] = [];
+      let totalIssuedCommissionTsh = 0;
       const nowIso = new Date().toISOString();
+
+      if (cleanTarget && newUpline1Uid) {
+        const transferOrderId = `TRANSFER_${Date.now().toString(36).toUpperCase()}`;
+        interface RetroBuyerPlan {
+          buyerUid: string;
+          slots: Array<{ level: 1 | 2 | 3; recipientUid: string }>;
+        }
+        const plans = new Map<string, RetroBuyerPlan>();
+        const pushPlan = (
+          buyerUid: string,
+          level: 1 | 2 | 3,
+          recipientUid: string | undefined,
+        ) => {
+          if (!buyerUid || !recipientUid || recipientUid === buyerUid) return;
+          const existing = plans.get(buyerUid) ?? { buyerUid, slots: [] };
+          if (!existing.slots.some((s) => s.level === level)) {
+            existing.slots.push({ level, recipientUid });
+          }
+          plans.set(buyerUid, existing);
+        };
+
+        // Member itself (L1, L2, L3 under new sponsor chain)
+        if (member.activationStatus === 'active') {
+          pushPlan(member.uid, 1, newUpline1Uid);
+          pushPlan(member.uid, 2, newUpline2Uid);
+          pushPlan(member.uid, 3, newUpline3Uid);
+        }
+        // Member's active L1 children (L2 -> newUpline1Uid, L3 -> newUpline2Uid)
+        for (const childDoc of directSnap.docs) {
+          const cd = childDoc.data();
+          if (cd.activationStatus === 'active') {
+            pushPlan(childDoc.id, 2, newUpline1Uid);
+            pushPlan(childDoc.id, 3, newUpline2Uid);
+          }
+        }
+        // Member's active L2 grandchildren (L3 -> newUpline1Uid)
+        for (const grandDoc of grandSnap.docs) {
+          const gd = grandDoc.data();
+          if (gd.activationStatus === 'active') {
+            pushPlan(grandDoc.id, 3, newUpline1Uid);
+          }
+        }
+
+        const commBatchOps: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+        const queuedCommIds = new Set<string>();
+
+        for (const plan of plans.values()) {
+          const liveUserSnap = await getDoc(doc(db, 'users', plan.buyerUid));
+          if (!liveUserSnap.exists()) continue;
+          const liveData = liveUserSnap.data();
+          if (liveData.activationStatus !== 'active') continue;
+          const rawPkg = String(liveData.packageId ?? '');
+          if (rawPkg !== 'starter' && rawPkg !== 'pro' && rawPkg !== 'vip') continue;
+          const livePkg: PackageId = rawPkg;
+          const liveUsername = String(liveData.username ?? '').trim().toLowerCase();
+          if (!liveUsername) continue;
+
+          const schedule = PACKAGE_COMMISSIONS[livePkg];
+          const amountByLevel: Record<1 | 2 | 3, number> = {
+            1: schedule.level1,
+            2: schedule.level2,
+            3: schedule.level3,
+          };
+
+          for (const slot of plan.slots) {
+            const commissionId = `${plan.buyerUid}_${livePkg}_L${slot.level}`;
+            if (queuedCommIds.has(commissionId)) continue;
+            const existingComm = await getDoc(doc(db, 'commissions', commissionId));
+            if (existingComm.exists()) continue;
+
+            const commAmount = amountByLevel[slot.level];
+            if (commAmount <= 0) continue;
+
+            queuedCommIds.add(commissionId);
+            commBatchOps.push((b) =>
+              b.set(doc(db, 'commissions', commissionId), {
+                id: commissionId,
+                recipientUid: slot.recipientUid,
+                buyerUid: plan.buyerUid,
+                buyerUsername: liveUsername,
+                packageId: livePkg,
+                level: slot.level,
+                amount: commAmount,
+                orderId: transferOrderId,
+                status: 'earned',
+                createdAt: serverTimestamp(),
+              }),
+            );
+            createdCommissions.push({
+              id: commissionId,
+              recipientUid: slot.recipientUid,
+              buyerUid: plan.buyerUid,
+              buyerUsername: liveUsername,
+              packageId: livePkg,
+              level: slot.level,
+              amount: commAmount,
+              orderId: transferOrderId,
+              status: 'earned',
+              createdAt: nowIso,
+            });
+            totalIssuedCommissionTsh += commAmount;
+          }
+        }
+
+        for (let i = 0; i < commBatchOps.length; i += 400) {
+          const chunkBatch = writeBatch(db);
+          for (const applyOp of commBatchOps.slice(i, i + 400)) {
+            applyOp(chunkBatch);
+          }
+          await chunkBatch.commit();
+        }
+      }
+
       setMembers((prev) =>
         prev.map((item) =>
           item.uid === member.uid
@@ -2705,26 +2877,53 @@ export function AdminPage({
             : item,
         ),
       );
-      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
-        members: cached.members.map((item) =>
-          item.uid === member.uid
-            ? {
-                ...item,
-                invitedByCode: cleanTarget || undefined,
-                updatedAt: nowIso,
-              }
-            : item,
-        ),
-      }));
+      if (createdCommissions.length > 0) {
+        setCommissions((prev) => {
+          const existingIds = new Set(prev.map((c) => c.id));
+          const uniqueNew = createdCommissions.filter((c) => !existingIds.has(c.id));
+          return uniqueNew.length > 0 ? [...uniqueNew, ...prev] : prev;
+        });
+      }
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => {
+        const existingCommIds = new Set(cached.commissions.map((c) => c.id));
+        const uniqueNewComms = createdCommissions.filter((c) => !existingCommIds.has(c.id));
+        return {
+          members: cached.members.map((item) =>
+            item.uid === member.uid
+              ? {
+                  ...item,
+                  invitedByCode: cleanTarget || undefined,
+                  updatedAt: nowIso,
+                }
+              : item,
+          ),
+          commissions:
+            uniqueNewComms.length > 0 ? [...uniqueNewComms, ...cached.commissions] : cached.commissions,
+        };
+      });
       setReassignMemberUid(null);
       setReassignTargetCode('');
       setReassignSponsorQuery('');
-      pushToast(
-        'ok',
-        cleanTarget
-          ? `@${member.username} amehamishiwa rasmi chini ya @${cleanTarget}.`
-          : `@${member.username} sasa hana mwalikaji (amewekwa kama mzizi).`,
-      );
+
+      if (cleanTarget) {
+        const teamSuffix =
+          movedDownlinesCount > 0 ? ` pamoja na timu yake (${movedDownlinesCount})` : '';
+        const commSuffix =
+          createdCommissions.length > 0
+            ? ` Kamisheni ${createdCommissions.length} (${formatTsh(totalIssuedCommissionTsh)}) zimeingizwa mara moja.`
+            : '';
+        pushToast(
+          'ok',
+          `@${member.username} amehamishiwa rasmi chini ya @${cleanTarget}${teamSuffix}.${commSuffix}`,
+        );
+      } else {
+        pushToast(
+          'ok',
+          movedDownlinesCount > 0
+            ? `@${member.username} na timu yake (${movedDownlinesCount}) sasa hawana mwalikaji (mzizi).`
+            : `@${member.username} sasa hana mwalikaji (amewekwa kama mzizi).`,
+        );
+      }
     } catch (error) {
       console.error('Admin reassign sponsor error:', error);
       handleAdminWriteError(
@@ -2764,6 +2963,22 @@ export function AdminPage({
       if (teamSnap.exists()) pushUniqueRef(teamSnap.ref);
       if (refSnap && refSnap.exists() && refSnap.data()?.ownerUid === member.uid) {
         pushUniqueRef(refSnap.ref);
+      }
+      if (member.phone) {
+        const anotherSharesPhone = members.some(
+          (item) => item.uid !== member.uid && item.phone === member.phone,
+        );
+        if (!anotherSharesPhone) {
+          const phoneLockId = await hashPhoneForRefLock(member.phone);
+          if (phoneLockId) {
+            try {
+              const lockSnap = await getDoc(doc(db, 'phone_ref_locks', phoneLockId));
+              if (lockSnap.exists()) pushUniqueRef(lockSnap.ref);
+            } catch {
+              // Non-blocking lock cleanup
+            }
+          }
+        }
       }
       pushUniqueRef(doc(db, 'users', member.uid));
 

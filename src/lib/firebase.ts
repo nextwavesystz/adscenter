@@ -127,6 +127,8 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+const CONN_TEST_KEY = 'adscenter:conn_tested_at_v1';
+const CONN_TEST_TTL_MS = 24 * 60 * 60 * 1000;
 let connectionTested = false;
 
 export async function testConnection(): Promise<void> {
@@ -134,13 +136,36 @@ export async function testConnection(): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   connectionTested = true;
 
+  if (typeof window !== 'undefined') {
+    try {
+      const rawTs = Number(window.localStorage.getItem(CONN_TEST_KEY) || '0');
+      if (Number.isFinite(rawTs) && rawTs > 0 && Date.now() - rawTs < CONN_TEST_TTL_MS) {
+        return;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }
+
+  const markTested = () => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(CONN_TEST_KEY, String(Date.now()));
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+  };
+
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
+      markTested();
       return;
     } catch (error) {
       if (!isFirestoreUnavailableError(error)) {
         // permission-denied or not-found confirms the Firestore backend is reachable
+        markTested();
         return;
       }
       if (attempt === 0) {
