@@ -125,6 +125,8 @@ interface ReferralBalanceRow {
   pendingPayableSum: number;
   directInviteCount: number;
   activeDirectCount: number;
+  teamInviteCount: number;
+  teamActiveCount: number;
   commissionTxCount: number;
 }
 
@@ -1648,6 +1650,7 @@ export function AdminPage({
 
   const referralBalanceData = useMemo(() => {
     const directStatsByCode = new Map<string, { total: number; active: number }>();
+    const childrenByCode = new Map<string, MemberProfile[]>();
     for (const m of members) {
       const code = (m.invitedByCode ?? '').trim().toLowerCase();
       if (!code) continue;
@@ -1655,7 +1658,38 @@ export function AdminPage({
       entry.total += 1;
       if (m.activationStatus === 'active') entry.active += 1;
       directStatsByCode.set(code, entry);
+
+      const list = childrenByCode.get(code) ?? [];
+      list.push(m);
+      childrenByCode.set(code, list);
     }
+
+    const getSubtreeStats = (rootUsername: string, rootUid: string) => {
+      const rootCode = rootUsername.trim().toLowerCase();
+      if (!rootCode) return { total: 0, active: 0 };
+      const visited = new Set<string>([rootUid]);
+      let frontier = childrenByCode.get(rootCode) ?? [];
+      let total = 0;
+      let active = 0;
+      for (let depth = 1; depth <= 3 && frontier.length > 0; depth += 1) {
+        const nextFrontier: MemberProfile[] = [];
+        for (const node of frontier) {
+          if (visited.has(node.uid)) continue;
+          visited.add(node.uid);
+          total += 1;
+          if (node.activationStatus === 'active') active += 1;
+          if (depth < 3) {
+            const nodeCode = node.username.trim().toLowerCase();
+            if (nodeCode) {
+              const kids = childrenByCode.get(nodeCode);
+              if (kids) nextFrontier.push(...kids);
+            }
+          }
+        }
+        frontier = nextFrontier;
+      }
+      return { total, active };
+    };
 
     const commSumByUid = new Map<string, number>();
     const commCountByUid = new Map<string, number>();
@@ -1737,6 +1771,7 @@ export function AdminPage({
       if (paidForUser > 0) paidCount += 1;
 
       if (totalReferralEarned > 0 || direct.total > 0 || commissionTxCount > 0) {
+        const teamStats = getSubtreeStats(m.username, m.uid);
         rows.push({
           member: m,
           totalReferralEarned,
@@ -1745,6 +1780,8 @@ export function AdminPage({
           pendingPayableSum,
           directInviteCount: direct.total,
           activeDirectCount: direct.active,
+          teamInviteCount: teamStats.total,
+          teamActiveCount: teamStats.active,
           commissionTxCount,
         });
       }
@@ -5943,8 +5980,13 @@ export function AdminPage({
                                 ({row.member.fullName})
                               </span>
                               <span className="rounded-lg bg-[#EEF3FC] px-2 py-0.5 text-[11px] font-bold text-[#155EEF]">
-                                Ameunga: {row.directInviteCount} ({row.activeDirectCount} Active)
+                                L1: {row.directInviteCount} ({row.activeDirectCount} Active)
                               </span>
+                              {row.teamInviteCount > row.directInviteCount && (
+                                <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                                  Timu L1–L3: {row.teamInviteCount} ({row.teamActiveCount} Active)
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-slate-600">
                               <span className="font-mono">{formatPhone(row.member.phone)}</span>

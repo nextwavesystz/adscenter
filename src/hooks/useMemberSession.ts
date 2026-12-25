@@ -17,9 +17,13 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
   type Timestamp,
 } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -321,8 +325,27 @@ function mapUserDocToProfile(uid: string, data: Record<string, unknown>): Member
 }
 
 const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
-const MEMBER_AUX_CACHE_PREFIX = 'adscenter:member_aux_v2:';
+const MEMBER_AUX_CACHE_PREFIX = 'adscenter:member_aux_v3:';
+const LEGACY_MEMBER_AUX_CACHE_PREFIX = 'adscenter:member_aux_v2:';
 const MEMBER_AUX_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const MEMBER_PAGINATION_PAGE_SIZE = 200;
+const MEMBER_PAGINATION_MAX_PAGES = 50; // Up to 10,000 docs per query without hard-capping big affiliates
+
+async function fetchAllPaginatedDocs(
+  buildQuery: (cursor?: QueryDocumentSnapshot<DocumentData>) => Query<DocumentData>,
+  pageSize = MEMBER_PAGINATION_PAGE_SIZE,
+  maxPages = MEMBER_PAGINATION_MAX_PAGES,
+): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | undefined;
+  for (let page = 0; page < maxPages; page += 1) {
+    const snap = await getDocs(buildQuery(cursor));
+    allDocs.push(...snap.docs);
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return allDocs;
+}
 
 interface MemberAuxCachePayload {
   cachedAt: number;
@@ -348,6 +371,7 @@ function readMemberAuxCache(uid: string): MemberAuxCachePayload | null {
 
 function writeMemberAuxCache(uid: string, patch: Partial<MemberAuxCachePayload>): void {
   try {
+    window.localStorage.removeItem(`${LEGACY_MEMBER_AUX_CACHE_PREFIX}${uid}`);
     const existing = readMemberAuxCache(uid);
     const next: MemberAuxCachePayload = {
       ...(existing ?? {}),
@@ -362,6 +386,7 @@ function writeMemberAuxCache(uid: string, patch: Partial<MemberAuxCachePayload>)
 
 function clearMemberAuxCache(uid: string): void {
   try {
+    window.localStorage.removeItem(`${LEGACY_MEMBER_AUX_CACHE_PREFIX}${uid}`);
     window.localStorage.removeItem(`${MEMBER_AUX_CACHE_PREFIX}${uid}`);
   } catch {
     // Ignore storage errors
@@ -453,14 +478,21 @@ export function useMemberSession(options?: {
   const fetchWithdrawals = useCallback(async (uid: string) => {
     const withdrawalsPath = `users/${uid}/withdrawals`;
     try {
-      const snap = await getDocs(
-        query(
-          collection(db, 'users', uid, 'withdrawals'),
-          where('userId', '==', uid),
-          limit(100),
-        ),
+      const wdDocs = await fetchAllPaginatedDocs((cursor) =>
+        cursor
+          ? query(
+              collection(db, 'users', uid, 'withdrawals'),
+              where('userId', '==', uid),
+              limit(MEMBER_PAGINATION_PAGE_SIZE),
+              startAfter(cursor),
+            )
+          : query(
+              collection(db, 'users', uid, 'withdrawals'),
+              where('userId', '==', uid),
+              limit(MEMBER_PAGINATION_PAGE_SIZE),
+            ),
       );
-      const items: WithdrawRecord[] = snap.docs.map((docSnap) => {
+      const items: WithdrawRecord[] = wdDocs.map((docSnap) => {
         const d = docSnap.data();
         const rawAmount = typeof d.amount === 'number' ? d.amount : 0;
         const storedFee = typeof d.fee === 'number' ? d.fee : undefined;
@@ -493,14 +525,21 @@ export function useMemberSession(options?: {
   const fetchCommissions = useCallback(async (uid: string) => {
     const commissionsPath = 'commissions';
     try {
-      const snap = await getDocs(
-        query(
-          collection(db, 'commissions'),
-          where('recipientUid', '==', uid),
-          limit(100),
-        ),
+      const commDocs = await fetchAllPaginatedDocs((cursor) =>
+        cursor
+          ? query(
+              collection(db, 'commissions'),
+              where('recipientUid', '==', uid),
+              limit(MEMBER_PAGINATION_PAGE_SIZE),
+              startAfter(cursor),
+            )
+          : query(
+              collection(db, 'commissions'),
+              where('recipientUid', '==', uid),
+              limit(MEMBER_PAGINATION_PAGE_SIZE),
+            ),
       );
-      const items: CommissionRecord[] = snap.docs.map((docSnap) => {
+      const items: CommissionRecord[] = commDocs.map((docSnap) => {
         const d = docSnap.data();
         const lvl = d.level === 2 ? 2 : d.level === 3 ? 3 : 1;
         return {
@@ -553,16 +592,26 @@ export function useMemberSession(options?: {
         };
       });
 
+    const fetchTeamByField = (field: 'upline1Uid' | 'upline2Uid' | 'upline3Uid') =>
+      fetchAllPaginatedDocs((cursor) =>
+        cursor
+          ? query(
+              collection(db, 'team_members'),
+              where(field, '==', uid),
+              limit(MEMBER_PAGINATION_PAGE_SIZE),
+              startAfter(cursor),
+            )
+          : query(
+              collection(db, 'team_members'),
+              where(field, '==', uid),
+              limit(MEMBER_PAGINATION_PAGE_SIZE),
+            ),
+      );
+
     const [r2, r3, r1] = await Promise.allSettled([
-      onlyL1
-        ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'team_members'), where('upline2Uid', '==', uid), limit(100))),
-      onlyL1
-        ? Promise.resolve(null)
-        : getDocs(query(collection(db, 'team_members'), where('upline3Uid', '==', uid), limit(100))),
-      includeL1 || onlyL1
-        ? getDocs(query(collection(db, 'team_members'), where('upline1Uid', '==', uid), limit(100)))
-        : Promise.resolve(null),
+      onlyL1 ? Promise.resolve(null) : fetchTeamByField('upline2Uid'),
+      onlyL1 ? Promise.resolve(null) : fetchTeamByField('upline3Uid'),
+      includeL1 || onlyL1 ? fetchTeamByField('upline1Uid') : Promise.resolve(null),
     ]);
 
     const results = [r2, r3, r1];
@@ -579,11 +628,11 @@ export function useMemberSession(options?: {
       }
     }
 
-    const nextL2 = !onlyL1 && r2.status === 'fulfilled' && r2.value ? mapTeamSnap(r2.value.docs, 2) : null;
-    const nextL3 = !onlyL1 && r3.status === 'fulfilled' && r3.value ? mapTeamSnap(r3.value.docs, 3) : null;
+    const nextL2 = !onlyL1 && r2.status === 'fulfilled' && r2.value ? mapTeamSnap(r2.value, 2) : null;
+    const nextL3 = !onlyL1 && r3.status === 'fulfilled' && r3.value ? mapTeamSnap(r3.value, 3) : null;
     const nextL1 =
       (includeL1 || onlyL1) && r1.status === 'fulfilled' && r1.value
-        ? mapTeamSnap(r1.value.docs, 1)
+        ? mapTeamSnap(r1.value, 1)
         : null;
 
     if (nextL1 === null && nextL2 === null && nextL3 === null) {

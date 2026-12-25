@@ -1304,6 +1304,13 @@ export function TeamPage({
                       >
                         View more ({filteredMembers.length - visibleTeamCount} zimebaki)
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleTeamCount(filteredMembers.length)}
+                        className="inline-flex min-h-10 items-center justify-center rounded-xl border border-[#0A192F] bg-[#0A192F] px-5 py-2 text-xs font-bold text-white transition hover:bg-[#14294A]"
+                      >
+                        Onyesha wote ({filteredMembers.length})
+                      </button>
                     </div>
                   )}
                 </motion.div>
