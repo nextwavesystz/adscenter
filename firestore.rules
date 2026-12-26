@@ -277,14 +277,34 @@ service cloud.firestore {
 
     function isValidPhoneRefLock(data, lockId) {
       return data.keys().hasAll(['id', 'sponsorCode', 'lockedAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'sponsorCode', 'lockedAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'sponsorCode', 'ownerUsername', 'lockedAt', 'updatedAt'])
         && data.id == lockId
         && isValidRefLockId(data.id)
         && data.sponsorCode is string
         && data.sponsorCode.size() >= 3 && data.sponsorCode.size() <= 24
         && (data.sponsorCode == '__none__' || isValidUsername(data.sponsorCode))
+        && (!('ownerUsername' in data) || isValidUsername(data.ownerUsername))
         && data.lockedAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderId(orderId) {
+      return orderId is string && orderId.size() >= 3 && orderId.size() <= 64 && orderId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidVerifiedPaymentOrderId(orderId) {
+      return isValidOrderId(orderId)
+        && orderId.matches('^(AC[0-9]{10,16}[A-F0-9]{4,8}|TILL_AUTO_[A-Z0-9]{5,54})$');
+    }
+
+    function isValidUsedOrder(data, orderId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'packageId', 'usedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'packageId', 'usedAt'])
+        && data.id == orderId
+        && isValidOrderId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidPackageId(data.packageId)
+        && data.usedAt is timestamp;
     }
 
     function referralExists(code) {
@@ -342,6 +362,9 @@ service cloud.firestore {
         && !('lastClaimedCommissionId' in incoming())
         && !('videoWithdrawAllowed' in incoming())
         && (!('invitedByCode' in incoming()) || exists(/databases/$(database)/documents/referrals/$(incoming().invitedByCode)))
+        && !exists(/databases/$(database)/documents/referrals/$(incoming().username))
+        && existsAfter(/databases/$(database)/documents/referrals/$(incoming().username))
+        && getAfter(/databases/$(database)/documents/referrals/$(incoming().username)).data.ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -375,16 +398,30 @@ service cloud.firestore {
                 && incoming().packageId == existing().packageId
                 && 'lastOrderId' in incoming()
                 && incoming().diff(existing()).affectedKeys().hasOnly(['lastOrderId', 'updatedAt'])) ||
-              // Action 3a: Initial activation after payment verification
+              // Action 3a: Initial activation after payment verification (single-use order lock + valid gateway order ID)
               (existing().activationStatus != 'active'
                 && incoming().activationStatus == 'active'
                 && 'lastOrderId' in incoming()
+                && isValidVerifiedPaymentOrderId(incoming().lastOrderId)
+                && (!incoming().lastOrderId.matches('^AC.*')
+                  || ('lastOrderId' in existing() && existing().lastOrderId == incoming().lastOrderId))
+                && !exists(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId))
+                && existsAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId))
+                && getAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId)).data.ownerUid == userId
+                && getAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId)).data.packageId == incoming().packageId
                 && incoming().diff(existing()).affectedKeys().hasOnly(['activationStatus', 'packageId', 'lastOrderId', 'updatedAt'])) ||
-              // Action 3b: Upgrade to strictly higher tier after payment verification (downgrade forbidden!)
+              // Action 3b: Upgrade to strictly higher tier after payment verification (single-use order lock, downgrade forbidden!)
               (existing().activationStatus == 'active'
                 && incoming().activationStatus == 'active'
                 && packageRank(incoming().packageId) > packageRank(existing().packageId)
                 && 'lastOrderId' in incoming()
+                && isValidVerifiedPaymentOrderId(incoming().lastOrderId)
+                && (!incoming().lastOrderId.matches('^AC.*')
+                  || ('lastOrderId' in existing() && existing().lastOrderId == incoming().lastOrderId))
+                && !exists(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId))
+                && existsAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId))
+                && getAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId)).data.ownerUid == userId
+                && getAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId)).data.packageId == incoming().packageId
                 && incoming().diff(existing()).affectedKeys().hasOnly(['packageId', 'lastOrderId', 'updatedAt'])) ||
               // Action 4: Credit single video reward cleanly to profit, balance & watchedIds
               (incoming().profit >= existing().profit
@@ -430,7 +467,14 @@ service cloud.firestore {
             // Admin Action E: Refund exact balance on cancelling a pending withdrawal (or correct corrupt balance)
             (((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
                 || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt'])) ||
+            // Admin Action F: Claw back claimed L1-L3 commissions when a downline buyer is deactivated or deleted
+            (((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
+                || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))
+              && incoming().commissionEarned <= existing().commissionEarned
+              && incoming().profit <= existing().profit
+              && incoming().balance <= existing().balance
+              && incoming().diff(existing()).affectedKeys().hasOnly(['commissionEarned', 'profit', 'balance', 'updatedAt']))
           ))
         );
 
@@ -454,6 +498,7 @@ service cloud.firestore {
           && incoming().status == 'pending'
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().phone == get(/databases/$(database)/documents/users/$(userId)).data.phone
           && get(/databases/$(database)/documents/users/$(userId)).data.balance >= incoming().amount
           && getAfter(/databases/$(database)/documents/users/$(userId)).data.balance == (get(/databases/$(database)/documents/users/$(userId)).data.balance - incoming().amount)
           && (!('payoutSource' in incoming()) || incoming().payoutSource == 'referral')
@@ -494,8 +539,15 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidUsername(code)
         && isValidReferralNode(incoming(), code)
+        && incoming().ownerUsername == code
         && (!('parentCode' in incoming()) || exists(/databases/$(database)/documents/referrals/$(incoming().parentCode)))
-        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == code
+        && ((!('parentCode' in incoming())
+            && !('invitedByCode' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data))
+          || ('parentCode' in incoming()
+            && 'invitedByCode' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+            && incoming().parentCode == getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.invitedByCode));
 
       allow update: if isAdmin()
         && isValidUsername(code)
@@ -537,6 +589,10 @@ service cloud.firestore {
           || (incoming().buyerUid == request.auth.uid
             && 'lastOrderId' in getAfter(/databases/$(database)/documents/users/$(incoming().buyerUid)).data
             && incoming().orderId == getAfter(/databases/$(database)/documents/users/$(incoming().buyerUid)).data.lastOrderId
+            && isValidVerifiedPaymentOrderId(incoming().orderId)
+            && existsAfter(/databases/$(database)/documents/used_orders/$(incoming().orderId))
+            && getAfter(/databases/$(database)/documents/used_orders/$(incoming().orderId)).data.ownerUid == incoming().buyerUid
+            && getAfter(/databases/$(database)/documents/used_orders/$(incoming().orderId)).data.packageId == incoming().packageId
             && isValidCommissionUpline(incoming().buyerUid, incoming().level, incoming().recipientUid)));
 
       allow update: if isSignedIn()
@@ -641,9 +697,9 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Non-PII Phone-Hash Referral Lock (First signup locks upliner; only Admin can change)
+    // Non-PII Phone-Hash Uniqueness & Referral Lock (1 account per phone; Admin-controlled sponsor)
     match /phone_ref_locks/{lockId} {
-      allow get: if isSignedIn() && isValidRefLockId(lockId);
+      allow get: if isValidRefLockId(lockId);
       allow list: if isAdmin();
 
       allow create: if isSignedIn()
@@ -653,19 +709,54 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (incoming().sponsorCode == '__none__'
           || exists(/databases/$(database)/documents/referrals/$(incoming().sponsorCode)))
-        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && (!('ownerUsername' in incoming())
+          || incoming().ownerUsername == getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.username);
 
-      allow update: if isAdmin()
-        && isValidRefLockId(lockId)
+      allow update: if isValidRefLockId(lockId)
         && isValidPhoneRefLock(incoming(), lockId)
         && incoming().id == existing().id
         && incoming().lockedAt == existing().lockedAt
         && incoming().updatedAt == request.time
-        && (incoming().sponsorCode == '__none__'
-          || exists(/databases/$(database)/documents/referrals/$(incoming().sponsorCode)))
-        && incoming().diff(existing()).affectedKeys().hasOnly(['sponsorCode', 'updatedAt']);
+        && (
+          (isAdmin()
+            && (incoming().sponsorCode == '__none__'
+              || exists(/databases/$(database)/documents/referrals/$(incoming().sponsorCode)))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['sponsorCode', 'ownerUsername', 'updatedAt']))
+          || (isSignedIn()
+            && !('ownerUsername' in existing())
+            && 'ownerUsername' in incoming()
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && incoming().ownerUsername == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username
+            && incoming().sponsorCode == existing().sponsorCode
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerUsername', 'updatedAt']))
+        );
 
       allow delete: if isAdmin() && isValidRefLockId(lockId);
+    }
+
+    // Single-Use Payment Order Locks (1 order/receipt = 1 account, 1 time forever)
+    match /used_orders/{orderId} {
+      allow get: if isAdmin()
+        || (isSignedIn()
+          && isValidOrderId(orderId)
+          && (resource == null || resource.data.ownerUid == request.auth.uid));
+
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidOrderId(orderId)
+        && isValidUsedOrder(incoming(), orderId)
+        && incoming().usedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().ownerUid))
+        && (isAdmin()
+          || (incoming().ownerUid == request.auth.uid
+            && isValidVerifiedPaymentOrderId(orderId)
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.activationStatus == 'active'
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.packageId == incoming().packageId
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastOrderId == orderId));
+
+      allow update, delete: if isAdmin() && isValidOrderId(orderId);
     }
   }
 }

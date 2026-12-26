@@ -440,6 +440,13 @@
           "maxLength": 24,
           "pattern": "^(__none__|[a-z0-9_]{3,24})$"
         },
+        "ownerUsername": {
+          "type": "string",
+          "description": "Optional non-PII public username owning this phone lock so duplicate signups redirect cleanly to Login.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]{3,24}$"
+        },
         "lockedAt": {
           "type": "string",
           "format": "date-time",
@@ -452,6 +459,38 @@
         }
       },
       "required": ["id", "sponsorCode", "lockedAt", "updatedAt"]
+    },
+    "UsedOrder": {
+      "title": "UsedOrder",
+      "description": "Immutable single-use payment order lock ensuring one paid Selcom or Lipa Namba transaction can activate or upgrade only one member account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Normalized payment order reference matching the document ID.",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "UID of the single member account that consumed this order.",
+          "minLength": 6,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "packageId": {
+          "type": "string",
+          "description": "Membership package tier activated or upgraded with this order.",
+          "enum": ["starter", "pro", "vip"]
+        },
+        "usedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the order was permanently consumed."
+        }
+      },
+      "required": ["id", "ownerUid", "packageId", "usedAt"]
     }
   },
   "firestore": {
@@ -496,6 +535,12 @@
         "$ref": "#/entities/PhoneRefLock"
       },
       "description": "Non-PII first-click/first-signup upliner lock keyed by SHA-256 phone digest; immutable to non-admins."
+    },
+    "/used_orders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/UsedOrder"
+      },
+      "description": "Single-use payment order lock preventing one transaction from activating multiple accounts or replaying commissions."
     }
   }
 }

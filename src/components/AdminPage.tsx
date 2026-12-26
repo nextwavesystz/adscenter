@@ -153,6 +153,10 @@ type AdminConfirmAction =
   | {
       kind: 'cancel_withdrawal';
       row: AdminWithdrawalRow;
+    }
+  | {
+      kind: 'clawback_commissions';
+      member: MemberProfile;
     };
 
 interface SelcomCheckoutDiagnostic {
@@ -1679,6 +1683,17 @@ export function AdminPage({
     });
   }, [commissions, searchQuery, membersByUid]);
 
+  const commissionsByBuyerUid = useMemo(() => {
+    const map = new Map<string, { count: number; total: number }>();
+    for (const c of commissions) {
+      const prev = map.get(c.buyerUid) ?? { count: 0, total: 0 };
+      prev.count += 1;
+      prev.total += Math.max(0, Math.round(Number(c.amount || 0)));
+      map.set(c.buyerUid, prev);
+    }
+    return map;
+  }, [commissions]);
+
   const referralBalanceData = useMemo(() => {
     const directStatsByCode = new Map<string, { total: number; active: number }>();
     const childrenByCode = new Map<string, MemberProfile[]>();
@@ -2360,12 +2375,33 @@ export function AdminPage({
 
     const busyKey = `member-${member.uid}-${targetPkg}`;
     setActionBusyKey(busyKey);
-    const orderId =
+    let orderId =
       overrideOrderId?.trim() ||
-      member.lastOrderId ||
-      `ADMIN_${Date.now().toString().slice(-8)}`;
+      (isAlreadyActive && !isDowngrade
+        ? `ADMIN_UPG_${Date.now().toString().slice(-8)}`
+        : member.lastOrderId || `ADMIN_${Date.now().toString().slice(-8)}`);
 
     try {
+      let shouldWriteUsedOrder = !isDowngrade;
+      if (!isDowngrade) {
+        const usedSnap = await getDoc(doc(db, 'used_orders', orderId));
+        if (usedSnap.exists()) {
+          const existingOwnerUid = String(usedSnap.data().ownerUid ?? '');
+          if (existingOwnerUid && existingOwnerUid !== member.uid) {
+            pushToast(
+              'err',
+              `Oda/Muamala "${orderId}" tayari ilishatumika kuwasha akaunti nyingine! Haiwezi kutumika mara mbili.`,
+            );
+            return false;
+          }
+          if (isAlreadyActive && !overrideOrderId?.trim()) {
+            orderId = `ADMIN_UPG_${Date.now().toString().slice(-8)}`;
+          } else {
+            shouldWriteUsedOrder = false;
+          }
+        }
+      }
+
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', member.uid), {
         activationStatus: 'active',
@@ -2373,6 +2409,15 @@ export function AdminPage({
         lastOrderId: orderId,
         updatedAt: serverTimestamp(),
       });
+
+      if (shouldWriteUsedOrder) {
+        batch.set(doc(db, 'used_orders', orderId), {
+          id: orderId,
+          ownerUid: member.uid,
+          packageId: targetPkg,
+          usedAt: serverTimestamp(),
+        });
+      }
 
       const teamSnap = await getDoc(doc(db, 'team_members', member.uid));
       if (teamSnap.exists()) {
@@ -2514,18 +2559,190 @@ export function AdminPage({
     }
   };
 
+  const prepareBuyerCommissionClawback = async (
+    buyerUid: string,
+    skipRecipientUid?: string,
+  ): Promise<{
+    commRefs: DocumentReference[];
+    commIds: Set<string>;
+    uplineAdjustments: Array<{
+      uid: string;
+      nextCommissionEarned: number;
+      nextProfit: number;
+      nextBalance: number;
+      deductedAmount: number;
+    }>;
+    totalDeletedAmount: number;
+    totalClaimedDeducted: number;
+  }> => {
+    const commSnap = await getDocs(
+      query(collection(db, 'commissions'), where('buyerUid', '==', buyerUid)),
+    );
+    const commRefs: DocumentReference[] = [];
+    const commIds = new Set<string>();
+    const claimedByRecipient = new Map<string, number>();
+    let totalDeletedAmount = 0;
+
+    for (const dSnap of commSnap.docs) {
+      const data = dSnap.data();
+      const amount = Math.max(0, Math.round(Number(data.amount ?? 0)));
+      const recipientUid = typeof data.recipientUid === 'string' ? data.recipientUid : '';
+      const status = typeof data.status === 'string' ? data.status : 'earned';
+      commRefs.push(dSnap.ref);
+      commIds.add(dSnap.id);
+      totalDeletedAmount += amount;
+
+      if (
+        status === 'claimed' &&
+        amount > 0 &&
+        recipientUid &&
+        recipientUid !== skipRecipientUid
+      ) {
+        claimedByRecipient.set(
+          recipientUid,
+          (claimedByRecipient.get(recipientUid) ?? 0) + amount,
+        );
+      }
+    }
+
+    const uplineEntries = Array.from(claimedByRecipient.entries());
+    const uplineSnaps = await Promise.all(
+      uplineEntries.map(([uid]) => getDoc(doc(db, 'users', uid))),
+    );
+
+    const uplineAdjustments: Array<{
+      uid: string;
+      nextCommissionEarned: number;
+      nextProfit: number;
+      nextBalance: number;
+      deductedAmount: number;
+    }> = [];
+    let totalClaimedDeducted = 0;
+
+    uplineEntries.forEach(([uid, claimedAmount], idx) => {
+      const uSnap = uplineSnaps[idx];
+      if (!uSnap.exists()) return;
+      const uData = uSnap.data();
+      const currComm = Math.max(0, Math.round(Number(uData.commissionEarned ?? 0)));
+      const currProfit = Math.max(0, Math.round(Number(uData.profit ?? 0)));
+      const currBalance = Math.max(0, Math.round(Number(uData.balance ?? 0)));
+      const nextCommissionEarned = Math.max(0, currComm - claimedAmount);
+      const nextProfit = Math.max(0, currProfit - claimedAmount);
+      const nextBalance = Math.max(0, currBalance - claimedAmount);
+
+      if (
+        nextCommissionEarned !== currComm ||
+        nextProfit !== currProfit ||
+        nextBalance !== currBalance
+      ) {
+        uplineAdjustments.push({
+          uid,
+          nextCommissionEarned,
+          nextProfit,
+          nextBalance,
+          deductedAmount: claimedAmount,
+        });
+        totalClaimedDeducted += claimedAmount;
+      }
+    });
+
+    return {
+      commRefs,
+      commIds,
+      uplineAdjustments,
+      totalDeletedAmount,
+      totalClaimedDeducted,
+    };
+  };
+
+  const handleClawbackMemberCommissions = async (member: MemberProfile): Promise<boolean> => {
+    const busyKey = `clawback-${member.uid}`;
+    setActionBusyKey(busyKey);
+    try {
+      const clawback = await prepareBuyerCommissionClawback(member.uid);
+      if (clawback.commRefs.length === 0) {
+        pushToast('ok', `Hakuna kamisheni zilizobaki za kukata kutoka kwa @${member.username}.`);
+        return false;
+      }
+
+      const batch = writeBatch(db);
+      for (const adj of clawback.uplineAdjustments) {
+        batch.update(doc(db, 'users', adj.uid), {
+          commissionEarned: adj.nextCommissionEarned,
+          profit: adj.nextProfit,
+          balance: adj.nextBalance,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      for (const ref of clawback.commRefs) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+
+      const nowIso = new Date().toISOString();
+      const adjByUid = new Map(clawback.uplineAdjustments.map((a) => [a.uid, a]));
+      setMembers((prev) =>
+        prev.map((item) => {
+          const adj = adjByUid.get(item.uid);
+          if (!adj) return item;
+          return {
+            ...item,
+            commissionEarned: adj.nextCommissionEarned,
+            profit: adj.nextProfit,
+            balance: adj.nextBalance,
+            updatedAt: nowIso,
+          };
+        }),
+      );
+      setCommissions((prev) => prev.filter((c) => !clawback.commIds.has(c.id)));
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        members: cached.members.map((item) => {
+          const adj = adjByUid.get(item.uid);
+          if (!adj) return item;
+          return {
+            ...item,
+            commissionEarned: adj.nextCommissionEarned,
+            profit: adj.nextProfit,
+            balance: adj.nextBalance,
+            updatedAt: nowIso,
+          };
+        }),
+        commissions: cached.commissions.filter((c) => !clawback.commIds.has(c.id)),
+      }));
+
+      pushToast(
+        'ok',
+        `Kamisheni ${clawback.commRefs.length} (${formatTsh(clawback.totalDeletedAmount)}) za @${member.username} zimefutwa na kukatwa kwa viongozi ${clawback.uplineAdjustments.length} (L1–L3)!`,
+      );
+      return true;
+    } catch (error) {
+      console.error('Admin commission clawback error:', error);
+      handleAdminWriteError(
+        error,
+        'Imeshindwa kukata kamisheni za L1–L3. Hakikisha umeunganisha Google ya mmiliki.',
+      );
+      return false;
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
   const handleAdminDeactivate = async (member: MemberProfile): Promise<boolean> => {
     if (member.activationStatus !== 'active') return false;
     const busyKey = `deactivate-${member.uid}`;
     setActionBusyKey(busyKey);
     try {
+      const [teamSnap, clawback] = await Promise.all([
+        getDoc(doc(db, 'team_members', member.uid)),
+        prepareBuyerCommissionClawback(member.uid),
+      ]);
+
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', member.uid), {
         activationStatus: 'unpaid',
         updatedAt: serverTimestamp(),
       });
 
-      const teamSnap = await getDoc(doc(db, 'team_members', member.uid));
       if (teamSnap.exists()) {
         batch.update(doc(db, 'team_members', member.uid), {
           activationStatus: 'unpaid',
@@ -2533,24 +2750,62 @@ export function AdminPage({
         });
       }
 
+      for (const adj of clawback.uplineAdjustments) {
+        batch.update(doc(db, 'users', adj.uid), {
+          commissionEarned: adj.nextCommissionEarned,
+          profit: adj.nextProfit,
+          balance: adj.nextBalance,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      for (const ref of clawback.commRefs) {
+        batch.delete(ref);
+      }
+
       await batch.commit();
       const nowIso = new Date().toISOString();
+      const adjByUid = new Map(clawback.uplineAdjustments.map((a) => [a.uid, a]));
       setMembers((prev) =>
-        prev.map((item) =>
-          item.uid === member.uid
-            ? { ...item, activationStatus: 'unpaid', updatedAt: nowIso }
-            : item,
-        ),
+        prev.map((item) => {
+          if (item.uid === member.uid) {
+            return { ...item, activationStatus: 'unpaid', updatedAt: nowIso };
+          }
+          const adj = adjByUid.get(item.uid);
+          if (!adj) return item;
+          return {
+            ...item,
+            commissionEarned: adj.nextCommissionEarned,
+            profit: adj.nextProfit,
+            balance: adj.nextBalance,
+            updatedAt: nowIso,
+          };
+        }),
       );
+      if (clawback.commIds.size > 0) {
+        setCommissions((prev) => prev.filter((c) => !clawback.commIds.has(c.id)));
+      }
       setServerUserCounts((prev) =>
         prev ? { ...prev, active: Math.max(0, prev.active - 1) } : prev,
       );
       patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
-        members: cached.members.map((item) =>
-          item.uid === member.uid
-            ? { ...item, activationStatus: 'unpaid', updatedAt: nowIso }
-            : item,
-        ),
+        members: cached.members.map((item) => {
+          if (item.uid === member.uid) {
+            return { ...item, activationStatus: 'unpaid', updatedAt: nowIso };
+          }
+          const adj = adjByUid.get(item.uid);
+          if (!adj) return item;
+          return {
+            ...item,
+            commissionEarned: adj.nextCommissionEarned,
+            profit: adj.nextProfit,
+            balance: adj.nextBalance,
+            updatedAt: nowIso,
+          };
+        }),
+        commissions:
+          clawback.commIds.size > 0
+            ? cached.commissions.filter((c) => !clawback.commIds.has(c.id))
+            : cached.commissions,
         serverUserCounts: cached.serverUserCounts
           ? {
               ...cached.serverUserCounts,
@@ -2558,7 +2813,12 @@ export function AdminPage({
             }
           : cached.serverUserCounts,
       }));
-      pushToast('ok', `@${member.username} amezimwa (Deactivated).`);
+      pushToast(
+        'ok',
+        clawback.commRefs.length > 0
+          ? `@${member.username} amezimwa na kamisheni ${clawback.commRefs.length} (${formatTsh(clawback.totalDeletedAmount)}) zimekatwa kwa viongozi ${clawback.uplineAdjustments.length} (L1–L3).`
+          : `@${member.username} amezimwa (Deactivated).`,
+      );
       return true;
     } catch (error) {
       console.error('Admin deactivation error:', error);
@@ -3009,9 +3269,9 @@ export function AdminPage({
     try {
       const refsToDelete: DocumentReference[] = [];
 
-      const [wdSnap, commBuyerSnap, commRecipSnap, teamSnap, refSnap] = await Promise.all([
+      const [wdSnap, clawback, commRecipSnap, teamSnap, refSnap] = await Promise.all([
         getDocs(collection(db, 'users', member.uid, 'withdrawals')),
-        getDocs(query(collection(db, 'commissions'), where('buyerUid', '==', member.uid))),
+        prepareBuyerCommissionClawback(member.uid, member.uid),
         getDocs(query(collection(db, 'commissions'), where('recipientUid', '==', member.uid))),
         getDoc(doc(db, 'team_members', member.uid)),
         member.username ? getDoc(doc(db, 'referrals', member.username)) : Promise.resolve(null),
@@ -3026,7 +3286,7 @@ export function AdminPage({
       };
 
       for (const dSnap of wdSnap.docs) pushUniqueRef(dSnap.ref);
-      for (const dSnap of commBuyerSnap.docs) pushUniqueRef(dSnap.ref);
+      for (const ref of clawback.commRefs) pushUniqueRef(ref);
       for (const dSnap of commRecipSnap.docs) pushUniqueRef(dSnap.ref);
       if (teamSnap.exists()) pushUniqueRef(teamSnap.ref);
       if (refSnap && refSnap.exists() && refSnap.data()?.ownerUid === member.uid) {
@@ -3050,8 +3310,23 @@ export function AdminPage({
       }
       pushUniqueRef(doc(db, 'users', member.uid));
 
-      // Commit in Firestore batches under the 500-write limit
-      for (let i = 0; i < refsToDelete.length; i += 400) {
+      // Apply upline L1-L3 commission deductions alongside deletions under Firestore's 500-write batch limit
+      const maxDeletesFirstBatch = Math.max(0, 400 - clawback.uplineAdjustments.length);
+      const firstBatch = writeBatch(db);
+      for (const adj of clawback.uplineAdjustments) {
+        firstBatch.update(doc(db, 'users', adj.uid), {
+          commissionEarned: adj.nextCommissionEarned,
+          profit: adj.nextProfit,
+          balance: adj.nextBalance,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      for (const ref of refsToDelete.slice(0, maxDeletesFirstBatch)) {
+        firstBatch.delete(ref);
+      }
+      await firstBatch.commit();
+
+      for (let i = maxDeletesFirstBatch; i < refsToDelete.length; i += 400) {
         const batch = writeBatch(db);
         for (const ref of refsToDelete.slice(i, i + 400)) {
           batch.delete(ref);
@@ -3064,7 +3339,23 @@ export function AdminPage({
         setReassignSponsorQuery('');
       }
       setConfirmDeleteUid(null);
-      setMembers((prev) => prev.filter((item) => item.uid !== member.uid));
+      const nowIso = new Date().toISOString();
+      const adjByUid = new Map(clawback.uplineAdjustments.map((a) => [a.uid, a]));
+      setMembers((prev) =>
+        prev
+          .filter((item) => item.uid !== member.uid)
+          .map((item) => {
+            const adj = adjByUid.get(item.uid);
+            if (!adj) return item;
+            return {
+              ...item,
+              commissionEarned: adj.nextCommissionEarned,
+              profit: adj.nextProfit,
+              balance: adj.nextBalance,
+              updatedAt: nowIso,
+            };
+          }),
+      );
       setWithdrawals((prev) => prev.filter((w) => w.userId !== member.uid));
       setCommissions((prev) =>
         prev.filter((c) => c.buyerUid !== member.uid && c.recipientUid !== member.uid),
@@ -3079,7 +3370,19 @@ export function AdminPage({
           : prev,
       );
       patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
-        members: cached.members.filter((item) => item.uid !== member.uid),
+        members: cached.members
+          .filter((item) => item.uid !== member.uid)
+          .map((item) => {
+            const adj = adjByUid.get(item.uid);
+            if (!adj) return item;
+            return {
+              ...item,
+              commissionEarned: adj.nextCommissionEarned,
+              profit: adj.nextProfit,
+              balance: adj.nextBalance,
+              updatedAt: nowIso,
+            };
+          }),
         serverUserCounts: cached.serverUserCounts
           ? {
               total: Math.max(0, cached.serverUserCounts.total - 1),
@@ -3095,7 +3398,9 @@ export function AdminPage({
       }));
       pushToast(
         'ok',
-        `Mtumiaji @${member.username} amefutwa! Sasa unaweza kusajili tena kwa namba hiyohiyo (tumia username mpya kama @${member.username}2).`,
+        clawback.commRefs.length > 0
+          ? `@${member.username} amefutwa na kamisheni ${clawback.commRefs.length} (${formatTsh(clawback.totalDeletedAmount)}) zimekatwa kwa viongozi ${clawback.uplineAdjustments.length} (L1–L3)!`
+          : `Mtumiaji @${member.username} amefutwa! Sasa unaweza kusajili tena kwa namba hiyohiyo (tumia username mpya kama @${member.username}2).`,
       );
     } catch (error) {
       console.error('Admin delete member error:', error);
@@ -4410,6 +4715,28 @@ export function AdminPage({
                                     </>
                                   )}
 
+                                  {m.activationStatus !== 'active' &&
+                                    (commissionsByBuyerUid.get(m.uid)?.count ?? 0) > 0 && (
+                                      <OneUITabButton
+                                        pressScale={0.93}
+                                        swellScale={1.045}
+                                        type="button"
+                                        disabled={actionBusyKey === `clawback-${m.uid}`}
+                                        onClick={() =>
+                                          setPendingConfirm({
+                                            kind: 'clawback_commissions',
+                                            member: m,
+                                          })
+                                        }
+                                        className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-950 transition-colors hover:bg-amber-600 hover:text-white disabled:opacity-60"
+                                      >
+                                        <Trash2 className="size-3.5" aria-hidden="true" />
+                                        <span>
+                                          Kata Kamisheni ({commissionsByBuyerUid.get(m.uid)?.count})
+                                        </span>
+                                      </OneUITabButton>
+                                    )}
+
 
 
                                   {onSecureLoginMember && adminToken && (
@@ -4459,7 +4786,8 @@ export function AdminPage({
                                       <p className="font-semibold">
                                         Unataka kumfuta{' '}
                                         <span className="font-mono font-bold">@{m.username}</span> (
-                                        {formatPhone(m.phone)}) kutoka kwenye mfumo?
+                                        {formatPhone(m.phone)})? Kamisheni zote za L1–L3 zilizotokana
+                                        naye zitakatwa moja kwa moja kwa viongozi wake wote.
                                       </p>
                                       <div className="flex items-center gap-2">
                                         <button
@@ -6468,9 +6796,11 @@ export function AdminPage({
                 ? actionBusyKey === `deactivate-${pendingConfirm.member.uid}`
                 : pendingConfirm.kind === 'video_access'
                   ? actionBusyKey === `video-access-${pendingConfirm.member.uid}`
-                  : pendingConfirm.kind === 'cancel_withdrawal'
-                    ? actionBusyKey === `wd-cancel-${pendingConfirm.row.id}`
-                    : actionBusyKey === `wd-${pendingConfirm.row.id}`;
+                  : pendingConfirm.kind === 'clawback_commissions'
+                    ? actionBusyKey === `clawback-${pendingConfirm.member.uid}`
+                    : pendingConfirm.kind === 'cancel_withdrawal'
+                      ? actionBusyKey === `wd-cancel-${pendingConfirm.row.id}`
+                      : actionBusyKey === `wd-${pendingConfirm.row.id}`;
 
           let title = '';
           let subtitle = '';
@@ -6503,10 +6833,21 @@ export function AdminPage({
                 : `Ndiyo, Pandisha (${kLabel})`;
           } else if (pendingConfirm.kind === 'deactivate') {
             const { member } = pendingConfirm;
+            const buyerComm = commissionsByBuyerUid.get(member.uid);
             isWarningTone = true;
             title = `Unazima Akaunti (@${member.username})?`;
-            subtitle = `Thibitisha kuwa unazima (deactivate) akaunti ya @${member.username} (${member.fullName}, ${formatPhone(member.phone)}). Ataacha kuwa Active mpaka umwashe tena.`;
-            confirmLabel = 'Ndiyo, Zima Akaunti';
+            subtitle =
+              buyerComm && buyerComm.count > 0
+                ? `Akaunti ya @${member.username} (${member.fullName}) itazimwa NA kamisheni zote ${buyerComm.count} (${formatTsh(buyerComm.total)}) zilizotokana naye zitafutwa na kukatwa moja kwa moja kwenye salio la viongozi wake wote (Level 1, 2 na 3).`
+                : `Thibitisha kuwa unazima (deactivate) akaunti ya @${member.username} (${member.fullName}, ${formatPhone(member.phone)}). Kamisheni zote za L1–L3 zilizotokana naye (kama zipo) zitakatwa moja kwa moja kwa viongozi wake.`;
+            confirmLabel = 'Ndiyo, Zima & Kata Kamisheni';
+          } else if (pendingConfirm.kind === 'clawback_commissions') {
+            const { member } = pendingConfirm;
+            const buyerComm = commissionsByBuyerUid.get(member.uid);
+            isWarningTone = true;
+            title = `Kata Kamisheni Zote za @${member.username}?`;
+            subtitle = `Kamisheni ${buyerComm?.count ?? 0} (${formatTsh(buyerComm?.total ?? 0)}) zilizolipwa kwa viongozi wa Level 1, 2 na 3 kutokana na akaunti ya @${member.username} zitafutwa na kukatwa moja kwa moja kwenye balance, profit na commissionEarned zao.`;
+            confirmLabel = 'Ndiyo, Kata Kamisheni Zote';
           } else if (pendingConfirm.kind === 'video_access') {
             const { member, allow } = pendingConfirm;
             isWarningTone = !allow;
@@ -6542,6 +6883,8 @@ export function AdminPage({
               await handleAdminActivateOrUpgrade(pendingConfirm.member, pendingConfirm.targetPkg);
             } else if (pendingConfirm.kind === 'deactivate') {
               await handleAdminDeactivate(pendingConfirm.member);
+            } else if (pendingConfirm.kind === 'clawback_commissions') {
+              await handleClawbackMemberCommissions(pendingConfirm.member);
             } else if (pendingConfirm.kind === 'video_access') {
               await handleAdminToggleVideoAccess(pendingConfirm.member, pendingConfirm.allow);
             } else if (pendingConfirm.kind === 'cancel_withdrawal') {

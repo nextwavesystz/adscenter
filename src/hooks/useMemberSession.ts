@@ -17,6 +17,7 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   startAfter,
   updateDoc,
   where,
@@ -185,6 +186,53 @@ export function formatMemberReferralLink(username: string): string {
 
 const LOCAL_WALLET_KEY = 'adscenter_wallet_v2';
 export const SESSION_HINT_KEY = 'adscenter_has_session_v1';
+const LAST_KNOWN_USERNAME_KEY = 'adscenter_last_username_v1';
+const PHONE_LOCK_SYNCED_PREFIX = 'adscenter:phone_lock_synced_v1:';
+
+export class DuplicateAccountError extends Error {
+  readonly kind: 'phone' | 'username';
+  readonly existingUsername?: string;
+
+  constructor(kind: 'phone' | 'username', existingUsername?: string, customMessage?: string) {
+    const cleanUser = existingUsername ? normalizeUsername(existingUsername) : '';
+    const defaultMsg =
+      kind === 'phone'
+        ? cleanUser
+          ? `Namba hii tayari imesajiliwa na akaunti @${cleanUser}. Huwezi kufungua akaunti nyingine kwa namba ileile — weka neno la siri kuingia kwenye akaunti yako.`
+          : 'Namba hii tayari imesajiliwa na akaunti nyingine. Huwezi kufungua akaunti mbili kwa namba ileile — ingia kwenye akaunti yako ya kwanza.'
+        : cleanUser
+          ? `Username @${cleanUser} tayari imesajiliwa. Tumekupeleka kwenye ukurasa wa Ingia (Login) — weka neno la siri kuingia.`
+          : 'Username hii tayari inatumika. Ingia kwenye akaunti yako au chagua nyingine.';
+    super(customMessage || defaultMsg);
+    this.name = 'DuplicateAccountError';
+    this.kind = kind;
+    this.existingUsername = cleanUser || undefined;
+  }
+}
+
+export function readLastKnownUsername(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const raw = window.localStorage.getItem(LAST_KNOWN_USERNAME_KEY);
+    if (!raw) return '';
+    const clean = normalizeUsername(raw);
+    return clean.length >= 3 && clean.length <= 24 ? clean : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLastKnownUsername(username: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean = normalizeUsername(username);
+    if (clean.length >= 3 && clean.length <= 24) {
+      window.localStorage.setItem(LAST_KNOWN_USERNAME_KEY, clean);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface GuestWalletState {
   profit: number;
@@ -721,6 +769,7 @@ export function useMemberSession(options?: {
           !isImpersonating &&
           auth.currentUser?.email?.toLowerCase() !== OWNER_ADMIN_EMAIL
         ) {
+          saveLastKnownUsername(mappedProfile.username);
           if (mappedProfile.invitedByCode) {
             lockReferrerIfUnlocked(mappedProfile.invitedByCode);
           } else {
@@ -917,6 +966,63 @@ export function useMemberSession(options?: {
     });
   }, [enabled, isImpersonating, quotaExceeded, profile]);
 
+  // One-time silent sync ensuring existing logged-in members have a non-PII phone_ref_locks doc with ownerUsername
+  const phoneLockSyncedUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !enabled ||
+      isImpersonating ||
+      quotaExceeded ||
+      !auth.currentUser ||
+      !profile ||
+      auth.currentUser.email?.toLowerCase() === OWNER_ADMIN_EMAIL
+    ) {
+      return;
+    }
+    const normalizedPhone = normalizeTzPhone(profile.phone);
+    if (!normalizedPhone) return;
+    const markerKey = `${PHONE_LOCK_SYNCED_PREFIX}${profile.uid}`;
+    if (phoneLockSyncedUidRef.current === `${profile.uid}:${normalizedPhone}`) return;
+    try {
+      if (window.localStorage.getItem(markerKey) === normalizedPhone) {
+        phoneLockSyncedUidRef.current = `${profile.uid}:${normalizedPhone}`;
+        return;
+      }
+    } catch {
+      // Continue without local marker
+    }
+    phoneLockSyncedUidRef.current = `${profile.uid}:${normalizedPhone}`;
+    void (async () => {
+      try {
+        const lockId = await hashPhoneForRefLock(normalizedPhone);
+        if (!lockId) return;
+        const lockRef = doc(db, 'phone_ref_locks', lockId);
+        const snap = await getDoc(lockRef);
+        if (!snap.exists()) {
+          await setDoc(lockRef, {
+            id: lockId,
+            sponsorCode: profile.invitedByCode || NO_REF_SENTINEL,
+            ownerUsername: profile.username,
+            lockedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (!snap.data().ownerUsername) {
+          await updateDoc(lockRef, {
+            ownerUsername: profile.username,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        try {
+          window.localStorage.setItem(markerKey, normalizedPhone);
+        } catch {
+          // Ignore storage error
+        }
+      } catch {
+        // Non-blocking background sync
+      }
+    })();
+  }, [enabled, isImpersonating, quotaExceeded, profile]);
+
   // Atomically claim any earned referral commissions into user's wallet
   useEffect(() => {
     if (!enabled || isImpersonating || quotaExceeded || !auth.currentUser || !profile) return;
@@ -1002,17 +1108,24 @@ export function useMemberSession(options?: {
       const phoneLockId = await hashPhoneForRefLock(normalizedPhone);
       let phoneLockStatus: 'exists' | 'missing' | 'unavailable' = 'unavailable';
       let serverLockedSponsor: string | null = null;
+      let existingLockUsername = '';
 
       if (phoneLockId) {
         try {
           const lockSnap = await raceWithTimeout(
             getDoc(doc(db, 'phone_ref_locks', phoneLockId)),
-            2500,
+            3000,
           );
           if (lockSnap) {
             if (lockSnap.exists()) {
               phoneLockStatus = 'exists';
-              const rawSponsor = String(lockSnap.data().sponsorCode ?? '').trim().toLowerCase();
+              const lockData = lockSnap.data();
+              const rawOwner = String(lockData.ownerUsername ?? '').trim().toLowerCase();
+              const cleanOwner = normalizeUsername(rawOwner);
+              if (cleanOwner.length >= 3 && cleanOwner.length <= 24) {
+                existingLockUsername = cleanOwner;
+              }
+              const rawSponsor = String(lockData.sponsorCode ?? '').trim().toLowerCase();
               if (rawSponsor === NO_REF_SENTINEL) {
                 serverLockedSponsor = NO_REF_SENTINEL;
               } else {
@@ -1026,9 +1139,23 @@ export function useMemberSession(options?: {
             }
           }
         } catch {
-          // Gracefully fall back to device-level permanent lock if lookup fails transiently
+          // Gracefully fall back if lookup fails transiently
           phoneLockStatus = 'unavailable';
         }
+      }
+
+      // Meta-style one-account-per-phone guard (blocks duplicate signup via Username OR Google!)
+      if (phoneLockStatus === 'exists') {
+        throw new DuplicateAccountError('phone', existingLockUsername || undefined);
+      }
+
+      // Database-backed username uniqueness guard (covers both Username AND Google signups!)
+      const existingUsernameRef = await raceWithTimeout(
+        getDoc(doc(db, 'referrals', cleanUsername)).catch(() => null),
+        2000,
+      );
+      if (existingUsernameRef?.exists()) {
+        throw new DuplicateAccountError('username', cleanUsername);
       }
 
       let rawInvite = localLockedRef;
@@ -1150,17 +1277,19 @@ export function useMemberSession(options?: {
         }
         batch.set(doc(db, 'team_members', uid), teamDoc);
 
-        // Lock phone hash atomically only on confirmed first registration (never overwrite on a lookup timeout)
-        if (phoneLockId && phoneLockStatus === 'missing' && (Boolean(validParentCode) || !rawInvite)) {
+        // Lock phone hash atomically on confirmed first registration (prevents both duplicate signups and sponsor hijacking)
+        if (phoneLockId && phoneLockStatus === 'missing') {
           batch.set(doc(db, 'phone_ref_locks', phoneLockId), {
             id: phoneLockId,
             sponsorCode: validParentCode || NO_REF_SENTINEL,
+            ownerUsername: cleanUsername,
             lockedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }
 
         await batch.commit();
+        saveLastKnownUsername(cleanUsername);
 
         if (validParentCode) {
           if (serverLockedSponsor) {
@@ -1237,14 +1366,29 @@ export function useMemberSession(options?: {
         throw new Error('Weka namba sahihi ya simu ya Tanzania (mfano 07XXXXXXXX au 06XXXXXXXX).');
       }
 
+      // Check duplicate phone BEFORE creating Auth account (prevents Simba vs Tembo duplicate accounts!)
+      const phoneLockId = await hashPhoneForRefLock(normalizedPhone);
+      if (phoneLockId) {
+        const existingPhoneLock = await raceWithTimeout(
+          getDoc(doc(db, 'phone_ref_locks', phoneLockId)).catch(() => null),
+          2500,
+        );
+        if (existingPhoneLock?.exists()) {
+          const rawOwner = String(existingPhoneLock.data().ownerUsername ?? '').trim().toLowerCase();
+          const cleanOwner = normalizeUsername(rawOwner);
+          throw new DuplicateAccountError(
+            'phone',
+            cleanOwner.length >= 3 && cleanOwner.length <= 24 ? cleanOwner : undefined,
+          );
+        }
+      }
+
       const existingRef = await raceWithTimeout(
         getDoc(doc(db, 'referrals', cleanUsername)).catch(() => null),
         1500,
       );
       if (existingRef?.exists()) {
-        throw new Error(
-          'Username hii tayari inatumika. Chagua username nyingine mpya au ingia kwenye akaunti yako.',
-        );
+        throw new DuplicateAccountError('username', cleanUsername);
       }
 
       const authEmail = identifierToAuthEmail(cleanUsername);
@@ -1353,6 +1497,23 @@ export function useMemberSession(options?: {
       const normalizedPhone = normalizeTzPhone(payload.phone);
       if (!normalizedPhone) {
         throw new Error('Weka namba sahihi ya simu ya Tanzania.');
+      }
+      if (normalizedPhone !== profile.phone) {
+        const newLockId = await hashPhoneForRefLock(normalizedPhone);
+        if (newLockId) {
+          const existingLock = await raceWithTimeout(
+            getDoc(doc(db, 'phone_ref_locks', newLockId)).catch(() => null),
+            2000,
+          );
+          if (existingLock?.exists()) {
+            const ownerName = normalizeUsername(String(existingLock.data().ownerUsername ?? ''));
+            if (ownerName && ownerName !== profile.username) {
+              throw new Error(
+                `Namba hii tayari inatumika na akaunti @${ownerName}. Tumia namba yako binafsi.`,
+              );
+            }
+          }
+        }
       }
       const userPath = `users/${auth.currentUser.uid}`;
       const patch: Record<string, unknown> = {
@@ -1498,6 +1659,29 @@ export function useMemberSession(options?: {
       const userPath = `users/${uid}`;
 
       try {
+        // Enforce single-use payment order lock (1 transaction = 1 account, 1 time forever)
+        let orderAlreadyUsed = false;
+        try {
+          const usedOrderSnap = await getDoc(doc(db, 'used_orders', effectiveOrderId));
+          if (usedOrderSnap.exists()) {
+            orderAlreadyUsed = true;
+          }
+        } catch (checkErr) {
+          const code =
+            typeof checkErr === 'object' && checkErr !== null && 'code' in checkErr
+              ? String((checkErr as { code?: unknown }).code)
+              : '';
+          // Permission denied on get means this orderId already exists under another member's UID
+          if (code === 'permission-denied') {
+            orderAlreadyUsed = true;
+          }
+        }
+        if (orderAlreadyUsed) {
+          throw new Error(
+            'Muamala au oda hii tayari ilishatumika kuwasha akaunti nyingine. Tumia malipo mapya au wasiliana na Admin.',
+          );
+        }
+
         const batch = writeBatch(db);
         if (isUpgrade) {
           batch.update(doc(db, 'users', uid), {
@@ -1513,6 +1697,13 @@ export function useMemberSession(options?: {
             updatedAt: serverTimestamp(),
           });
         }
+
+        batch.set(doc(db, 'used_orders', effectiveOrderId), {
+          id: effectiveOrderId,
+          ownerUid: uid,
+          packageId: paidPkg,
+          usedAt: serverTimestamp(),
+        });
 
         // Resolve up to 3 upline levels and create exact commission payouts for buyer's paid package
         const schedule = PACKAGE_COMMISSIONS[paidPkg];
@@ -1562,6 +1753,21 @@ export function useMemberSession(options?: {
           packageId: paidPkg,
         });
       } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.includes('tayari ilishatumika')
+        ) {
+          throw error;
+        }
+        const errCode =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? String((error as { code?: unknown }).code)
+            : '';
+        if (errCode === 'permission-denied') {
+          throw new Error(
+            'Malipo haya hayajathibitishwa rasmi au oda hii tayari ilishatumika. Kama umelipa, subiri sekunde chache au wasiliana na Admin.',
+          );
+        }
         if (isFirestoreQuotaError(error)) {
           setQuotaExceeded(true);
           throw new Error(

@@ -42,9 +42,11 @@ import {
 import { DASHBOARD_THEMES } from '../constants/themes';
 import { VIDEO_TASKS } from '../data/videos';
 import {
+  DuplicateAccountError,
   formatMemberReferralLink,
   mapAuthErrorToSwahili,
   normalizeUsername,
+  readLastKnownUsername,
   type MemberProfile,
 } from '../hooks/useMemberSession';
 import { useOriginSheet } from '../hooks/useOriginSheet';
@@ -265,6 +267,8 @@ export function RegisterAccountModal({
   const [authLoading, setAuthLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [redirectNotice, setRedirectNotice] = useState<string | null>(null);
+  const [lastKnownUsername, setLastKnownUsername] = useState<string>('');
 
   const [payLoading, setPayLoading] = useState(false);
   const [payMessage, setPayMessage] = useState<string | null>(null);
@@ -312,6 +316,8 @@ export function RegisterAccountModal({
     if (isFreshOpen) {
       userPickedPayModeRef.current = false;
       setFormError(null);
+      setRedirectNotice(null);
+      setLastKnownUsername(readLastKnownUsername());
       setPayMessage(null);
       setPayError(null);
       setGatewayCheckoutUrl(null);
@@ -467,6 +473,19 @@ export function RegisterAccountModal({
         });
       }
     } catch (error) {
+      if (error instanceof DuplicateAccountError) {
+        setFormError(null);
+        setRedirectNotice(error.message);
+        if (error.existingUsername) {
+          setLoginIdentifier(error.existingUsername);
+        }
+        setAuthTab('login');
+        window.setTimeout(() => {
+          const targetId = error.existingUsername ? 'login-password' : 'login-identifier';
+          document.getElementById(targetId)?.focus();
+        }, 120);
+        return;
+      }
       let msg = mapAuthErrorToSwahili(error);
       if (error instanceof Error && error.message && !error.message.startsWith('Firebase:')) {
         if (error.message.trim().startsWith('{')) {
@@ -1270,6 +1289,7 @@ export function RegisterAccountModal({
                     onClick={() => {
                       setAuthTab('register');
                       setFormError(null);
+                      setRedirectNotice(null);
                     }}
                     className={`relative flex min-h-[44px] items-center justify-center gap-1.5 rounded-[14px] px-3 text-xs font-bold transition-colors ${
                       authTab === 'register'
@@ -1295,6 +1315,7 @@ export function RegisterAccountModal({
                     onClick={() => {
                       setAuthTab('login');
                       setFormError(null);
+                      setRedirectNotice(null);
                     }}
                     className={`relative flex min-h-[44px] items-center justify-center gap-1.5 rounded-[14px] px-3 text-xs font-bold transition-colors ${
                       authTab === 'login'
@@ -2111,6 +2132,16 @@ export function RegisterAccountModal({
                 className="flex min-h-0 flex-1 flex-col"
               >
                 <div className="flex-1 space-y-5 overflow-y-auto px-6 pb-5 pt-1">
+                  {redirectNotice && (
+                    <div
+                      role="status"
+                      className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold leading-relaxed text-amber-950"
+                    >
+                      <ShieldCheck className="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden="true" />
+                      <span>{redirectNotice}</span>
+                    </div>
+                  )}
+
                   <p className="text-[13px] leading-relaxed text-slate-600">
                     Ingia kwa username na neno lako la siri kuona salio, video ulizotazama, na
                     kamisheni zako.
@@ -2254,6 +2285,34 @@ export function RegisterAccountModal({
                 className="flex min-h-0 flex-1 flex-col"
               >
                 <div className="flex-1 space-y-5 overflow-y-auto px-6 pb-5 pt-1">
+                  {!isSignedIn && lastKnownUsername && (
+                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#155EEF]/25 bg-[#EEF3FC] px-4 py-3 text-xs text-[#0A192F]">
+                      <div className="min-w-0">
+                        <p className="font-bold">Tayari una akaunti kwenye simu hii</p>
+                        <p className="truncate font-mono font-semibold text-[#155EEF]">
+                          @{lastKnownUsername}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginIdentifier(lastKnownUsername);
+                          setFormError(null);
+                          setRedirectNotice(
+                            `Karibu tena @${lastKnownUsername}! Weka neno la siri kuingia kwenye akaunti yako.`,
+                          );
+                          setAuthTab('login');
+                          window.setTimeout(() => {
+                            document.getElementById('login-password')?.focus();
+                          }, 120);
+                        }}
+                        className="shrink-0 rounded-xl bg-[#155EEF] px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1049C5]"
+                      >
+                        Ingia Hapa
+                      </button>
+                    </div>
+                  )}
+
                   <p className="text-[13px] leading-relaxed text-slate-600">
                     {editingProfile
                       ? 'Hariri jina au namba yako ya kupokea pesa.'

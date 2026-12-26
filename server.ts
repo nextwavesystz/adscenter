@@ -654,7 +654,7 @@ async function startServer() {
     });
 
     if (!match.verified) {
-      res.json({ verified: false });
+      res.json({ verified: false, reason: match.reason || 'no_match' });
       return;
     }
 
