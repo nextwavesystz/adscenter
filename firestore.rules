@@ -427,13 +427,16 @@ service cloud.firestore {
               (incoming().profit >= existing().profit
                 && (incoming().profit - existing().profit) <= 8000
                 && (incoming().balance - existing().balance) == (incoming().profit - existing().profit)
+                && incoming().balance <= incoming().profit
                 && incoming().watchedIds.size() >= existing().watchedIds.size()
                 && incoming().diff(existing()).affectedKeys().hasOnly(['profit', 'balance', 'watchedIds', 'updatedAt'])) ||
               // Action 5: Deduct balance on withdrawal request
               (incoming().balance <= existing().balance
+                && incoming().balance <= incoming().profit
                 && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt'])) ||
               // Action 6: Atomically claim an earned referral commission into wallet
               ('lastClaimedCommissionId' in incoming()
+                && incoming().balance <= incoming().profit
                 && incoming().diff(existing()).affectedKeys().hasOnly(['commissionEarned', 'profit', 'balance', 'lastClaimedCommissionId', 'updatedAt'])
                 && exists(/databases/$(database)/documents/commissions/$(incoming().lastClaimedCommissionId))
                 && get(/databases/$(database)/documents/commissions/$(incoming().lastClaimedCommissionId)).data.recipientUid == request.auth.uid

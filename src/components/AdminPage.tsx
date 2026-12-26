@@ -2628,7 +2628,7 @@ export function AdminPage({
       const currBalance = Math.max(0, Math.round(Number(uData.balance ?? 0)));
       const nextCommissionEarned = Math.max(0, currComm - claimedAmount);
       const nextProfit = Math.max(0, currProfit - claimedAmount);
-      const nextBalance = Math.max(0, currBalance - claimedAmount);
+      const nextBalance = Math.min(Math.max(0, currBalance - claimedAmount), nextProfit);
 
       if (
         nextCommissionEarned !== currComm ||
@@ -3263,20 +3263,98 @@ export function AdminPage({
     }
   };
 
-  const handleDeleteMember = async (member: MemberProfile) => {
-    const busyKey = `delete-${member.uid}`;
+  const collectDownlineSubtree = (
+    rootMember: MemberProfile,
+    allMembers: MemberProfile[],
+  ): MemberProfile[] => {
+    const childrenByCode = new Map<string, MemberProfile[]>();
+    for (const m of allMembers) {
+      const code = (m.invitedByCode ?? '').trim().toLowerCase();
+      if (!code) continue;
+      const list = childrenByCode.get(code) ?? [];
+      list.push(m);
+      childrenByCode.set(code, list);
+    }
+
+    const result: MemberProfile[] = [];
+    const visitedUids = new Set<string>([rootMember.uid]);
+    const visitedCodes = new Set<string>();
+    const queue: string[] = [];
+
+    const rootCode = rootMember.username.trim().toLowerCase();
+    if (rootCode) {
+      visitedCodes.add(rootCode);
+      queue.push(rootCode);
+    }
+
+    while (queue.length > 0) {
+      const code = queue.shift()!;
+      const children = childrenByCode.get(code) ?? [];
+      for (const child of children) {
+        if (visitedUids.has(child.uid)) continue;
+        visitedUids.add(child.uid);
+        result.push(child);
+        const childCode = child.username.trim().toLowerCase();
+        if (childCode && !visitedCodes.has(childCode)) {
+          visitedCodes.add(childCode);
+          queue.push(childCode);
+        }
+      }
+    }
+
+    return result;
+  };
+
+  const handleRepairMemberBalance = async (member: MemberProfile) => {
+    const safeProfit = Math.max(0, Math.round(member.profit));
+    const safeBalance = Math.min(Math.max(0, Math.round(member.balance)), safeProfit);
+    if (safeBalance === member.balance) return;
+
+    const busyKey = `repair-${member.uid}`;
     setActionBusyKey(busyKey);
     try {
+      await updateDoc(doc(db, 'users', member.uid), {
+        balance: safeBalance,
+        updatedAt: serverTimestamp(),
+      });
+      const nowIso = new Date().toISOString();
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.uid === member.uid ? { ...item, balance: safeBalance, updatedAt: nowIso } : item,
+        ),
+      );
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        members: cached.members.map((item) =>
+          item.uid === member.uid ? { ...item, balance: safeBalance, updatedAt: nowIso } : item,
+        ),
+      }));
+      pushToast(
+        'ok',
+        `Salio la @${member.username} limesawazishwa hadi ${formatTsh(safeBalance)} (kulingana na Net Profit ya ${formatTsh(safeProfit)}).`,
+      );
+    } catch (error) {
+      console.error('Admin balance repair error:', error);
+      handleAdminWriteError(
+        error,
+        'Imeshindwa kusawazisha salio. Hakikisha Google ya mmiliki imethibitishwa.',
+      );
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  const handleDeleteMember = async (member: MemberProfile, includeSubtree = false) => {
+    const busyKey = includeSubtree ? `delete-tree-${member.uid}` : `delete-${member.uid}`;
+    setActionBusyKey(busyKey);
+    try {
+      const descendants = includeSubtree ? collectDownlineSubtree(member, members) : [];
+      const groupMembers = [member, ...descendants];
+      const deletedUidSet = new Set(groupMembers.map((m) => m.uid));
+      const groupPhones = new Set(
+        groupMembers.map((m) => m.phone).filter((p): p is string => Boolean(p)),
+      );
+
       const refsToDelete: DocumentReference[] = [];
-
-      const [wdSnap, clawback, commRecipSnap, teamSnap, refSnap] = await Promise.all([
-        getDocs(collection(db, 'users', member.uid, 'withdrawals')),
-        prepareBuyerCommissionClawback(member.uid, member.uid),
-        getDocs(query(collection(db, 'commissions'), where('recipientUid', '==', member.uid))),
-        getDoc(doc(db, 'team_members', member.uid)),
-        member.username ? getDoc(doc(db, 'referrals', member.username)) : Promise.resolve(null),
-      ]);
-
       const seenPaths = new Set<string>();
       const pushUniqueRef = (ref: DocumentReference) => {
         if (!seenPaths.has(ref.path)) {
@@ -3285,65 +3363,171 @@ export function AdminPage({
         }
       };
 
-      for (const dSnap of wdSnap.docs) pushUniqueRef(dSnap.ref);
-      for (const ref of clawback.commRefs) pushUniqueRef(ref);
-      for (const dSnap of commRecipSnap.docs) pushUniqueRef(dSnap.ref);
-      if (teamSnap.exists()) pushUniqueRef(teamSnap.ref);
-      if (refSnap && refSnap.exists() && refSnap.data()?.ownerUid === member.uid) {
-        pushUniqueRef(refSnap.ref);
-      }
-      if (member.phone) {
-        const anotherSharesPhone = members.some(
-          (item) => item.uid !== member.uid && item.phone === member.phone,
+      const deletedCommIds = new Set<string>();
+      const claimedBySurvivingUpline = new Map<string, number>();
+      let totalDeletedCommCount = 0;
+      let totalDeletedCommAmount = 0;
+
+      // Process group members in chunks of 10 to stay fast and gentle on Firestore connections
+      for (let i = 0; i < groupMembers.length; i += 10) {
+        const chunk = groupMembers.slice(i, i + 10);
+        const chunkResults = await Promise.all(
+          chunk.map(async (target) => {
+            const [wdSnap, commBuyerSnap, commRecipSnap, teamSnap, refSnap] = await Promise.all([
+              getDocs(collection(db, 'users', target.uid, 'withdrawals')),
+              getDocs(query(collection(db, 'commissions'), where('buyerUid', '==', target.uid))),
+              getDocs(
+                query(collection(db, 'commissions'), where('recipientUid', '==', target.uid)),
+              ),
+              getDoc(doc(db, 'team_members', target.uid)),
+              target.username
+                ? getDoc(doc(db, 'referrals', target.username))
+                : Promise.resolve(null),
+            ]);
+            return { target, wdSnap, commBuyerSnap, commRecipSnap, teamSnap, refSnap };
+          }),
         );
-        if (!anotherSharesPhone) {
-          const phoneLockId = await hashPhoneForRefLock(member.phone);
-          if (phoneLockId) {
-            try {
-              const lockSnap = await getDoc(doc(db, 'phone_ref_locks', phoneLockId));
-              if (lockSnap.exists()) pushUniqueRef(lockSnap.ref);
-            } catch {
-              // Non-blocking lock cleanup
+
+        for (const { target, wdSnap, commBuyerSnap, commRecipSnap, teamSnap, refSnap } of chunkResults) {
+          for (const dSnap of wdSnap.docs) pushUniqueRef(dSnap.ref);
+          for (const dSnap of commBuyerSnap.docs) {
+            if (!deletedCommIds.has(dSnap.id)) {
+              deletedCommIds.add(dSnap.id);
+              const data = dSnap.data();
+              const amount = Math.max(0, Math.round(Number(data.amount ?? 0)));
+              const recipientUid = typeof data.recipientUid === 'string' ? data.recipientUid : '';
+              const status = typeof data.status === 'string' ? data.status : 'earned';
+              totalDeletedCommCount += 1;
+              totalDeletedCommAmount += amount;
+
+              if (
+                status === 'claimed' &&
+                amount > 0 &&
+                recipientUid &&
+                !deletedUidSet.has(recipientUid)
+              ) {
+                claimedBySurvivingUpline.set(
+                  recipientUid,
+                  (claimedBySurvivingUpline.get(recipientUid) ?? 0) + amount,
+                );
+              }
             }
+            pushUniqueRef(dSnap.ref);
+          }
+          for (const dSnap of commRecipSnap.docs) {
+            if (!deletedCommIds.has(dSnap.id)) {
+              deletedCommIds.add(dSnap.id);
+            }
+            pushUniqueRef(dSnap.ref);
+          }
+          if (teamSnap.exists()) pushUniqueRef(teamSnap.ref);
+          if (refSnap && refSnap.exists() && refSnap.data()?.ownerUid === target.uid) {
+            pushUniqueRef(refSnap.ref);
+          }
+          pushUniqueRef(doc(db, 'users', target.uid));
+        }
+      }
+
+      // Remove phone_ref_locks for deleted phones that are NOT shared by any surviving member
+      const survivingPhones = new Set(
+        members.filter((m) => !deletedUidSet.has(m.uid) && m.phone).map((m) => m.phone),
+      );
+      for (const phone of groupPhones) {
+        if (survivingPhones.has(phone)) continue;
+        const phoneLockId = await hashPhoneForRefLock(phone);
+        if (phoneLockId) {
+          try {
+            const lockSnap = await getDoc(doc(db, 'phone_ref_locks', phoneLockId));
+            if (lockSnap.exists()) pushUniqueRef(lockSnap.ref);
+          } catch {
+            // Non-blocking lock cleanup
           }
         }
       }
-      pushUniqueRef(doc(db, 'users', member.uid));
 
-      // Apply upline L1-L3 commission deductions alongside deletions under Firestore's 500-write batch limit
-      const maxDeletesFirstBatch = Math.max(0, 400 - clawback.uplineAdjustments.length);
-      const firstBatch = writeBatch(db);
-      for (const adj of clawback.uplineAdjustments) {
+      // Compute exact L1-L3 deductions for every surviving upline outside the deleted group
+      const uplineEntries = Array.from(claimedBySurvivingUpline.entries());
+      const uplineSnaps = await Promise.all(
+        uplineEntries.map(([uid]) => getDoc(doc(db, 'users', uid))),
+      );
+      const uplineAdjustments: Array<{
+        uid: string;
+        nextCommissionEarned: number;
+        nextProfit: number;
+        nextBalance: number;
+      }> = [];
+      uplineEntries.forEach(([uid, claimedAmount], idx) => {
+        const uSnap = uplineSnaps[idx];
+        if (!uSnap.exists()) return;
+        const uData = uSnap.data();
+        const currComm = Math.max(0, Math.round(Number(uData.commissionEarned ?? 0)));
+        const currProfit = Math.max(0, Math.round(Number(uData.profit ?? 0)));
+        const currBalance = Math.max(0, Math.round(Number(uData.balance ?? 0)));
+        const nextCommissionEarned = Math.max(0, currComm - claimedAmount);
+        const nextProfit = Math.max(0, currProfit - claimedAmount);
+        const nextBalance = Math.min(Math.max(0, currBalance - claimedAmount), nextProfit);
+        if (
+          nextCommissionEarned !== currComm ||
+          nextProfit !== currProfit ||
+          nextBalance !== currBalance
+        ) {
+          uplineAdjustments.push({
+            uid,
+            nextCommissionEarned,
+            nextProfit,
+            nextBalance,
+          });
+        }
+      });
+
+      // Apply surviving upline L1-L3 commission deductions alongside deletions under Firestore's 500-write batch limit
+      const maxFirstOps = 400;
+      let firstBatch = writeBatch(db);
+      let opsInBatch = 0;
+
+      for (const adj of uplineAdjustments) {
+        if (opsInBatch >= maxFirstOps) {
+          await firstBatch.commit();
+          firstBatch = writeBatch(db);
+          opsInBatch = 0;
+        }
         firstBatch.update(doc(db, 'users', adj.uid), {
           commissionEarned: adj.nextCommissionEarned,
           profit: adj.nextProfit,
           balance: adj.nextBalance,
           updatedAt: serverTimestamp(),
         });
+        opsInBatch += 1;
       }
-      for (const ref of refsToDelete.slice(0, maxDeletesFirstBatch)) {
-        firstBatch.delete(ref);
-      }
-      await firstBatch.commit();
 
-      for (let i = maxDeletesFirstBatch; i < refsToDelete.length; i += 400) {
-        const batch = writeBatch(db);
-        for (const ref of refsToDelete.slice(i, i + 400)) {
-          batch.delete(ref);
+      for (const ref of refsToDelete) {
+        if (opsInBatch >= maxFirstOps) {
+          await firstBatch.commit();
+          firstBatch = writeBatch(db);
+          opsInBatch = 0;
         }
-        await batch.commit();
+        firstBatch.delete(ref);
+        opsInBatch += 1;
       }
 
-      if (reassignMemberUid === member.uid) {
+      if (opsInBatch > 0) {
+        await firstBatch.commit();
+      }
+
+      if (reassignMemberUid && deletedUidSet.has(reassignMemberUid)) {
         setReassignMemberUid(null);
         setReassignSponsorQuery('');
       }
       setConfirmDeleteUid(null);
+
       const nowIso = new Date().toISOString();
-      const adjByUid = new Map(clawback.uplineAdjustments.map((a) => [a.uid, a]));
+      const adjByUid = new Map(uplineAdjustments.map((a) => [a.uid, a]));
+      const removedActiveCount = groupMembers.filter((m) => m.activationStatus === 'active').length;
+      const removedTotalCount = groupMembers.length;
+
       setMembers((prev) =>
         prev
-          .filter((item) => item.uid !== member.uid)
+          .filter((item) => !deletedUidSet.has(item.uid))
           .map((item) => {
             const adj = adjByUid.get(item.uid);
             if (!adj) return item;
@@ -3356,22 +3540,26 @@ export function AdminPage({
             };
           }),
       );
-      setWithdrawals((prev) => prev.filter((w) => w.userId !== member.uid));
+      setWithdrawals((prev) => prev.filter((w) => !deletedUidSet.has(w.userId)));
       setCommissions((prev) =>
-        prev.filter((c) => c.buyerUid !== member.uid && c.recipientUid !== member.uid),
+        prev.filter(
+          (c) =>
+            !deletedCommIds.has(c.id) &&
+            !deletedUidSet.has(c.buyerUid) &&
+            !deletedUidSet.has(c.recipientUid),
+        ),
       );
-      const wasActive = member.activationStatus === 'active';
       setServerUserCounts((prev) =>
         prev
           ? {
-              total: Math.max(0, prev.total - 1),
-              active: wasActive ? Math.max(0, prev.active - 1) : prev.active,
+              total: Math.max(0, prev.total - removedTotalCount),
+              active: Math.max(0, prev.active - removedActiveCount),
             }
           : prev,
       );
       patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
         members: cached.members
-          .filter((item) => item.uid !== member.uid)
+          .filter((item) => !deletedUidSet.has(item.uid))
           .map((item) => {
             const adj = adjByUid.get(item.uid);
             if (!adj) return item;
@@ -3385,23 +3573,32 @@ export function AdminPage({
           }),
         serverUserCounts: cached.serverUserCounts
           ? {
-              total: Math.max(0, cached.serverUserCounts.total - 1),
-              active: wasActive
-                ? Math.max(0, cached.serverUserCounts.active - 1)
-                : cached.serverUserCounts.active,
+              total: Math.max(0, cached.serverUserCounts.total - removedTotalCount),
+              active: Math.max(0, cached.serverUserCounts.active - removedActiveCount),
             }
           : cached.serverUserCounts,
-        withdrawals: cached.withdrawals.filter((w) => w.userId !== member.uid),
+        withdrawals: cached.withdrawals.filter((w) => !deletedUidSet.has(w.userId)),
         commissions: cached.commissions.filter(
-          (c) => c.buyerUid !== member.uid && c.recipientUid !== member.uid,
+          (c) =>
+            !deletedCommIds.has(c.id) &&
+            !deletedUidSet.has(c.buyerUid) &&
+            !deletedUidSet.has(c.recipientUid),
         ),
       }));
-      pushToast(
-        'ok',
-        clawback.commRefs.length > 0
-          ? `@${member.username} amefutwa na kamisheni ${clawback.commRefs.length} (${formatTsh(clawback.totalDeletedAmount)}) zimekatwa kwa viongozi ${clawback.uplineAdjustments.length} (L1–L3)!`
-          : `Mtumiaji @${member.username} amefutwa! Sasa unaweza kusajili tena kwa namba hiyohiyo (tumia username mpya kama @${member.username}2).`,
-      );
+
+      if (includeSubtree && descendants.length > 0) {
+        pushToast(
+          'ok',
+          `@${member.username} pamoja na timu yake (${descendants.length} akaunti, jumla ${removedTotalCount}) wamefutwa! Kamisheni ${totalDeletedCommCount} (${formatTsh(totalDeletedCommAmount)}) zimefutwa na kukatwa kwa viongozi ${uplineAdjustments.length} (L1–L3).`,
+        );
+      } else {
+        pushToast(
+          'ok',
+          totalDeletedCommCount > 0
+            ? `@${member.username} amefutwa na kamisheni ${totalDeletedCommCount} (${formatTsh(totalDeletedCommAmount)}) zimekatwa kwa viongozi ${uplineAdjustments.length} (L1–L3)!`
+            : `Mtumiaji @${member.username} amefutwa! Sasa unaweza kusajili tena kwa namba hiyohiyo (tumia username mpya kama @${member.username}2).`,
+        );
+      }
     } catch (error) {
       console.error('Admin delete member error:', error);
       handleAdminWriteError(
@@ -4549,6 +4746,18 @@ export function AdminPage({
                                       Amejoin: {formatDateTime(m.createdAt)}
                                     </span>
                                     <span>Referral: {formatTsh(m.commissionEarned)}</span>
+                                    {m.balance > m.profit && (
+                                      <button
+                                        type="button"
+                                        disabled={actionBusyKey === `repair-${m.uid}`}
+                                        onClick={() => void handleRepairMemberBalance(m)}
+                                        className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 transition hover:bg-rose-600 hover:text-white disabled:opacity-60"
+                                      >
+                                        <span>
+                                          Balance ({formatTsh(m.balance)}) &gt; Profit ({formatTsh(m.profit)}) · Sawazisha
+                                        </span>
+                                      </button>
+                                    )}
                                     <span className="inline-flex items-center gap-1 font-semibold text-[#155EEF]">
                                       <GitBranch className="size-3.5" aria-hidden="true" />
                                       {m.invitedByCode
@@ -4774,49 +4983,95 @@ export function AdminPage({
                               </div>
 
                               <AnimatePresence>
-                                {confirmDeleteUid === m.uid && (
-                                  <motion.div
-                                    initial={{ opacity: 0, height: 0 }}
-                                    animate={{ opacity: 1, height: 'auto' }}
-                                    exit={{ opacity: 0, height: 0 }}
-                                    transition={OS_SPRING_SOFT}
-                                    className="overflow-hidden"
-                                  >
-                                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-950">
-                                      <p className="font-semibold">
-                                        Unataka kumfuta{' '}
-                                        <span className="font-mono font-bold">@{m.username}</span> (
-                                        {formatPhone(m.phone)})? Kamisheni zote za L1–L3 zilizotokana
-                                        naye zitakatwa moja kwa moja kwa viongozi wake wote.
-                                      </p>
-                                      <div className="flex items-center gap-2">
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmDeleteUid(null)}
-                                          className="min-h-9 rounded-lg border border-rose-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                                        >
-                                          Ghairi
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={actionBusyKey === `delete-${m.uid}`}
-                                          onClick={() => void handleDeleteMember(m)}
-                                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
-                                        >
-                                          {actionBusyKey === `delete-${m.uid}` ? (
-                                            <Loader2
-                                              className="size-3.5 animate-spin"
-                                              aria-hidden="true"
-                                            />
+                                {confirmDeleteUid === m.uid && (() => {
+                                  const subtree = collectDownlineSubtree(m, members);
+                                  const isSingleBusy = actionBusyKey === `delete-${m.uid}`;
+                                  const isTreeBusy = actionBusyKey === `delete-tree-${m.uid}`;
+                                  const isAnyDeleteBusy = isSingleBusy || isTreeBusy;
+                                  return (
+                                    <motion.div
+                                      initial={{ opacity: 0, height: 0 }}
+                                      animate={{ opacity: 1, height: 'auto' }}
+                                      exit={{ opacity: 0, height: 0 }}
+                                      transition={OS_SPRING_SOFT}
+                                      className="overflow-hidden"
+                                    >
+                                      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-950">
+                                        <p className="font-semibold">
+                                          {subtree.length > 0 ? (
+                                            <>
+                                              <span className="font-mono font-bold">@{m.username}</span>{' '}
+                                              ({formatPhone(m.phone)}) ana{' '}
+                                              <span className="font-bold text-rose-700">
+                                                akaunti {subtree.length} chini yake
+                                              </span>
+                                              . Ukibonyeza <strong>Futa + Timu Yote</strong>, yeye na
+                                              akaunti zote {subtree.length} watafutwa kwa click moja
+                                              NA kamisheni zote za L1–L3 zitakatwa kwa viongozi wote
+                                              walio juu yake.
+                                            </>
                                           ) : (
-                                            <Trash2 className="size-3.5" aria-hidden="true" />
+                                            <>
+                                              Unataka kumfuta{' '}
+                                              <span className="font-mono font-bold">@{m.username}</span>{' '}
+                                              ({formatPhone(m.phone)})? Kamisheni zote za L1–L3
+                                              zilizotokana naye zitakatwa moja kwa moja kwa viongozi
+                                              wake wote.
+                                            </>
                                           )}
-                                          <span>Ndio, Futa Mtumiaji</span>
-                                        </button>
+                                        </p>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <button
+                                            type="button"
+                                            disabled={isAnyDeleteBusy}
+                                            onClick={() => setConfirmDeleteUid(null)}
+                                            className="min-h-9 rounded-lg border border-rose-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                                          >
+                                            Ghairi
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={isAnyDeleteBusy}
+                                            onClick={() => void handleDeleteMember(m, false)}
+                                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:opacity-60"
+                                          >
+                                            {isSingleBusy ? (
+                                              <Loader2
+                                                className="size-3.5 animate-spin"
+                                                aria-hidden="true"
+                                              />
+                                            ) : (
+                                              <Trash2 className="size-3.5" aria-hidden="true" />
+                                            )}
+                                            <span>
+                                              {subtree.length > 0 ? 'Futa Huyu Tu' : 'Ndio, Futa Mtumiaji'}
+                                            </span>
+                                          </button>
+                                          {subtree.length > 0 && (
+                                            <button
+                                              type="button"
+                                              disabled={isAnyDeleteBusy}
+                                              onClick={() => void handleDeleteMember(m, true)}
+                                              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 text-xs font-bold text-white transition hover:bg-rose-800 disabled:opacity-60"
+                                            >
+                                              {isTreeBusy ? (
+                                                <Loader2
+                                                  className="size-3.5 animate-spin"
+                                                  aria-hidden="true"
+                                                />
+                                              ) : (
+                                                <Trash2 className="size-3.5" aria-hidden="true" />
+                                              )}
+                                              <span>
+                                                Futa + Timu Yote ({subtree.length + 1})
+                                              </span>
+                                            </button>
+                                          )}
+                                        </div>
                                       </div>
-                                    </div>
-                                  </motion.div>
-                                )}
+                                    </motion.div>
+                                  );
+                                })()}
                               </AnimatePresence>
 
                               <AnimatePresence>

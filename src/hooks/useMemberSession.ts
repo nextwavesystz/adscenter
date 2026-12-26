@@ -361,8 +361,11 @@ function mapUserDocToProfile(uid: string, data: Record<string, unknown>): Member
     commissionEarned: typeof data.commissionEarned === 'number' ? data.commissionEarned : 0,
     lastClaimedCommissionId:
       typeof data.lastClaimedCommissionId === 'string' ? data.lastClaimedCommissionId : undefined,
-    profit: typeof data.profit === 'number' ? data.profit : 0,
-    balance: typeof data.balance === 'number' ? data.balance : 0,
+    profit: typeof data.profit === 'number' && data.profit >= 0 ? data.profit : 0,
+    balance: Math.min(
+      typeof data.balance === 'number' && data.balance >= 0 ? data.balance : 0,
+      typeof data.profit === 'number' && data.profit >= 0 ? data.profit : 0,
+    ),
     watchedIds: Array.isArray(data.watchedIds)
       ? data.watchedIds.filter((id): id is number => typeof id === 'number')
       : [],
