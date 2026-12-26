@@ -91,6 +91,7 @@ import {
 import { OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT, triggerHapticTap } from '../utils/motion';
 import { hashPhoneForRefLock, NO_REF_SENTINEL } from '../utils/referralLock';
 import { AdminTillSmsPanel } from './AdminTillSmsPanel';
+import { AdminNeonPanel } from './AdminNeonPanel';
 import { LiveSpringCard } from './LiveSpringCard';
 import { OneUITabButton } from './OneUITabButton';
 
@@ -5460,6 +5461,13 @@ export function AdminPage({
           onActivateMatchedMember={(member, targetPkg, orderId) =>
             handleAdminActivateOrUpgrade(member, targetPkg, orderId)
           }
+          onNotify={pushToast}
+        />
+
+        {/* Neon PostgreSQL Auto-Setup, One-Tap Sync & JSON Backup */}
+        <AdminNeonPanel
+          adminToken={adminToken}
+          isOwnerGoogleVerified={isOwnerGoogleVerified}
           onNotify={pushToast}
         />
 

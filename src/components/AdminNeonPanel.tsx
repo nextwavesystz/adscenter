@@ -1,0 +1,573 @@
+import {
+  CheckCircle2,
+  Database,
+  Download,
+  Loader2,
+  RefreshCw,
+  UploadCloud,
+} from 'lucide-react';
+import {
+  collection,
+  collectionGroup,
+  getDocs,
+  limit,
+  query,
+  startAfter,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
+import { useCallback, useEffect, useState } from 'react';
+import { db } from '../lib/firebase';
+
+interface AdminNeonPanelProps {
+  adminToken: string;
+  isOwnerGoogleVerified: boolean;
+  onNotify: (tone: 'ok' | 'err', message: string) => void;
+}
+
+interface NeonStatusResponse {
+  configured: boolean;
+  connected: boolean;
+  initialized: boolean;
+  tables: string[];
+  counts: Record<string, number>;
+  error?: string;
+}
+
+const FIRESTORE_PAGE_SIZE = 400;
+const FIRESTORE_MAX_PAGES = 100; // Up to 40,000 docs per collection safely
+const NEON_IMPORT_CHUNK_SIZE = 100;
+
+const COLLECTION_ORDER: Array<{
+  table:
+    | 'users'
+    | 'referrals'
+    | 'team_members'
+    | 'commissions'
+    | 'withdrawals'
+    | 'public_payouts'
+    | 'phone_ref_locks';
+  label: string;
+}> = [
+  { table: 'users', label: 'Wanachama (users)' },
+  { table: 'referrals', label: 'Mti wa Rufaa (referrals)' },
+  { table: 'team_members', label: 'Timu L1–L3 (team_members)' },
+  { table: 'commissions', label: 'Kamisheni (commissions)' },
+  { table: 'withdrawals', label: 'Toa Pesa (withdrawals)' },
+  { table: 'public_payouts', label: 'Malipo ya Umma (public_payouts)' },
+  { table: 'phone_ref_locks', label: 'Ref Locks (phone_ref_locks)' },
+];
+
+function tsToIso(value: unknown): string {
+  if (!value) return new Date().toISOString();
+  if (typeof value === 'object' && value !== null && 'toDate' in value) {
+    const fn = (value as { toDate?: () => Date }).toDate;
+    if (typeof fn === 'function') {
+      try {
+        return fn().toISOString();
+      } catch {
+        return new Date().toISOString();
+      }
+    }
+  }
+  if (typeof value === 'object' && value !== null && 'seconds' in value) {
+    const sec = Number((value as { seconds?: unknown }).seconds);
+    if (Number.isFinite(sec)) return new Date(sec * 1000).toISOString();
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const ms = Date.parse(value);
+    if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function isQuotaError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return code === 'resource-exhausted' || /quota exceeded|free daily/i.test(msg);
+}
+
+async function fetchAllDocs(
+  buildQuery: (cursor?: QueryDocumentSnapshot<DocumentData>) => Query<DocumentData>,
+): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  const all: QueryDocumentSnapshot<DocumentData>[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | undefined;
+  for (let page = 0; page < FIRESTORE_MAX_PAGES; page += 1) {
+    const snap = await getDocs(buildQuery(cursor));
+    all.push(...snap.docs);
+    if (snap.docs.length < FIRESTORE_PAGE_SIZE) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return all;
+}
+
+function mapDocForNeon(
+  table: (typeof COLLECTION_ORDER)[number]['table'],
+  docSnap: QueryDocumentSnapshot<DocumentData>,
+): Record<string, unknown> {
+  const d = docSnap.data();
+  if (table === 'users') {
+    return {
+      uid: String(d.uid ?? docSnap.id),
+      username: String(d.username ?? ''),
+      email: typeof d.email === 'string' ? d.email : null,
+      fullName: String(d.fullName ?? ''),
+      phone: String(d.phone ?? ''),
+      packageId: String(d.packageId ?? 'starter'),
+      activationStatus: String(d.activationStatus ?? 'unpaid'),
+      lastOrderId: typeof d.lastOrderId === 'string' ? d.lastOrderId : null,
+      invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : null,
+      commissionEarned: typeof d.commissionEarned === 'number' ? d.commissionEarned : 0,
+      lastClaimedCommissionId:
+        typeof d.lastClaimedCommissionId === 'string' ? d.lastClaimedCommissionId : null,
+      profit: typeof d.profit === 'number' ? d.profit : 0,
+      balance: typeof d.balance === 'number' ? d.balance : 0,
+      watchedIds: Array.isArray(d.watchedIds) ? d.watchedIds : [],
+      videoWithdrawAllowed: d.videoWithdrawAllowed === true,
+      createdAt: tsToIso(d.createdAt),
+      updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
+    };
+  }
+  if (table === 'referrals') {
+    return {
+      code: String(d.code ?? docSnap.id),
+      ownerUid: String(d.ownerUid ?? ''),
+      ownerUsername: String(d.ownerUsername ?? d.code ?? docSnap.id),
+      parentCode: typeof d.parentCode === 'string' ? d.parentCode : null,
+      createdAt: tsToIso(d.createdAt),
+    };
+  }
+  if (table === 'team_members') {
+    return {
+      uid: String(d.uid ?? docSnap.id),
+      username: String(d.username ?? ''),
+      fullName: String(d.fullName ?? ''),
+      phone: String(d.phone ?? ''),
+      email: String(d.email ?? ''),
+      packageId: String(d.packageId ?? 'starter'),
+      activationStatus: String(d.activationStatus ?? 'unpaid'),
+      invitedByCode: typeof d.invitedByCode === 'string' ? d.invitedByCode : null,
+      upline1Uid: typeof d.upline1Uid === 'string' ? d.upline1Uid : null,
+      upline2Uid: typeof d.upline2Uid === 'string' ? d.upline2Uid : null,
+      upline3Uid: typeof d.upline3Uid === 'string' ? d.upline3Uid : null,
+      createdAt: tsToIso(d.createdAt),
+      updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
+    };
+  }
+  if (table === 'commissions') {
+    return {
+      id: String(d.id ?? docSnap.id),
+      recipientUid: String(d.recipientUid ?? ''),
+      buyerUid: String(d.buyerUid ?? ''),
+      buyerUsername: String(d.buyerUsername ?? ''),
+      packageId: String(d.packageId ?? 'starter'),
+      level: d.level === 2 ? 2 : d.level === 3 ? 3 : 1,
+      amount: typeof d.amount === 'number' ? d.amount : 0,
+      orderId: String(d.orderId ?? 'LEGACY'),
+      status: d.status === 'claimed' ? 'claimed' : 'earned',
+      createdAt: tsToIso(d.createdAt),
+      claimedAt: d.claimedAt ? tsToIso(d.claimedAt) : null,
+    };
+  }
+  if (table === 'withdrawals') {
+    const parentUid = docSnap.ref.parent?.parent?.id ?? '';
+    return {
+      id: String(d.id ?? docSnap.id),
+      userId: String(d.userId ?? parentUid),
+      amount: typeof d.amount === 'number' ? d.amount : 0,
+      fee: typeof d.fee === 'number' ? d.fee : null,
+      netAmount: typeof d.netAmount === 'number' ? d.netAmount : null,
+      payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
+      phone: String(d.phone ?? ''),
+      status: d.status === 'approved' ? 'approved' : 'pending',
+      createdAt: tsToIso(d.createdAt),
+    };
+  }
+  if (table === 'public_payouts') {
+    return {
+      id: String(d.id ?? docSnap.id),
+      memberName: String(d.memberName ?? ''),
+      maskedPhone: String(d.maskedPhone ?? ''),
+      amount: typeof d.amount === 'number' ? d.amount : 0,
+      createdAt: tsToIso(d.createdAt),
+    };
+  }
+  return {
+    id: String(d.id ?? docSnap.id),
+    sponsorCode: String(d.sponsorCode ?? '__none__'),
+    lockedAt: tsToIso(d.lockedAt),
+    updatedAt: tsToIso(d.updatedAt ?? d.lockedAt),
+  };
+}
+
+export function AdminNeonPanel({
+  adminToken,
+  isOwnerGoogleVerified,
+  onNotify,
+}: AdminNeonPanelProps) {
+  const [status, setStatus] = useState<NeonStatusResponse | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(false);
+  const [initializing, setInitializing] = useState(false);
+  const [migrating, setMigrating] = useState(false);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [progressText, setProgressText] = useState('');
+  const [progressPct, setProgressPct] = useState(0);
+  const [summaryLines, setSummaryLines] = useState<string[]>([]);
+
+  const fetchStatus = useCallback(async () => {
+    setLoadingStatus(true);
+    try {
+      const res = await fetch('/api/admin/neon-status', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = (await res.json().catch(() => null)) as NeonStatusResponse | null;
+      if (data) setStatus(data);
+    } catch {
+      onNotify('err', 'Imeshindwa kukagua hali ya Neon PostgreSQL.');
+    } finally {
+      setLoadingStatus(false);
+    }
+  }, [adminToken, onNotify]);
+
+  useEffect(() => {
+    void fetchStatus();
+  }, [fetchStatus]);
+
+  const handleInitSchema = useCallback(async (): Promise<boolean> => {
+    setInitializing(true);
+    try {
+      const res = await fetch('/api/admin/neon-init', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as NeonStatusResponse & { ok?: boolean };
+      if (!res.ok || !data.ok) {
+        onNotify('err', data.error || 'Imeshindwa kuunda meza kwenye Neon.');
+        return false;
+      }
+      setStatus(data);
+      onNotify('ok', 'Meza zote za Neon PostgreSQL zimeundwa kikamilifu!');
+      return true;
+    } catch {
+      onNotify('err', 'Hitilafu ya mtandao wakati wa kuunda meza Neon.');
+      return false;
+    } finally {
+      setInitializing(false);
+    }
+  }, [adminToken, onNotify]);
+
+  const fetchFirestoreCollection = useCallback(
+    async (table: (typeof COLLECTION_ORDER)[number]['table']) => {
+      const docs = await fetchAllDocs((cursor) => {
+        const ref =
+          table === 'withdrawals' ? collectionGroup(db, 'withdrawals') : collection(db, table);
+        return cursor
+          ? query(ref, limit(FIRESTORE_PAGE_SIZE), startAfter(cursor))
+          : query(ref, limit(FIRESTORE_PAGE_SIZE));
+      });
+      return docs.map((dSnap) => mapDocForNeon(table, dSnap));
+    },
+    [],
+  );
+
+  const handleMigrateAll = useCallback(async () => {
+    if (!isOwnerGoogleVerified) {
+      onNotify('err', 'Ingia kwanza kwa akaunti ya Google ya Admin ili kusoma Firestore.');
+      return;
+    }
+    if (!status?.configured) {
+      onNotify('err', 'DATABASE_URL haijawekwa kwenye Vercel/Server.');
+      return;
+    }
+
+    setMigrating(true);
+    setSummaryLines([]);
+    setProgressPct(2);
+    setProgressText('Inahakikisha meza za Neon zipo tayari...');
+
+    const okInit = status.initialized ? true : await handleInitSchema();
+    if (!okInit) {
+      setMigrating(false);
+      setProgressText('');
+      return;
+    }
+
+    const lines: string[] = [];
+    let totalInserted = 0;
+    let totalSkipped = 0;
+
+    try {
+      for (let i = 0; i < COLLECTION_ORDER.length; i += 1) {
+        const { table, label } = COLLECTION_ORDER[i];
+        const basePct = Math.round((i / COLLECTION_ORDER.length) * 100);
+        setProgressPct(Math.max(4, basePct));
+        setProgressText(`Inasoma ${label} kutoka Firestore...`);
+
+        const rows = await fetchFirestoreCollection(table);
+        if (rows.length === 0) {
+          lines.push(`${label}: 0`);
+          setSummaryLines([...lines]);
+          continue;
+        }
+
+        let tblInserted = 0;
+        let tblSkipped = 0;
+        for (let offset = 0; offset < rows.length; offset += NEON_IMPORT_CHUNK_SIZE) {
+          const chunk = rows.slice(offset, offset + NEON_IMPORT_CHUNK_SIZE);
+          setProgressText(
+            `Inahamisha ${label}: ${Math.min(offset + chunk.length, rows.length)} / ${rows.length}`,
+          );
+          const res = await fetch('/api/admin/neon-import', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ table, rows: chunk }),
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            inserted?: number;
+            skipped?: number;
+            error?: string;
+            sampleError?: string;
+          };
+          if (!res.ok || !data.ok) {
+            throw new Error(data.error || `Imeshindwa kuhamisha ${table}`);
+          }
+          tblInserted += Number(data.inserted ?? 0);
+          tblSkipped += Number(data.skipped ?? 0);
+          const frac = (offset + chunk.length) / rows.length;
+          setProgressPct(Math.round(((i + frac) / COLLECTION_ORDER.length) * 100));
+        }
+
+        totalInserted += tblInserted;
+        totalSkipped += tblSkipped;
+        lines.push(
+          tblSkipped > 0
+            ? `${label}: ${tblInserted} zimeingia (${tblSkipped} zimerukwa)`
+            : `${label}: ${tblInserted} zimeingia`,
+        );
+        setSummaryLines([...lines]);
+      }
+
+      setProgressPct(100);
+      setProgressText('Uhamisho umekamilika 100%!');
+      await fetchStatus();
+      onNotify(
+        'ok',
+        `Data zimehamishwa kwenda Neon! Jumla safu ${totalInserted.toLocaleString()}${
+          totalSkipped > 0 ? ` (${totalSkipped} zimerukwa)` : ''
+        }.`,
+      );
+    } catch (err) {
+      if (isQuotaError(err)) {
+        onNotify(
+          'err',
+          'Quota ya Firestore imeisha katikati ya uhamisho. Kilichohamishwa tayari kimehifadhiwa Neon; subiri saa 5 asubuhi EAT kisha bonyeza tena kuendelea.',
+        );
+      } else {
+        onNotify('err', err instanceof Error ? err.message : 'Hitilafu wakati wa kuhamisha data.');
+      }
+      setProgressText('Uhamisho umesimama—unaweza kurudia tena bila kurudufisha data.');
+    } finally {
+      setMigrating(false);
+    }
+  }, [
+    adminToken,
+    fetchFirestoreCollection,
+    fetchStatus,
+    handleInitSchema,
+    isOwnerGoogleVerified,
+    onNotify,
+    status,
+  ]);
+
+  const handleDownloadBackup = useCallback(async () => {
+    if (!isOwnerGoogleVerified) {
+      onNotify('err', 'Ingia kwanza kwa akaunti ya Google ya Admin ili kupakua backup.');
+      return;
+    }
+    setExportingBackup(true);
+    try {
+      const payload: Record<string, unknown> = {
+        exportedAt: new Date().toISOString(),
+      };
+      for (const { table, label } of COLLECTION_ORDER) {
+        setProgressText(`Inatayarisha backup: ${label}...`);
+        payload[table] = await fetchFirestoreCollection(table);
+      }
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `adscenter-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setProgressText('');
+      onNotify('ok', 'Faili la backup (JSON) limepakuliwa kwenye kifaa chako.');
+    } catch (err) {
+      if (isQuotaError(err)) {
+        onNotify('err', 'Quota ya Firestore imeisha kwa leo. Jaribu tena saa 5 asubuhi EAT.');
+      } else {
+        onNotify('err', 'Imeshindwa kupakua backup ya Firestore.');
+      }
+      setProgressText('');
+    } finally {
+      setExportingBackup(false);
+    }
+  }, [fetchFirestoreCollection, isOwnerGoogleVerified, onNotify]);
+
+  const busy = initializing || migrating || exportingBackup;
+
+  return (
+    <section className="rounded-[24px] border border-[#DCE5F4] bg-white p-4 shadow-xs sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-[#EEF3FC] text-[#155EEF]">
+            <Database className="size-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="font-display text-base font-bold text-[#0A192F]">
+              Neon PostgreSQL — Auto Setup & Backup
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Unda meza kiotomatiki (bila kupaste SQL), hamisha data zote kutoka Firestore, au pakua
+              backup ya JSON.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void fetchStatus()}
+          disabled={loadingStatus || busy}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#DCE5F4] bg-[#F8FAFD] px-3 py-1.5 text-xs font-bold text-[#0A192F] transition hover:bg-[#EEF3FC] disabled:opacity-50"
+        >
+          <RefreshCw className={`size-3.5 ${loadingStatus ? 'animate-spin' : ''}`} />
+          Kagua Hali
+        </button>
+      </div>
+
+      {/* Live Neon Connection Status */}
+      <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+        {!status ? (
+          <p className="text-slate-500">Inakagua muunganisho wa Neon...</p>
+        ) : !status.configured ? (
+          <p className="font-medium text-amber-800">
+            <code>DATABASE_URL</code> bado haijaonekana kwenye seva hii. Hakikisha umeweka kwenye
+            Vercel → Environment Variables kisha ukaredeploy.
+          </p>
+        ) : !status.connected ? (
+          <p className="font-medium text-rose-700">
+            Imeshindwa kuunganisha na Neon: {status.error || 'Kagua DATABASE_URL.'}
+          </p>
+        ) : (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2 text-emerald-700">
+              <CheckCircle2 className="size-4 shrink-0" />
+              <span className="font-bold">
+                Imeunganishwa na Neon PostgreSQL{' '}
+                {status.initialized ? '· Meza zote zipo tayari' : '· Meza bado hazijaundwa'}
+              </span>
+            </div>
+            {status.tables.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {COLLECTION_ORDER.map(({ table }) => (
+                  <span
+                    key={table}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-[#0A192F]"
+                  >
+                    {table}: {(status.counts[table] ?? 0).toLocaleString()}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Action Buttons */}
+      <div className="mt-4 flex flex-wrap gap-2.5">
+        <button
+          type="button"
+          onClick={() => void handleInitSchema()}
+          disabled={busy || !status?.configured}
+          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-[#DCE5F4] bg-[#F8FAFD] px-4 py-2 text-xs font-bold text-[#0A192F] transition hover:bg-[#EEF3FC] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {initializing ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : (
+            <Database className="size-4 text-[#155EEF]" />
+          )}
+          1. Unda Meza (Auto)
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleMigrateAll()}
+          disabled={busy || !status?.configured || !isOwnerGoogleVerified}
+          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#0A192F] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#14294A] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {migrating ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : (
+            <UploadCloud className="size-4" />
+          )}
+          2. Hamisha Data Zote (Firestore → Neon)
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleDownloadBackup()}
+          disabled={busy || !isOwnerGoogleVerified}
+          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {exportingBackup ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : (
+            <Download className="size-4" />
+          )}
+          Pakua Backup (JSON)
+        </button>
+      </div>
+
+      {/* Progress & Migration Log */}
+      {(progressText || summaryLines.length > 0) && (
+        <div className="mt-4 space-y-2 rounded-2xl border border-blue-100 bg-blue-50/60 p-3.5 text-xs">
+          {progressText && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 font-semibold text-[#0A192F]">
+                <span>{progressText}</span>
+                {migrating && <span className="font-mono">{progressPct}%</span>}
+              </div>
+              {migrating && (
+                <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100">
+                  <div
+                    className="h-full rounded-full bg-[#155EEF] transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(2, progressPct))}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          {summaryLines.length > 0 && (
+            <ul className="space-y-0.5 font-mono text-[11px] text-slate-700">
+              {summaryLines.map((line) => (
+                <li key={line}>• {line}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

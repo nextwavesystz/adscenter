@@ -37,6 +37,11 @@ import {
   getNuntioSenderId,
   isNuntioConfigured,
 } from './_nuntioSms.js';
+import {
+  getNeonStatusAsync,
+  importNeonBatchAsync,
+  initNeonSchemaAsync,
+} from './_neonDb.js';
 
 export async function handleAdminStatus(req, res) {
   if (req.method !== 'GET') {
@@ -642,5 +647,60 @@ export async function handleAdminTillSmsStatusUpdate(req, res) {
     res.status(200).json({ ok: true, records });
   } catch {
     res.status(500).json({ error: 'Imeshindwa kubadili hali ya SMS.' });
+  }
+}
+
+export async function handleAdminNeonStatus(req, res) {
+  if (req.method !== 'GET') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+
+  const status = await getNeonStatusAsync();
+  res.status(200).json(status);
+}
+
+export async function handleAdminNeonInit(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+
+  const result = await initNeonSchemaAsync();
+  res.status(result.ok ? 200 : result.configured ? 500 : 503).json(result);
+}
+
+export async function handleAdminNeonImport(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+
+  try {
+    const body = await readJsonBody(req);
+    const table = typeof body?.table === 'string' ? body.table.trim() : '';
+    const rows = Array.isArray(body?.rows) ? body.rows : [];
+    const result = await importNeonBatchAsync(table, rows);
+    res.status(result.ok ? 200 : result.configured ? 400 : 503).json(result);
+  } catch {
+    res.status(400).json({ ok: false, error: 'Data za uhamisho hazikusomeka.' });
   }
 }

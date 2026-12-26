@@ -3,6 +3,9 @@ import {
   handleAdminChangePassword,
   handleAdminLogin,
   handleAdminLogout,
+  handleAdminNeonImport,
+  handleAdminNeonInit,
+  handleAdminNeonStatus,
   handleAdminNuntioTest,
   handleAdminOverview,
   handleAdminSelcomCheck,
@@ -76,6 +79,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await handleAdminTillSmsClaim(req, res);
       case 'till-sms/status':
         return await handleAdminTillSmsStatusUpdate(req, res);
+      case 'neon-status':
+        return await handleAdminNeonStatus(req, res);
+      case 'neon-init':
+        return await handleAdminNeonInit(req, res);
+      case 'neon-import':
+        return await handleAdminNeonImport(req, res);
       default:
         res.status(404).json({ error: 'Admin endpoint haijapatikana.' });
     }

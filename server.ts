@@ -37,6 +37,11 @@ import {
   getNuntioSenderId,
   isNuntioConfigured,
 } from './api/_nuntioSms.js';
+import {
+  getNeonStatusAsync,
+  importNeonBatchAsync,
+  initNeonSchemaAsync,
+} from './api/_neonDb.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -320,6 +325,7 @@ async function synthesizeSwahiliFemaleVoice(text: string): Promise<Buffer> {
 
 async function startServer() {
   const app = express();
+  app.use('/api/admin/neon-import', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '64kb' }));
   app.use(express.urlencoded({ extended: false, limit: '64kb' }));
   app.use('/api/till/sms-webhook', express.text({ type: 'text/*', limit: '64kb' }));
@@ -1128,6 +1134,38 @@ async function startServer() {
       return;
     }
     res.json({ ok: true, records: listTillSmsRecords() });
+  });
+
+  app.get('/api/admin/neon-status', async (req: Request, res: Response) => {
+    const adminSession = requireAdminAuth(req);
+    if (!adminSession) {
+      res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+      return;
+    }
+    const status = await getNeonStatusAsync();
+    res.json(status);
+  });
+
+  app.post('/api/admin/neon-init', async (req: Request, res: Response) => {
+    const adminSession = requireAdminAuth(req);
+    if (!adminSession) {
+      res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+      return;
+    }
+    const result = await initNeonSchemaAsync();
+    res.status(result.ok ? 200 : result.configured ? 500 : 503).json(result);
+  });
+
+  app.post('/api/admin/neon-import', async (req: Request, res: Response) => {
+    const adminSession = requireAdminAuth(req);
+    if (!adminSession) {
+      res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+      return;
+    }
+    const table = typeof req.body?.table === 'string' ? req.body.table.trim() : '';
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const result = await importNeonBatchAsync(table, rows);
+    res.status(result.ok ? 200 : result.configured ? 400 : 503).json(result);
   });
 
   const httpServer = http.createServer(app);
