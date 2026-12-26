@@ -505,7 +505,12 @@ export function useMemberSession(options?: {
           netAmount,
           payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
           date: timestampToIso(d.createdAt),
-          status: d.status === 'approved' ? 'approved' : 'pending',
+          status:
+            d.status === 'approved'
+              ? 'approved'
+              : d.status === 'cancelled'
+                ? 'cancelled'
+                : 'pending',
         };
       });
       items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -1084,11 +1089,12 @@ export function useMemberSession(options?: {
         }
       }
 
-      const seedProfit = Math.max(0, Math.round(guestWallet.profit));
-      const seedBalance = Math.max(0, Math.round(guestWallet.balance));
-      const seedWatched = guestWallet.watchedIds
-        .filter((id) => Number.isInteger(id) && id > 0)
-        .slice(0, 100);
+      const seedWatched = Array.from(
+        new Set(guestWallet.watchedIds.filter((id) => Number.isInteger(id) && id > 0)),
+      ).slice(0, 100);
+      const maxGuestReward = seedWatched.length * 8000;
+      const seedProfit = Math.min(maxGuestReward, Math.max(0, Math.round(guestWallet.profit)));
+      const seedBalance = seedProfit;
 
       const userPath = `users/${uid}`;
       try {
@@ -1647,7 +1653,6 @@ export function useMemberSession(options?: {
           }
           const freshData = freshUserSnap.data() as Record<string, unknown>;
           const freshActivationStatus = String(freshData.activationStatus ?? 'unpaid');
-          const freshVideoAllowed = freshData.videoWithdrawAllowed === true;
           const freshBalance =
             typeof freshData.balance === 'number' && Number.isFinite(freshData.balance)
               ? Math.max(0, freshData.balance)
@@ -1662,9 +1667,9 @@ export function useMemberSession(options?: {
               ? freshData.phone.trim()
               : profile.phone;
 
-          if (freshActivationStatus !== 'active' && !freshVideoAllowed) {
+          if (freshActivationStatus !== 'active') {
             throw new Error(
-              'Akaunti yako bado haijawashwa. Lipia package yako kwanza ili uweze kutoa pesa.',
+              'Akaunti yako bado haijawashwa. Lipia package yako kwanza ili uweze kutoa pesa za kamisheni.',
             );
           }
 
@@ -1691,7 +1696,12 @@ export function useMemberSession(options?: {
               netAmount: wNet,
               payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
               date: timestampToIso(d.createdAt),
-              status: d.status === 'approved' ? 'approved' : 'pending',
+              status:
+                d.status === 'approved'
+                  ? 'approved'
+                  : d.status === 'cancelled'
+                    ? 'cancelled'
+                    : 'pending',
             };
           });
 
@@ -1706,12 +1716,9 @@ export function useMemberSession(options?: {
             freshCommissionEarned - approvedReferralWithdrawalsSum - pendingReferralWithdrawalsSum,
           );
 
-          const payoutSource: 'referral' | 'video_special' =
-            freshVideoAllowed && remainingCommission < totalDeducted
-              ? 'video_special'
-              : 'referral';
+          const payoutSource = 'referral' as const;
 
-          if (payoutSource === 'referral' && totalDeducted > remainingCommission) {
+          if (totalDeducted > remainingCommission) {
             const pendingNote =
               pendingReferralWithdrawalsSum > 0
                 ? ` (TSh ${pendingReferralWithdrawalsSum.toLocaleString('en-US')} tayari ipo kwenye maombi yanayosubiri/pending.)`

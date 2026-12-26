@@ -186,7 +186,12 @@ function mapDocForNeon(
       netAmount: typeof d.netAmount === 'number' ? d.netAmount : null,
       payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
       phone: String(d.phone ?? ''),
-      status: d.status === 'approved' ? 'approved' : 'pending',
+      status:
+        d.status === 'approved'
+          ? 'approved'
+          : d.status === 'cancelled'
+            ? 'cancelled'
+            : 'pending',
       createdAt: tsToIso(d.createdAt),
     };
   }

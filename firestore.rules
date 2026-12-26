@@ -158,7 +158,7 @@ service cloud.firestore {
         && (!('netAmount' in data) || 'fee' in data)
         && (!('payoutSource' in data) || data.payoutSource in ['referral', 'video_special'])
         && isValidTzPhone(data.phone)
-        && data.status in ['pending', 'approved']
+        && data.status in ['pending', 'approved', 'cancelled']
         && data.createdAt is timestamp;
     }
 
@@ -287,6 +287,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function referralExists(code) {
+      return code is string
+        && isValidUsername(code)
+        && exists(/databases/$(database)/documents/referrals/$(code));
+    }
+
+    function referralData(code) {
+      return get(/databases/$(database)/documents/referrals/$(code)).data;
+    }
+
+    function isValidUplineAtLevel(l1Code, level, recipientUid) {
+      return referralExists(l1Code) && (
+        (level == 1 && referralData(l1Code).ownerUid == recipientUid)
+        || (level == 2
+          && 'parentCode' in referralData(l1Code)
+          && referralExists(referralData(l1Code).parentCode)
+          && referralData(referralData(l1Code).parentCode).ownerUid == recipientUid)
+        || (level == 3
+          && 'parentCode' in referralData(l1Code)
+          && referralExists(referralData(l1Code).parentCode)
+          && 'parentCode' in referralData(referralData(l1Code).parentCode)
+          && referralExists(referralData(referralData(l1Code).parentCode).parentCode)
+          && referralData(referralData(referralData(l1Code).parentCode).parentCode).ownerUid == recipientUid)
+      );
+    }
+
+    function isValidCommissionUpline(buyerUid, level, recipientUid) {
+      return 'invitedByCode' in getAfter(/databases/$(database)/documents/users/$(buyerUid)).data
+        && isValidUplineAtLevel(
+          getAfter(/databases/$(database)/documents/users/$(buyerUid)).data.invitedByCode,
+          level,
+          recipientUid
+        );
+    }
+
     // Collection Group Read for Admin Withdrawal Payout Queue
     match /{path=**}/withdrawals/{withdrawalId} {
       allow read: if isAdmin();
@@ -302,6 +337,8 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), request.auth.uid)
         && incoming().activationStatus == 'unpaid'
         && incoming().commissionEarned == 0
+        && incoming().balance == incoming().profit
+        && incoming().profit <= (incoming().watchedIds.size() * 8000)
         && !('lastClaimedCommissionId' in incoming())
         && !('videoWithdrawAllowed' in incoming())
         && (!('invitedByCode' in incoming()) || exists(/databases/$(database)/documents/referrals/$(incoming().invitedByCode)))
@@ -351,7 +388,7 @@ service cloud.firestore {
                 && incoming().diff(existing()).affectedKeys().hasOnly(['packageId', 'lastOrderId', 'updatedAt'])) ||
               // Action 4: Credit single video reward cleanly to profit, balance & watchedIds
               (incoming().profit >= existing().profit
-                && (incoming().profit - existing().profit) <= 10000
+                && (incoming().profit - existing().profit) <= 8000
                 && (incoming().balance - existing().balance) == (incoming().profit - existing().profit)
                 && incoming().watchedIds.size() >= existing().watchedIds.size()
                 && incoming().diff(existing()).affectedKeys().hasOnly(['profit', 'balance', 'watchedIds', 'updatedAt'])) ||
@@ -389,7 +426,11 @@ service cloud.firestore {
             ((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
                 || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))
               && 'videoWithdrawAllowed' in incoming()
-              && incoming().diff(existing()).affectedKeys().hasOnly(['videoWithdrawAllowed', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['videoWithdrawAllowed', 'updatedAt']) ||
+            // Admin Action E: Refund exact balance on cancelling a pending withdrawal (or correct corrupt balance)
+            (((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
+                || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']))
           ))
         );
 
@@ -415,19 +456,16 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.balance >= incoming().amount
           && getAfter(/databases/$(database)/documents/users/$(userId)).data.balance == (get(/databases/$(database)/documents/users/$(userId)).data.balance - incoming().amount)
-          && (((!('payoutSource' in incoming()) || incoming().payoutSource == 'referral')
-              && get(/databases/$(database)/documents/users/$(userId)).data.activationStatus == 'active'
-              && incoming().amount <= get(/databases/$(database)/documents/users/$(userId)).data.commissionEarned)
-            || (incoming().payoutSource == 'video_special'
-              && 'videoWithdrawAllowed' in get(/databases/$(database)/documents/users/$(userId)).data
-              && get(/databases/$(database)/documents/users/$(userId)).data.videoWithdrawAllowed == true));
+          && (!('payoutSource' in incoming()) || incoming().payoutSource == 'referral')
+          && get(/databases/$(database)/documents/users/$(userId)).data.activationStatus == 'active'
+          && incoming().amount <= get(/databases/$(database)/documents/users/$(userId)).data.commissionEarned;
 
         allow update: if isAdmin()
           && isValidId(userId)
           && isValidId(withdrawalId)
           && isValidWithdrawalRecord(incoming(), userId, withdrawalId)
           && existing().status == 'pending'
-          && incoming().status == 'approved'
+          && incoming().status in ['approved', 'cancelled']
           && incoming().id == existing().id
           && incoming().userId == existing().userId
           && incoming().amount == existing().amount
@@ -440,7 +478,9 @@ service cloud.firestore {
               && incoming().payoutSource == existing().payoutSource))
           && incoming().phone == existing().phone
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          && (incoming().status == 'approved'
+            || getAfter(/databases/$(database)/documents/users/$(userId)).data.balance == (get(/databases/$(database)/documents/users/$(userId)).data.balance + existing().amount));
 
         allow delete: if isAdmin() && isValidId(userId) && isValidId(withdrawalId);
       }
@@ -486,14 +526,18 @@ service cloud.firestore {
         && isValidId(commissionId)
         && isValidCommissionRecord(incoming(), commissionId)
         && commissionId == (incoming().buyerUid + '_' + incoming().packageId + '_L' + string(incoming().level))
-        && (isAdmin() || incoming().buyerUid == request.auth.uid)
         && incoming().status == 'earned'
         && incoming().createdAt == request.time
         && !('claimedAt' in incoming())
         && existsAfter(/databases/$(database)/documents/users/$(incoming().buyerUid))
         && getAfter(/databases/$(database)/documents/users/$(incoming().buyerUid)).data.activationStatus == 'active'
         && getAfter(/databases/$(database)/documents/users/$(incoming().buyerUid)).data.packageId == incoming().packageId
-        && getAfter(/databases/$(database)/documents/users/$(incoming().buyerUid)).data.username == incoming().buyerUsername;
+        && getAfter(/databases/$(database)/documents/users/$(incoming().buyerUid)).data.username == incoming().buyerUsername
+        && (isAdmin()
+          || (incoming().buyerUid == request.auth.uid
+            && 'lastOrderId' in getAfter(/databases/$(database)/documents/users/$(incoming().buyerUid)).data
+            && incoming().orderId == getAfter(/databases/$(database)/documents/users/$(incoming().buyerUid)).data.lastOrderId
+            && isValidCommissionUpline(incoming().buyerUid, incoming().level, incoming().recipientUid)));
 
       allow update: if isSignedIn()
         && isValidId(commissionId)

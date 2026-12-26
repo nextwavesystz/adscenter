@@ -88,7 +88,7 @@ const SCHEMA_STATEMENTS = [
     net_amount NUMERIC(14, 2) CHECK (net_amount IS NULL OR net_amount > 0),
     payout_source TEXT NOT NULL DEFAULT 'referral' CHECK (payout_source IN ('referral', 'video_special')),
     phone TEXT NOT NULL CHECK (phone ~ '^255[67][0-9]{8}$'),
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'cancelled')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `CREATE INDEX IF NOT EXISTS idx_withdrawals_user ON withdrawals (user_id, created_at DESC)`,
@@ -425,7 +425,12 @@ async function upsertSingleRow(sql, table, row) {
     const fee = row.fee === null || row.fee === undefined ? null : safeNum(row.fee, 0);
     const netAmount = row.netAmount === null || row.netAmount === undefined ? null : safeNum(row.netAmount, 0);
     const payoutSource = row.payoutSource === 'video_special' ? 'video_special' : 'referral';
-    const status = row.status === 'approved' ? 'approved' : 'pending';
+    const status =
+      row.status === 'approved'
+        ? 'approved'
+        : row.status === 'cancelled'
+          ? 'cancelled'
+          : 'pending';
 
     const res = await sql.query(
       `INSERT INTO withdrawals (

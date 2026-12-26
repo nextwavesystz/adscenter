@@ -81,9 +81,9 @@ export function WithdrawModal({
   );
 
   const isAccountActive = registeredAccount?.activationStatus === 'active';
-  const isSpecialVideoAccess = registeredAccount?.videoWithdrawAllowed === true;
-  const isWithdrawalUnlocked = isAccountActive || isSpecialVideoAccess;
-  const isCommissionRestricted = isAccountActive && !isSpecialVideoAccess;
+  const isSpecialVideoAccess = false;
+  const isWithdrawalUnlocked = isAccountActive;
+  const isCommissionRestricted = isAccountActive;
   const effectiveWithdrawLimit = isCommissionRestricted
     ? Math.min(balance, withdrawableCommission)
     : balance;
@@ -862,6 +862,11 @@ export function WithdrawHistoryModal({
                                 <CheckCircle2 className="size-3.5" aria-hidden="true" />
                                 <span>Approved</span>
                               </span>
+                            ) : rec.status === 'cancelled' ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700">
+                                <X className="size-3.5" aria-hidden="true" />
+                                <span>Imeghairiwa</span>
+                              </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700">
                                 <Clock3 className="size-3.5" aria-hidden="true" />
@@ -913,15 +918,23 @@ export function WithdrawHistoryModal({
                               <dt className="text-slate-500">Hali</dt>
                               <dd
                                 className={`font-bold ${
-                                  rec.status === 'approved' ? 'text-emerald-700' : 'text-amber-700'
+                                  rec.status === 'approved'
+                                    ? 'text-emerald-700'
+                                    : rec.status === 'cancelled'
+                                      ? 'text-rose-700'
+                                      : 'text-amber-700'
                                 }`}
                               >
-                                {rec.status === 'approved' ? 'Imekamilika' : 'Inasubiri (Pending)'}
+                                {rec.status === 'approved'
+                                  ? 'Imekamilika'
+                                  : rec.status === 'cancelled'
+                                    ? 'Imeghairiwa (Salio Limerudishwa)'
+                                    : 'Inasubiri (Pending)'}
                               </dd>
                             </div>
                           </dl>
 
-                          {rec.status !== 'approved' && (
+                          {rec.status === 'pending' && (
                             <div className="mt-3 border-t border-[#D5E0F0] pt-2.5">
                               <p className="text-xs leading-relaxed text-slate-600">
                                 {registeredAccount?.activationStatus === 'active'

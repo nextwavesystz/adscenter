@@ -8,7 +8,7 @@ export interface WithdrawRecord {
   netAmount?: number;
   payoutSource?: 'referral' | 'video_special';
   date: string;
-  status: 'pending' | 'approved';
+  status: 'pending' | 'approved' | 'cancelled';
 }
 
 interface WalletState {

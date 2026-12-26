@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   net_amount     NUMERIC(14, 2) CHECK (net_amount IS NULL OR net_amount > 0),
   payout_source  TEXT NOT NULL DEFAULT 'referral' CHECK (payout_source IN ('referral', 'video_special')),
   phone          TEXT NOT NULL CHECK (phone ~ '^255[67][0-9]{8}$'),
-  status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved')),
+  status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'cancelled')),
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

@@ -114,7 +114,7 @@ interface AdminWithdrawalRow {
   netAmount: number;
   payoutSource: 'referral' | 'video_special';
   phone: string;
-  status: 'pending' | 'approved';
+  status: 'pending' | 'approved' | 'cancelled';
   createdAt: string;
 }
 
@@ -148,6 +148,10 @@ type AdminConfirmAction =
     }
   | {
       kind: 'withdrawal';
+      row: AdminWithdrawalRow;
+    }
+  | {
+      kind: 'cancel_withdrawal';
       row: AdminWithdrawalRow;
     };
 
@@ -403,7 +407,12 @@ function parseWithdrawalDoc(
     netAmount,
     payoutSource: d.payoutSource === 'video_special' ? 'video_special' : 'referral',
     phone: String(d.phone ?? ''),
-    status: d.status === 'approved' ? 'approved' : 'pending',
+    status:
+      d.status === 'approved'
+        ? 'approved'
+        : d.status === 'cancelled'
+          ? 'cancelled'
+          : 'pending',
     createdAt: tsToIso(d.createdAt),
   };
 }
@@ -760,7 +769,7 @@ export function AdminPage({
     'joined_today' | 'paid_today' | 'inactive_today' | 'all_active'
   >('joined_today');
   const [systemPkgFilter, setSystemPkgFilter] = useState<'all' | PackageId>('all');
-  const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'approved'>('pending');
+  const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'approved' | 'cancelled'>('pending');
   const [referralFilter, setReferralFilter] = useState<'earners' | 'owed' | 'paid' | 'all'>('earners');
   const [referralModalOpen, setReferralModalOpen] = useState(false);
   const [referralSearchQuery, setReferralSearchQuery] = useState('');
@@ -1153,11 +1162,32 @@ export function AdminPage({
                     byKey.set(key, row);
                     livePendingIds.add(key);
                   }
-                  // Any previously-pending row absent from the complete live pending query was approved elsewhere
+                  // Verify any previously-pending row absent from live pending query (could be approved OR cancelled elsewhere)
+                  const missingKeys: Array<{ key: string; row: AdminWithdrawalRow }> = [];
                   for (const [key, row] of byKey.entries()) {
                     if (row.status === 'pending' && !livePendingIds.has(key)) {
-                      byKey.set(key, { ...row, status: 'approved' });
+                      missingKeys.push({ key, row });
                     }
+                  }
+                  if (missingKeys.length > 0 && missingKeys.length <= 20) {
+                    const resolved = await Promise.allSettled(
+                      missingKeys.map(({ row }) =>
+                        getDoc(doc(db, 'users', row.userId, 'withdrawals', row.id)),
+                      ),
+                    );
+                    resolved.forEach((res, idx) => {
+                      const { key, row } = missingKeys[idx];
+                      if (res.status === 'fulfilled' && res.value.exists()) {
+                        const rawStatus = res.value.data().status;
+                        const nextStatus: AdminWithdrawalRow['status'] =
+                          rawStatus === 'approved'
+                            ? 'approved'
+                            : rawStatus === 'cancelled'
+                              ? 'cancelled'
+                              : 'pending';
+                        byKey.set(key, { ...row, status: nextStatus });
+                      }
+                    });
                   }
                   return Array.from(byKey.values());
                 }
@@ -1531,14 +1561,14 @@ export function AdminPage({
   const isWithdrawalApprovable = useCallback(
     (w: AdminWithdrawalRow) => {
       if (w.payoutSource === 'video_special') {
-        return Boolean(membersByUid.get(w.userId)?.videoWithdrawAllowed);
+        return false;
       }
       if (w.status === 'pending') {
         return withdrawalReservationState.approvablePendingKeys.has(`${w.userId}::${w.id}`);
       }
-      return (payableCommissionByUid.get(w.userId) ?? 0) >= w.amount;
+      return w.status === 'approved' && (payableCommissionByUid.get(w.userId) ?? 0) >= w.amount;
     },
-    [membersByUid, payableCommissionByUid, withdrawalReservationState.approvablePendingKeys],
+    [payableCommissionByUid, withdrawalReservationState.approvablePendingKeys],
   );
 
   const stats = useMemo(() => {
@@ -3164,16 +3194,23 @@ export function AdminPage({
         return;
       }
       const freshWdData = freshWdSnap.data() as Record<string, unknown>;
-      if (freshWdData.status === 'approved') {
+      if (freshWdData.status === 'approved' || freshWdData.status === 'cancelled') {
+        const nextStatus: AdminWithdrawalRow['status'] =
+          freshWdData.status === 'approved' ? 'approved' : 'cancelled';
         setWithdrawals((prev) =>
-          prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
+          prev.map((item) => (item.id === row.id ? { ...item, status: nextStatus } : item)),
         );
         patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
           withdrawals: cached.withdrawals.map((item) =>
-            item.id === row.id ? { ...item, status: 'approved' } : item,
+            item.id === row.id ? { ...item, status: nextStatus } : item,
           ),
         }));
-        pushToast('err', `Ombi #${row.id} tayari lilishathibitishwa (Approved).`);
+        pushToast(
+          'err',
+          nextStatus === 'approved'
+            ? `Ombi #${row.id} tayari lilishathibitishwa (Approved).`
+            : `Ombi #${row.id} tayari lilishaghairiwa (Cancelled).`,
+        );
         return;
       }
 
@@ -3257,6 +3294,92 @@ export function AdminPage({
     } catch (error) {
       console.error('Admin approve withdrawal error:', error);
       handleAdminWriteError(error, 'Imeshindwa kuthibitisha ombi la kutoa pesa.');
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
+  const handleCancelWithdrawal = async (row: AdminWithdrawalRow) => {
+    const busyKey = `wd-cancel-${row.id}`;
+    setActionBusyKey(busyKey);
+    try {
+      const [freshWdSnap, freshUserSnap] = await Promise.all([
+        getDoc(doc(db, 'users', row.userId, 'withdrawals', row.id)),
+        getDoc(doc(db, 'users', row.userId)),
+      ]);
+      if (!freshWdSnap.exists()) {
+        pushToast('err', 'Ombi hili halipatikani tena kwenye database.');
+        return;
+      }
+      const freshWdData = freshWdSnap.data() as Record<string, unknown>;
+      if (freshWdData.status !== 'pending') {
+        const nextStatus: AdminWithdrawalRow['status'] =
+          freshWdData.status === 'approved' ? 'approved' : 'cancelled';
+        setWithdrawals((prev) =>
+          prev.map((item) => (item.id === row.id ? { ...item, status: nextStatus } : item)),
+        );
+        patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+          withdrawals: cached.withdrawals.map((item) =>
+            item.id === row.id ? { ...item, status: nextStatus } : item,
+          ),
+        }));
+        pushToast(
+          'err',
+          nextStatus === 'approved'
+            ? `Ombi #${row.id} tayari limeshalipwa (Approved) — haliwezi kughairiwa.`
+            : `Ombi #${row.id} tayari limeshaghairiwa (Cancelled).`,
+        );
+        return;
+      }
+      if (!freshUserSnap.exists()) {
+        pushToast('err', 'Akaunti ya mteja haijapatikana kwenye database.');
+        return;
+      }
+      const freshUserData = freshUserSnap.data() as Record<string, unknown>;
+      const freshBalance =
+        typeof freshUserData.balance === 'number' && Number.isFinite(freshUserData.balance)
+          ? Math.max(0, freshUserData.balance)
+          : 0;
+      const refundAmount =
+        typeof freshWdData.amount === 'number' && Number.isFinite(freshWdData.amount)
+          ? Math.max(0, freshWdData.amount)
+          : row.amount;
+      const nextBalance = freshBalance + refundAmount;
+      const nowIso = new Date().toISOString();
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', row.userId, 'withdrawals', row.id), {
+        status: 'cancelled',
+      });
+      batch.update(doc(db, 'users', row.userId), {
+        balance: nextBalance,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      setWithdrawals((prev) =>
+        prev.map((item) => (item.id === row.id ? { ...item, status: 'cancelled' } : item)),
+      );
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.uid === row.userId ? { ...item, balance: nextBalance, updatedAt: nowIso } : item,
+        ),
+      );
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        withdrawals: cached.withdrawals.map((item) =>
+          item.id === row.id ? { ...item, status: 'cancelled' } : item,
+        ),
+        members: cached.members.map((item) =>
+          item.uid === row.userId ? { ...item, balance: nextBalance, updatedAt: nowIso } : item,
+        ),
+      }));
+      pushToast(
+        'ok',
+        `Ombi #${row.id} limeghairiwa. Salio la ${formatTsh(refundAmount)} limerudishwa kwenye akaunti ya mteja.`,
+      );
+    } catch (error) {
+      console.error('Admin cancel withdrawal error:', error);
+      handleAdminWriteError(error, 'Imeshindwa kughairi ombi na kurudisha salio.');
     } finally {
       setActionBusyKey(null);
     }
@@ -4287,33 +4410,7 @@ export function AdminPage({
                                     </>
                                   )}
 
-                                  {m.username.trim().toLowerCase() === 'customer' && (
-                                    <OneUITabButton
-                                      pressScale={0.93}
-                                      swellScale={1.045}
-                                      type="button"
-                                      disabled={actionBusyKey === `video-access-${m.uid}`}
-                                      onClick={() =>
-                                        setPendingConfirm({
-                                          kind: 'video_access',
-                                          member: m,
-                                          allow: !m.videoWithdrawAllowed,
-                                        })
-                                      }
-                                      className={`inline-flex min-h-9 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition-colors disabled:opacity-60 ${
-                                        m.videoWithdrawAllowed
-                                          ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
-                                          : 'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-600 hover:text-white'
-                                      }`}
-                                    >
-                                      <KeyRound className="size-3.5" aria-hidden="true" />
-                                      <span>
-                                        {m.videoWithdrawAllowed
-                                          ? 'Zima Video (Special)'
-                                          : 'Ruhusu Video (Special)'}
-                                      </span>
-                                    </OneUITabButton>
-                                  )}
+
 
                                   {onSecureLoginMember && adminToken && (
                                     <OneUITabButton
@@ -4625,6 +4722,7 @@ export function AdminPage({
                         [
                           { id: 'pending', label: `Yanayosubiri (${stats.pendingWithdrawCount})` },
                           { id: 'approved', label: 'Yaliyolipwa' },
+                          { id: 'cancelled', label: 'Yaliyofutwa' },
                           { id: 'all', label: `Yote (${withdrawals.length})` },
                         ] as const
                       ).map((f) => (
@@ -4655,6 +4753,8 @@ export function AdminPage({
                         {filteredWithdrawals.map((w) => {
                           const owner = membersByUid.get(w.userId);
                           const isApproved = w.status === 'approved';
+                          const isCancelled = w.status === 'cancelled';
+                          const isPending = w.status === 'pending';
                           const isSpecialVideo = w.payoutSource === 'video_special';
                           const payableRemaining = payableCommissionByUid.get(w.userId) ?? 0;
                           const reservedPending =
@@ -4687,8 +4787,8 @@ export function AdminPage({
                                         ? isSpecialVideo
                                           ? 'bg-sky-100 text-sky-900'
                                           : 'bg-emerald-100 text-emerald-800'
-                                        : isSpecialVideo && isApprovable
-                                          ? 'bg-sky-100 text-sky-900'
+                                        : isCancelled
+                                          ? 'bg-slate-200 text-slate-700'
                                           : isApprovable
                                             ? 'bg-emerald-100 text-emerald-900'
                                             : 'bg-rose-100 text-rose-800'
@@ -4696,10 +4796,10 @@ export function AdminPage({
                                   >
                                     {isApproved
                                       ? isSpecialVideo
-                                        ? 'Approved · Video (Special)'
+                                        ? 'Approved · Video (Zamani)'
                                         : 'Approved'
-                                      : isSpecialVideo && isApprovable
-                                        ? 'Special Video Access · Test'
+                                      : isCancelled
+                                        ? 'Imeghairiwa (Salio Limerudishwa)'
                                         : isApprovable
                                           ? 'Halali · Kamisheni'
                                           : blockReason === 'exceeds_reserved'
@@ -4772,10 +4872,10 @@ export function AdminPage({
                                   </span>
                                   <span>{formatDateTime(w.createdAt)}</span>
                                 </div>
-                                {!isApproved && (
+                                {isPending && (
                                   <p className="text-[11px] font-semibold text-slate-500">
                                     {isSpecialVideo
-                                      ? 'Ruhusa Maalum ya Video (Haihesabiwi kwenye Total Paid za Referral)'
+                                      ? 'Ombi la Video — limezuiwa (malipo ni ya kamisheni ya referral pekee)'
                                       : blockReason === 'exceeds_reserved'
                                         ? `Kamisheni iliyobaki: ${formatTsh(payableRemaining)} · Tayari imehifadhiwa na pending: ${formatTsh(reservedPending)}`
                                         : `Kamisheni inayoweza kulipwa: ${formatTsh(payableRemaining)}`}{' '}
@@ -4787,31 +4887,53 @@ export function AdminPage({
                                 )}
                               </div>
 
-                              {!isApproved &&
-                                (isApprovable ? (
+                              {isPending && (
+                                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                  {isApprovable ? (
+                                    <OneUITabButton
+                                      pressScale={0.93}
+                                      swellScale={1.048}
+                                      type="button"
+                                      disabled={
+                                        actionBusyKey === `wd-${w.id}` ||
+                                        actionBusyKey === `wd-cancel-${w.id}`
+                                      }
+                                      onClick={() => setPendingConfirm({ kind: 'withdrawal', row: w })}
+                                      className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                                    >
+                                      <CheckCircle2 className="size-4" aria-hidden="true" />
+                                      <span>Thibitisha Malipo (Approve)</span>
+                                    </OneUITabButton>
+                                  ) : (
+                                    <span className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-bold text-rose-700">
+                                      <Lock className="size-3.5" aria-hidden="true" />
+                                      <span>
+                                        {blockReason === 'exceeds_reserved'
+                                          ? 'Imezuiwa (Kamisheni Imejaa)'
+                                          : blockReason === 'exceeds_commission'
+                                            ? 'Imezuiwa (Inazidi Kamisheni)'
+                                            : 'Imezuiwa (Video Pekee)'}
+                                      </span>
+                                    </span>
+                                  )}
                                   <OneUITabButton
                                     pressScale={0.93}
                                     swellScale={1.048}
                                     type="button"
-                                    disabled={actionBusyKey === `wd-${w.id}`}
-                                    onClick={() => setPendingConfirm({ kind: 'withdrawal', row: w })}
-                                    className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                                    disabled={
+                                      actionBusyKey === `wd-${w.id}` ||
+                                      actionBusyKey === `wd-cancel-${w.id}`
+                                    }
+                                    onClick={() =>
+                                      setPendingConfirm({ kind: 'cancel_withdrawal', row: w })
+                                    }
+                                    className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 text-xs font-bold text-rose-700 shadow-xs transition-colors hover:bg-rose-50 disabled:opacity-60"
                                   >
-                                    <CheckCircle2 className="size-4" aria-hidden="true" />
-                                    <span>Thibitisha Malipo (Approve)</span>
+                                    <X className="size-3.5" aria-hidden="true" />
+                                    <span>Ghairi &amp; Rudisha Salio</span>
                                   </OneUITabButton>
-                                ) : (
-                                  <span className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-bold text-rose-700">
-                                    <Lock className="size-3.5" aria-hidden="true" />
-                                    <span>
-                                      {blockReason === 'exceeds_reserved'
-                                        ? 'Imezuiwa (Kamisheni Imejaa)'
-                                        : blockReason === 'exceeds_commission'
-                                          ? 'Imezuiwa (Inazidi Kamisheni)'
-                                          : 'Imezuiwa (Video Pekee)'}
-                                    </span>
-                                  </span>
-                                ))}
+                                </div>
+                              )}
                             </LiveSpringCard>
                           );
                         })}
@@ -6346,7 +6468,9 @@ export function AdminPage({
                 ? actionBusyKey === `deactivate-${pendingConfirm.member.uid}`
                 : pendingConfirm.kind === 'video_access'
                   ? actionBusyKey === `video-access-${pendingConfirm.member.uid}`
-                  : actionBusyKey === `wd-${pendingConfirm.row.id}`;
+                  : pendingConfirm.kind === 'cancel_withdrawal'
+                    ? actionBusyKey === `wd-cancel-${pendingConfirm.row.id}`
+                    : actionBusyKey === `wd-${pendingConfirm.row.id}`;
 
           let title = '';
           let subtitle = '';
@@ -6393,18 +6517,22 @@ export function AdminPage({
               ? `Akaunti hii pekee (@${member.username}, ${formatPhone(member.phone)}) itaruhusiwa kutoa salio la video ili uone makato ya Transaction Fees na risiti yake, bila kuchanganya hesabu kwenye Total Paid za Referral.`
               : `Thibitisha kuzima ruhusa maalum ya kutoa salio la video kwa @${member.username}.`;
             confirmLabel = allow ? 'Ndiyo, Ruhusu Video' : 'Ndiyo, Zima Ruhusa';
+          } else if (pendingConfirm.kind === 'cancel_withdrawal') {
+            const { row } = pendingConfirm;
+            const owner = membersByUid.get(row.userId);
+            isWarningTone = true;
+            title = `Ghairi Ombi #${row.id} na Urudishe ${formatTsh(row.amount)}?`;
+            subtitle = `Ombi hili la ${
+              owner ? `@${owner.username} (${owner.fullName})` : row.userId
+            } litabadilishwa kuwa Imeghairiwa (Cancelled), na salio lote la ${formatTsh(row.amount)} (pamoja na makato ya ${formatTsh(row.fee)}) litarudishwa mara moja kwenye balance yake ili aweze kuanzisha upya ombi halali.`;
+            confirmLabel = `Ndiyo, Ghairi & Rudisha ${formatTsh(row.amount)}`;
           } else {
             const { row } = pendingConfirm;
             const owner = membersByUid.get(row.userId);
-            const isSpecialVideo = row.payoutSource === 'video_special';
             title = `Thibitisha Malipo (Lipa ${formatTsh(row.netAmount)})?`;
             subtitle = `Unakubali ombi #${row.id} kwa ${
               owner ? `@${owner.username} (${owner.fullName})` : row.userId
-            } (${formatPhone(row.phone)})? Kiasi cha kumtumia mteja (Net): ${formatTsh(row.netAmount)} · Transaction Fee (kutoka salio lake): +${formatTsh(row.fee)} · Jumla iliyokatwa kwenye salio: ${formatTsh(row.amount)}.${
-              isSpecialVideo
-                ? ' (Ombi la Special Video Access — halitahesabiwa kwenye Total Paid za Referral.)'
-                : ''
-            }`;
+            } (${formatPhone(row.phone)})? Kiasi cha kumtumia mteja (Net): ${formatTsh(row.netAmount)} · Transaction Fee (kutoka salio lake): +${formatTsh(row.fee)} · Jumla iliyokatwa kwenye salio (itabaki imepungua): ${formatTsh(row.amount)}.`;
             confirmLabel = `Ndiyo, Lipa ${formatTsh(row.netAmount)}`;
           }
 
@@ -6416,6 +6544,8 @@ export function AdminPage({
               await handleAdminDeactivate(pendingConfirm.member);
             } else if (pendingConfirm.kind === 'video_access') {
               await handleAdminToggleVideoAccess(pendingConfirm.member, pendingConfirm.allow);
+            } else if (pendingConfirm.kind === 'cancel_withdrawal') {
+              await handleCancelWithdrawal(pendingConfirm.row);
             } else {
               await handleApproveWithdrawal(pendingConfirm.row);
             }
