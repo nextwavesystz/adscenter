@@ -105,6 +105,7 @@ service cloud.firestore {
           'balance',
           'watchedIds',
           'videoWithdrawAllowed',
+          'activatedAt',
           'createdAt',
           'updatedAt'
         ])
@@ -124,6 +125,7 @@ service cloud.firestore {
         && data.balance is number && data.balance >= 0 && data.balance <= 500000000
         && isValidWatchedIds(data.watchedIds)
         && (!('videoWithdrawAllowed' in data) || data.videoWithdrawAllowed is bool)
+        && (!('activatedAt' in data) || data.activatedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -361,6 +363,7 @@ service cloud.firestore {
         && incoming().profit <= (incoming().watchedIds.size() * 8000)
         && !('lastClaimedCommissionId' in incoming())
         && !('videoWithdrawAllowed' in incoming())
+        && !('activatedAt' in incoming())
         && (!('invitedByCode' in incoming()) || exists(/databases/$(database)/documents/referrals/$(incoming().invitedByCode)))
         && !exists(/databases/$(database)/documents/referrals/$(incoming().username))
         && existsAfter(/databases/$(database)/documents/referrals/$(incoming().username))
@@ -409,7 +412,8 @@ service cloud.firestore {
                 && existsAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId))
                 && getAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId)).data.ownerUid == userId
                 && getAfter(/databases/$(database)/documents/used_orders/$(incoming().lastOrderId)).data.packageId == incoming().packageId
-                && incoming().diff(existing()).affectedKeys().hasOnly(['activationStatus', 'packageId', 'lastOrderId', 'updatedAt'])) ||
+                && (!('activatedAt' in incoming()) || incoming().activatedAt == request.time)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['activationStatus', 'packageId', 'lastOrderId', 'activatedAt', 'updatedAt'])) ||
               // Action 3b: Upgrade to strictly higher tier after payment verification (single-use order lock, downgrade forbidden!)
               (existing().activationStatus == 'active'
                 && incoming().activationStatus == 'active'
@@ -452,7 +456,7 @@ service cloud.firestore {
             ((incoming().activationStatus in ['active', 'unpaid'] || incoming().activationStatus == existing().activationStatus)
               && ((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
                 || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['activationStatus', 'packageId', 'lastOrderId', 'updatedAt'])) ||
+              && incoming().diff(existing()).affectedKeys().hasOnly(['activationStatus', 'packageId', 'lastOrderId', 'activatedAt', 'updatedAt'])) ||
             // Admin Action B: Update member contact details
             (((!('invitedByCode' in existing()) && !('invitedByCode' in incoming()))
                 || ('invitedByCode' in existing() && 'invitedByCode' in incoming() && incoming().invitedByCode == existing().invitedByCode))

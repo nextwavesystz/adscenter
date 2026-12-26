@@ -71,6 +71,7 @@ export interface MemberProfile {
   balance: number;
   watchedIds: number[];
   videoWithdrawAllowed?: boolean;
+  activatedAt?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -370,6 +371,7 @@ function mapUserDocToProfile(uid: string, data: Record<string, unknown>): Member
       ? data.watchedIds.filter((id): id is number => typeof id === 'number')
       : [],
     videoWithdrawAllowed: data.videoWithdrawAllowed === true,
+    activatedAt: data.activatedAt ? timestampToIso(data.activatedAt) : undefined,
     createdAt: timestampToIso(data.createdAt),
     updatedAt: timestampToIso(data.updatedAt ?? data.createdAt),
   };
@@ -1697,6 +1699,7 @@ export function useMemberSession(options?: {
             activationStatus: 'active',
             packageId: paidPkg,
             lastOrderId: effectiveOrderId,
+            activatedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }

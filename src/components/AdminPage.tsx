@@ -389,6 +389,7 @@ function parseMemberDoc(dSnap: QueryDocumentSnapshot<DocumentData>): MemberProfi
       ? d.watchedIds.filter((id): id is number => typeof id === 'number')
       : [],
     videoWithdrawAllowed: d.videoWithdrawAllowed === true,
+    activatedAt: d.activatedAt ? tsToIso(d.activatedAt) : undefined,
     createdAt: tsToIso(d.createdAt),
     updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
   };
@@ -557,6 +558,37 @@ function formatDateTime(iso?: string): string {
     second: '2-digit',
     hour12: false,
   });
+}
+
+function parseSelcomOrderIso(orderId?: string): string | null {
+  if (!orderId) return null;
+  const match = orderId.trim().match(/^AC(\d{13})[A-F0-9]{4,8}$/i);
+  if (!match) return null;
+  const ms = Number(match[1]);
+  const minMs = Date.UTC(2024, 0, 1);
+  const maxMs = Date.now() + 24 * 60 * 60 * 1000;
+  if (!Number.isFinite(ms) || ms < minMs || ms > maxMs) return null;
+  return new Date(ms).toISOString();
+}
+
+function resolveMemberActivationMeta(
+  member: MemberProfile,
+  firstCommIso?: string,
+): { activatedIso: string; activatedExact: boolean } {
+  if (member.activatedAt) {
+    return { activatedIso: member.activatedAt, activatedExact: true };
+  }
+  if (firstCommIso) {
+    return { activatedIso: firstCommIso, activatedExact: true };
+  }
+  const parsedOrderIso = parseSelcomOrderIso(member.lastOrderId);
+  if (parsedOrderIso) {
+    return { activatedIso: parsedOrderIso, activatedExact: true };
+  }
+  return {
+    activatedIso: member.createdAt || new Date().toISOString(),
+    activatedExact: false,
+  };
 }
 
 function formatPhone(msisdn: string): string {
@@ -1860,6 +1892,18 @@ export function AdminPage({
     };
   }, [members, commissions, withdrawals, stats.totalCommissionSum]);
 
+  const firstCommByBuyerUid = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of commissions) {
+      if (!c.buyerUid || !c.createdAt) continue;
+      const prev = map.get(c.buyerUid);
+      if (!prev || new Date(c.createdAt).getTime() < new Date(prev).getTime()) {
+        map.set(c.buyerUid, c.createdAt);
+      }
+    }
+    return map;
+  }, [commissions]);
+
   const todayActiveData = useMemo(() => {
     const todayKey = toEatDateKey(new Date().toISOString());
     const latestActivityByUid = new Map<string, string>();
@@ -1887,6 +1931,9 @@ export function AdminPage({
     const activeRows: Array<{
       member: MemberProfile;
       joinedToday: boolean;
+      activatedToday: boolean;
+      activatedIso: string | null;
+      activatedExact: boolean;
       lastActiveIso: string;
       totalReferralEarned: number;
       owedBalance: number;
@@ -1894,37 +1941,63 @@ export function AdminPage({
     }> = [];
 
     let joinedTodayCount = 0;
-    let activePaidTodayCount = 0;
+    let activatedTodayCount = 0;
+    let activatedTodayFromOldCount = 0;
     let joinedTodayPaidCount = 0;
     let joinedTodayInactiveCount = 0;
+    let activeReturningNotPaidTodayCount = 0;
     let todayPackageRevenue = 0;
 
     for (const m of members) {
       const joinedToday = toEatDateKey(m.createdAt) === todayKey;
+      const isPaid = m.activationStatus === 'active';
+      const activationMeta = isPaid
+        ? resolveMemberActivationMeta(m, firstCommByBuyerUid.get(m.uid))
+        : null;
+      const activatedToday =
+        isPaid && activationMeta !== null && toEatDateKey(activationMeta.activatedIso) === todayKey;
+
       bumpActivity(m.uid, m.createdAt);
       bumpActivity(m.uid, m.updatedAt);
+      if (activationMeta) {
+        bumpActivity(m.uid, activationMeta.activatedIso);
+      }
 
       const lastActiveIso = latestActivityByUid.get(m.uid);
-      if (!joinedToday && !lastActiveIso) continue;
+      if (!joinedToday && !activatedToday && !lastActiveIso) continue;
 
       if (joinedToday) {
         joinedTodayCount += 1;
-        if (m.activationStatus === 'active') {
+        if (isPaid) {
           joinedTodayPaidCount += 1;
-          todayPackageRevenue += getPackageById(m.packageId).priceTsh;
         } else {
           joinedTodayInactiveCount += 1;
         }
       }
-      if (m.activationStatus === 'active') {
-        activePaidTodayCount += 1;
+
+      if (activatedToday) {
+        activatedTodayCount += 1;
+        todayPackageRevenue += getPackageById(m.packageId).priceTsh;
+        if (!joinedToday) {
+          activatedTodayFromOldCount += 1;
+        }
+      } else if (isPaid && lastActiveIso) {
+        activeReturningNotPaidTodayCount += 1;
       }
 
       const refRow = referralByUid.get(m.uid);
       activeRows.push({
         member: m,
         joinedToday,
-        lastActiveIso: lastActiveIso || m.updatedAt || m.createdAt || new Date().toISOString(),
+        activatedToday,
+        activatedIso: activationMeta?.activatedIso ?? null,
+        activatedExact: activationMeta?.activatedExact ?? false,
+        lastActiveIso:
+          lastActiveIso ||
+          activationMeta?.activatedIso ||
+          m.updatedAt ||
+          m.createdAt ||
+          new Date().toISOString(),
         totalReferralEarned: refRow?.totalReferralEarned ?? m.commissionEarned,
         owedBalance: refRow?.owedBalance ?? (payableCommissionByUid.get(m.uid) ?? 0),
         directInviteCount: refRow?.directInviteCount ?? 0,
@@ -1940,12 +2013,21 @@ export function AdminPage({
       rows: activeRows,
       activeTodayCount: activeRows.length,
       joinedTodayCount,
-      activePaidTodayCount,
+      activatedTodayCount,
+      activatedTodayFromOldCount,
+      activeReturningNotPaidTodayCount,
       joinedTodayPaidCount,
       joinedTodayInactiveCount,
       todayPackageRevenue,
     };
-  }, [members, withdrawals, commissions, referralBalanceData.rows, payableCommissionByUid]);
+  }, [
+    members,
+    withdrawals,
+    commissions,
+    firstCommByBuyerUid,
+    referralBalanceData.rows,
+    payableCommissionByUid,
+  ]);
 
   const systemEarningsData = useMemo(() => {
     const todayKey = toEatDateKey(new Date().toISOString());
@@ -2003,7 +2085,8 @@ export function AdminPage({
       totalSystemEarnings += bucket.systemEarningPerMember;
       totalCommissionPool += bucket.commissionPoolPerMember;
 
-      if (toEatDateKey(m.createdAt) === todayKey) {
+      const actMeta = resolveMemberActivationMeta(m, firstCommByBuyerUid.get(m.uid));
+      if (toEatDateKey(actMeta.activatedIso) === todayKey) {
         todaySystemEarnings += bucket.systemEarningPerMember;
       }
 
@@ -2030,7 +2113,12 @@ export function AdminPage({
       todaySystemEarnings,
       actualNetAfterCommissions,
     };
-  }, [members, stats.totalPackageRevenue, referralBalanceData.totalReferralCommissions]);
+  }, [
+    members,
+    firstCommByBuyerUid,
+    stats.totalPackageRevenue,
+    referralBalanceData.totalReferralCommissions,
+  ]);
 
   const filterReferralRows = useCallback(
     (queryStr: string) => {
@@ -2407,6 +2495,7 @@ export function AdminPage({
         activationStatus: 'active',
         packageId: targetPkg,
         lastOrderId: orderId,
+        ...(!isAlreadyActive ? { activatedAt: serverTimestamp() } : {}),
         updatedAt: serverTimestamp(),
       });
 
@@ -2493,6 +2582,7 @@ export function AdminPage({
                 activationStatus: 'active',
                 packageId: targetPkg,
                 lastOrderId: orderId,
+                ...(!isAlreadyActive ? { activatedAt: nowIso } : {}),
                 updatedAt: nowIso,
               }
             : item,
@@ -2518,6 +2608,7 @@ export function AdminPage({
                 activationStatus: 'active' as const,
                 packageId: targetPkg,
                 lastOrderId: orderId,
+                ...(!isAlreadyActive ? { activatedAt: nowIso } : {}),
                 updatedAt: nowIso,
               }
             : item,
@@ -4541,7 +4632,7 @@ export function AdminPage({
                       { id: 'commissions', label: `Kamisheni (${commissions.length})` },
                       {
                         id: 'today_paid',
-                        label: `Today Active (${todayActiveData.activePaidTodayCount})`,
+                        label: `Active Leo (${todayActiveData.activatedTodayCount})`,
                       },
                       {
                         id: 'today_inactive',
@@ -5764,19 +5855,31 @@ export function AdminPage({
                 {(activeTab === 'today_active' ||
                   activeTab === 'today_paid' ||
                   activeTab === 'today_inactive') && (() => {
-                  const filteredTodayRows = todayActiveData.rows.filter((entry) => {
-                    if (todayFilter === 'joined_today' && !entry.joinedToday) return false;
-                    if (todayFilter === 'paid_today' && entry.member.activationStatus !== 'active') {
-                      return false;
-                    }
-                    if (
-                      todayFilter === 'inactive_today' &&
-                      (!entry.joinedToday || entry.member.activationStatus === 'active')
-                    ) {
-                      return false;
-                    }
-                    return matchesMemberQuery(entry.member, searchQuery);
-                  });
+                  const filteredTodayRows = todayActiveData.rows
+                    .filter((entry) => {
+                      if (todayFilter === 'joined_today' && !entry.joinedToday) return false;
+                      if (todayFilter === 'paid_today' && !entry.activatedToday) {
+                        return false;
+                      }
+                      if (
+                        todayFilter === 'inactive_today' &&
+                        (!entry.joinedToday || entry.member.activationStatus === 'active')
+                      ) {
+                        return false;
+                      }
+                      return matchesMemberQuery(entry.member, searchQuery);
+                    })
+                    .sort((a, b) => {
+                      if (todayFilter === 'paid_today') {
+                        return (
+                          new Date(b.activatedIso || b.lastActiveIso).getTime() -
+                          new Date(a.activatedIso || a.lastActiveIso).getTime()
+                        );
+                      }
+                      return (
+                        new Date(b.lastActiveIso).getTime() - new Date(a.lastActiveIso).getTime()
+                      );
+                    });
 
                   return (
                     <motion.div
@@ -5796,20 +5899,22 @@ export function AdminPage({
                             {todayActiveData.joinedTodayCount}
                           </p>
                           <p className="mt-0.5 text-[11px] text-sky-900/80">
-                            Wote waliojisajili leo · Paid: {todayActiveData.joinedTodayPaidCount} (
-                            {formatTsh(todayActiveData.todayPackageRevenue)})
+                            Wapya Paid: {todayActiveData.joinedTodayPaidCount} · Inactive:{' '}
+                            {todayActiveData.joinedTodayInactiveCount}
                           </p>
                         </LiveSpringCard>
 
                         <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-emerald-800">
-                            Today Active (Waliolipia)
+                            Active Leo (Waliolipa Leo)
                           </p>
                           <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
-                            {todayActiveData.activePaidTodayCount}
+                            {todayActiveData.activatedTodayCount}
                           </p>
                           <p className="mt-0.5 text-[11px] text-emerald-800/80">
-                            Waliolipia na walio active leo (Joined leo: {todayActiveData.joinedTodayPaidCount})
+                            Mapato leo: {formatTsh(todayActiveData.todayPackageRevenue)} · Wapya:{' '}
+                            {todayActiveData.joinedTodayPaidCount} · Wa zamani:{' '}
+                            {todayActiveData.activatedTodayFromOldCount}
                           </p>
                         </LiveSpringCard>
 
@@ -5827,13 +5932,14 @@ export function AdminPage({
 
                         <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5">
                           <p className="text-[11px] font-semibold text-slate-500">
-                            Wote Walioonekana Leo (EAT)
+                            Walioonekana Leo (EAT)
                           </p>
                           <p className="mt-1 font-mono text-xl font-extrabold text-[#0A192F] tabular-nums">
                             {todayActiveData.activeTodayCount}
                           </p>
                           <p className="mt-0.5 text-[11px] text-slate-500">
-                            Registered + Active wa zamani walioingia leo
+                            Waliolipa leo: {todayActiveData.activatedTodayCount} · Active wa zamani walioingia tu:{' '}
+                            {todayActiveData.activeReturningNotPaidTodayCount}
                           </p>
                         </LiveSpringCard>
                       </div>
@@ -5847,7 +5953,7 @@ export function AdminPage({
                             },
                             {
                               id: 'paid_today',
-                              label: `Today Active (${todayActiveData.activePaidTodayCount})`,
+                              label: `Active Leo (${todayActiveData.activatedTodayCount})`,
                             },
                             {
                               id: 'inactive_today',
@@ -5855,7 +5961,7 @@ export function AdminPage({
                             },
                             {
                               id: 'all_active',
-                              label: `Wote Active Leo (${todayActiveData.activeTodayCount})`,
+                              label: `Wote Walioonekana (${todayActiveData.activeTodayCount})`,
                             },
                           ] as const
                         ).map((f) => (
@@ -5943,11 +6049,15 @@ export function AdminPage({
                                         ? `Active · ${pkg.name}`
                                         : `Inactive (Hajalipia) · ${pkg.name}`}
                                     </span>
-                                    {entry.joinedToday && (
+                                    {entry.joinedToday ? (
                                       <span className="rounded-lg bg-sky-100 px-2 py-0.5 text-[11px] font-bold text-sky-900">
                                         Amejoin Leo
                                       </span>
-                                    )}
+                                    ) : entry.activatedToday ? (
+                                      <span className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                                        Wa Zamani · Amelipa Leo
+                                      </span>
+                                    ) : null}
                                   </div>
 
                                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
@@ -5981,12 +6091,19 @@ export function AdminPage({
                                         <span>{copiedKey === `today-phone-${m.uid}` ? 'Copied' : 'Copy'}</span>
                                       </button>
                                     </span>
-                                    <span className="font-mono font-bold text-[#0A192F]">
-                                      Amejoin: {formatDateTime(m.createdAt)}
+                                    <span className="font-mono font-semibold text-slate-700">
+                                      Date Joined: {formatDateTime(m.createdAt)}
                                     </span>
-                                    <span className="font-mono text-[11px] text-sky-900">
-                                      Active ya Mwisho: {formatDateTime(entry.lastActiveIso)}
-                                    </span>
+                                    {isPaid && entry.activatedIso ? (
+                                      <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
+                                        Date Activated: {formatDateTime(entry.activatedIso)}
+                                        {!entry.activatedExact ? ' (kadirio)' : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="font-mono text-[11px] font-semibold text-amber-800">
+                                        Date Activated: Haja-activate
+                                      </span>
+                                    )}
                                   </div>
 
                                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
@@ -6861,7 +6978,9 @@ export function AdminPage({
                         {formatTsh(systemEarningsData.todaySystemEarnings)}
                       </p>
                       <p className="mt-0.5 text-[11px] text-slate-500">
-                        Waliojoin & kulipa leo: {todayActiveData.joinedTodayPaidCount}
+                        Waliolipa leo: {todayActiveData.activatedTodayCount} (Wapya:{' '}
+                        {todayActiveData.joinedTodayPaidCount} · Wa zamani:{' '}
+                        {todayActiveData.activatedTodayFromOldCount})
                       </p>
                     </LiveSpringCard>
 

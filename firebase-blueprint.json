@@ -89,6 +89,11 @@
           "type": "boolean",
           "description": "Admin-only special flag allowing video wallet balance withdrawals for testing without affecting referral payout totals."
         },
+        "activatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account was activated (paid)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
