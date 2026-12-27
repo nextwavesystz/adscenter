@@ -432,7 +432,7 @@ service cloud.firestore {
                 && (incoming().profit - existing().profit) <= 8000
                 && (incoming().balance - existing().balance) == (incoming().profit - existing().profit)
                 && incoming().balance <= incoming().profit
-                && incoming().watchedIds.size() >= existing().watchedIds.size()
+                && incoming().watchedIds.size() == (existing().watchedIds.size() + 1)
                 && incoming().diff(existing()).affectedKeys().hasOnly(['profit', 'balance', 'watchedIds', 'updatedAt'])) ||
               // Action 5: Deduct balance on withdrawal request
               (incoming().balance <= existing().balance

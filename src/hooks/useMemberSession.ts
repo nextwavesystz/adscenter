@@ -1798,10 +1798,11 @@ export function useMemberSession(options?: {
       if (safeAmount <= 0) return;
 
       if (auth.currentUser && profile) {
+        if (profile.watchedIds.includes(videoId) || profile.watchedIds.length >= 100) {
+          return;
+        }
         const userPath = `users/${auth.currentUser.uid}`;
-        const nextWatched = profile.watchedIds.includes(videoId)
-          ? profile.watchedIds
-          : [...profile.watchedIds, videoId].slice(0, 100);
+        const nextWatched = [...profile.watchedIds, videoId];
         try {
           await updateDoc(doc(db, 'users', auth.currentUser.uid), {
             profit: profile.profit + safeAmount,
@@ -1823,14 +1824,17 @@ export function useMemberSession(options?: {
         return;
       }
 
-      setGuestWallet((prev) => ({
-        ...prev,
-        profit: prev.profit + safeAmount,
-        balance: prev.balance + safeAmount,
-        watchedIds: prev.watchedIds.includes(videoId)
-          ? prev.watchedIds
-          : [...prev.watchedIds, videoId],
-      }));
+      setGuestWallet((prev) => {
+        if (prev.watchedIds.includes(videoId) || prev.watchedIds.length >= 100) {
+          return prev;
+        }
+        return {
+          ...prev,
+          profit: prev.profit + safeAmount,
+          balance: prev.balance + safeAmount,
+          watchedIds: [...prev.watchedIds, videoId],
+        };
+      });
     },
     [isImpersonating, profile],
   );

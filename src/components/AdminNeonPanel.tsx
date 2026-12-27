@@ -51,6 +51,14 @@ interface NeonStatusResponse {
   error?: string;
 }
 
+interface NeonApiHealthResponse {
+  ok: boolean;
+  connected?: boolean;
+  initialized?: boolean;
+  schemaReady?: boolean;
+  error?: string;
+}
+
 const FIRESTORE_PAGE_SIZE = 400;
 const FIRESTORE_MAX_PAGES = 100; // Up to 40,000 docs per collection safely
 const NEON_IMPORT_CHUNK_SIZE = 50;
@@ -266,6 +274,7 @@ export function AdminNeonPanel({
   onNotify,
 }: AdminNeonPanelProps) {
   const [status, setStatus] = useState<NeonStatusResponse | null>(null);
+  const [apiHealth, setApiHealth] = useState<NeonApiHealthResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [initializing, setInitializing] = useState(false);
   const [migrating, setMigrating] = useState(false);
@@ -278,11 +287,22 @@ export function AdminNeonPanel({
   const fetchStatus = useCallback(async () => {
     setLoadingStatus(true);
     try {
-      const res = await fetch('/api/admin/neon-status', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      const data = (await res.json().catch(() => null)) as NeonStatusResponse | null;
+      const [statusRes, healthRes] = await Promise.all([
+        fetch('/api/admin/neon-status', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+        fetch('/api/db/health', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }).catch(() => null),
+      ]);
+      const data = (await statusRes.json().catch(() => null)) as NeonStatusResponse | null;
       if (data) setStatus(data);
+      if (healthRes) {
+        const hData = (await healthRes.json().catch(() => null)) as NeonApiHealthResponse | null;
+        if (hData) setApiHealth(hData);
+      } else {
+        setApiHealth(null);
+      }
     } catch {
       onNotify('err', 'Imeshindwa kukagua hali ya Neon PostgreSQL.');
     } finally {
@@ -755,6 +775,23 @@ export function AdminNeonPanel({
                   </span>
                 ))}
               </div>
+            )}
+            {apiHealth && (
+              <p
+                className={`mt-2 rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                  apiHealth.ok && apiHealth.schemaReady
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : apiHealth.ok
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-rose-200 bg-rose-50 text-rose-800'
+                }`}
+              >
+                {apiHealth.ok && apiHealth.schemaReady
+                  ? 'Neon API Tayari: Seva ya /api/db/* na safu za kuingia (login) zimeunganishwa kikamilifu.'
+                  : apiHealth.ok
+                    ? 'Neon API imeunganishwa — bonyeza "1. Unda Meza (Auto)" mara moja kuongeza safu za kuingia (password_salt/password_hash).'
+                    : `Neon API bado haijawa tayari: ${apiHealth.error || 'Kagua deployment kwenye Vercel.'}`}
+              </p>
             )}
           </div>
         )}

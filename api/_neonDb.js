@@ -34,6 +34,8 @@ const SCHEMA_STATEMENTS = [
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_salt TEXT`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
   `CREATE INDEX IF NOT EXISTS idx_users_activation_status ON users (activation_status)`,
   `CREATE INDEX IF NOT EXISTS idx_users_created_at ON users (created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone)`,
@@ -137,7 +139,7 @@ export function isNeonConfigured() {
   return Boolean(getDatabaseUrl());
 }
 
-function getSqlClient() {
+export function getSqlClient() {
   const url = getDatabaseUrl();
   if (!url) {
     throw new Error('DATABASE_URL haijawekwa kwenye server/Vercel.');

@@ -121,8 +121,11 @@ interface AdminWithdrawalRow {
 interface ReferralBalanceRow {
   member: MemberProfile;
   totalReferralEarned: number;
+  ledgerSum: number;
   totalPaid: number;
+  pendingReserved: number;
   owedBalance: number;
+  currentBalance: number;
   pendingPayableSum: number;
   directInviteCount: number;
   activeDirectCount: number;
@@ -1777,12 +1780,14 @@ export function AdminPage({
     }
 
     const approvedPaidByUid = new Map<string, number>();
+    const pendingReservedByUid = new Map<string, number>();
     const pendingByUid = new Map<string, AdminWithdrawalRow[]>();
     for (const w of withdrawals) {
       if (w.payoutSource === 'video_special') continue;
       if (w.status === 'approved') {
         approvedPaidByUid.set(w.userId, (approvedPaidByUid.get(w.userId) ?? 0) + w.amount);
-      } else {
+      } else if (w.status === 'pending') {
+        pendingReservedByUid.set(w.userId, (pendingReservedByUid.get(w.userId) ?? 0) + w.amount);
         const list = pendingByUid.get(w.userId) ?? [];
         list.push(w);
         pendingByUid.set(w.userId, list);
@@ -1790,9 +1795,11 @@ export function AdminPage({
     }
 
     const rows: ReferralBalanceRow[] = [];
+    const byUid = new Map<string, ReferralBalanceRow>();
     let totalEarnedAcrossMembers = 0;
     let totalPaid = 0;
     let totalOwed = 0;
+    let totalCurrentBalance = 0;
     let totalPendingRequested = 0;
     let earnersCount = 0;
     let owedCount = 0;
@@ -1812,10 +1819,14 @@ export function AdminPage({
       }
 
       const ledgerSum = commSumByUid.get(m.uid) ?? 0;
-      const totalReferralEarned = Math.max(m.commissionEarned, ledgerSum);
+      // Single stable source of truth: m.commissionEarned (enforced by Firestore withdrawals & Admin approval).
+      // Ledger differences are shown separately as a diagnostic label instead of making the balance jump.
+      const totalReferralEarned = Math.max(0, m.commissionEarned);
       const rawApproved = approvedPaidByUid.get(m.uid) ?? 0;
+      const rawPending = pendingReservedByUid.get(m.uid) ?? 0;
       const paidForUser = totalReferralEarned > 0 ? Math.min(totalReferralEarned, rawApproved) : 0;
       const owedBalance = Math.max(0, totalReferralEarned - rawApproved);
+      const currentBalance = Math.max(0, owedBalance - rawPending);
 
       let remainingAllowance = owedBalance;
       let pendingPayableSum = 0;
@@ -1843,29 +1854,39 @@ export function AdminPage({
         totalEarnedAcrossMembers += totalReferralEarned;
         totalPaid += paidForUser;
         totalOwed += owedBalance;
+        totalCurrentBalance += currentBalance;
         totalPendingRequested += pendingPayableSum;
       }
-      if (owedBalance > 0) owedCount += 1;
+      if (currentBalance > 0 || owedBalance > 0) owedCount += 1;
       if (paidForUser > 0) paidCount += 1;
 
-      if (totalReferralEarned > 0 || direct.total > 0 || commissionTxCount > 0) {
+      const rowItem: ReferralBalanceRow = {
+        member: m,
+        totalReferralEarned,
+        ledgerSum,
+        totalPaid: paidForUser,
+        pendingReserved: pendingPayableSum,
+        owedBalance,
+        currentBalance,
+        pendingPayableSum,
+        directInviteCount: direct.total,
+        activeDirectCount: direct.active,
+        teamInviteCount: 0,
+        teamActiveCount: 0,
+        commissionTxCount,
+      };
+      byUid.set(m.uid, rowItem);
+
+      if (totalReferralEarned > 0 || ledgerSum > 0 || direct.total > 0 || commissionTxCount > 0) {
         const teamStats = getSubtreeStats(m.username, m.uid);
-        rows.push({
-          member: m,
-          totalReferralEarned,
-          totalPaid: paidForUser,
-          owedBalance,
-          pendingPayableSum,
-          directInviteCount: direct.total,
-          activeDirectCount: direct.active,
-          teamInviteCount: teamStats.total,
-          teamActiveCount: teamStats.active,
-          commissionTxCount,
-        });
+        rowItem.teamInviteCount = teamStats.total;
+        rowItem.teamActiveCount = teamStats.active;
+        rows.push(rowItem);
       }
     }
 
     rows.sort((a, b) => {
+      if (b.currentBalance !== a.currentBalance) return b.currentBalance - a.currentBalance;
       if (b.owedBalance !== a.owedBalance) return b.owedBalance - a.owedBalance;
       if (b.totalReferralEarned !== a.totalReferralEarned) {
         return b.totalReferralEarned - a.totalReferralEarned;
@@ -1873,14 +1894,16 @@ export function AdminPage({
       return b.directInviteCount - a.directInviteCount;
     });
 
-    const totalReferralCommissions = Math.max(stats.totalCommissionSum, totalEarnedAcrossMembers);
-    const totalOwedAdjusted = Math.max(totalOwed, totalReferralCommissions - totalPaid);
+    const totalReferralCommissions = totalEarnedAcrossMembers;
+    const totalOwedAdjusted = Math.max(0, totalOwed);
 
     return {
       rows,
+      byUid,
       totalReferralCommissions,
       totalPaid,
       totalOwed: totalOwedAdjusted,
+      totalCurrentBalance,
       totalPendingRequested,
       earnersCount,
       owedCount,
@@ -1890,7 +1913,7 @@ export function AdminPage({
       invitedActiveCount,
       invitedRevenueSum,
     };
-  }, [members, commissions, withdrawals, stats.totalCommissionSum]);
+  }, [members, commissions, withdrawals]);
 
   const firstCommByBuyerUid = useMemo(() => {
     const map = new Map<string, string>();
@@ -1936,7 +1959,10 @@ export function AdminPage({
       activatedExact: boolean;
       lastActiveIso: string;
       totalReferralEarned: number;
+      totalPaid: number;
+      pendingReserved: number;
       owedBalance: number;
+      currentBalance: number;
       directInviteCount: number;
     }> = [];
 
@@ -1985,7 +2011,7 @@ export function AdminPage({
         activeReturningNotPaidTodayCount += 1;
       }
 
-      const refRow = referralByUid.get(m.uid);
+      const refRow = referralByUid.get(m.uid) ?? referralBalanceData.byUid.get(m.uid);
       activeRows.push({
         member: m,
         joinedToday,
@@ -1999,7 +2025,10 @@ export function AdminPage({
           m.createdAt ||
           new Date().toISOString(),
         totalReferralEarned: refRow?.totalReferralEarned ?? m.commissionEarned,
+        totalPaid: refRow?.totalPaid ?? 0,
+        pendingReserved: refRow?.pendingReserved ?? 0,
         owedBalance: refRow?.owedBalance ?? (payableCommissionByUid.get(m.uid) ?? 0),
+        currentBalance: refRow?.currentBalance ?? (payableCommissionByUid.get(m.uid) ?? 0),
         directInviteCount: refRow?.directInviteCount ?? 0,
       });
     }
@@ -2026,6 +2055,7 @@ export function AdminPage({
     commissions,
     firstCommByBuyerUid,
     referralBalanceData.rows,
+    referralBalanceData.byUid,
     payableCommissionByUid,
   ]);
 
@@ -4570,14 +4600,14 @@ export function AdminPage({
                 className="rounded-[22px] border border-[#DCE5F4] bg-white p-4 text-left shadow-xs transition-colors hover:border-emerald-400"
               >
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                  <span>Referral Balances</span>
+                  <span>Referral Current Balance</span>
                   <Wallet className="size-4 text-emerald-600" aria-hidden="true" />
                 </div>
                 <p className="mt-2 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
-                  {formatTsh(referralBalanceData.totalOwed)}
+                  {formatTsh(referralBalanceData.totalCurrentBalance)}
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Paid: {formatTsh(referralBalanceData.totalPaid)} · Jumla: {formatTsh(referralBalanceData.totalReferralCommissions)}
+                  Pending: {formatTsh(referralBalanceData.totalPendingRequested)} · Paid: {formatTsh(referralBalanceData.totalPaid)}
                 </p>
               </OneUITabButton>
 
@@ -4724,6 +4754,12 @@ export function AdminPage({
                       ))}
                     </div>
 
+                    {firestoreQuotaExceeded && (
+                      <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                        Kikomo cha Firestore kwa leo kimefikiwa — baadhi ya malipo/kamisheni zinaonyesha nakala ya cache. Hakikisha unatumia button ya Neon kukagua data halisi.
+                      </p>
+                    )}
+
                     {filteredMembers.length === 0 ? (
                       <p className="py-10 text-center text-xs text-slate-500">
                         Hakuna mwanachama aliyepatikana.
@@ -4836,7 +4872,57 @@ export function AdminPage({
                                       <Clock3 className="size-3.5 text-slate-400" aria-hidden="true" />
                                       Amejoin: {formatDateTime(m.createdAt)}
                                     </span>
-                                    <span>Referral: {formatTsh(m.commissionEarned)}</span>
+                                    {(() => {
+                                      const refInfo = referralBalanceData.byUid.get(m.uid);
+                                      const totalRef = refInfo?.totalReferralEarned ?? Math.max(0, m.commissionEarned);
+                                      const paidRef = refInfo?.totalPaid ?? 0;
+                                      const pendingRef = refInfo?.pendingReserved ?? 0;
+                                      const currentRef = refInfo?.currentBalance ?? Math.max(0, totalRef - paidRef - pendingRef);
+                                      const ledgerSum = refInfo?.ledgerSum ?? 0;
+                                      const hasLedgerDiff =
+                                        commissions.length > 0 &&
+                                        ledgerSum > 0 &&
+                                        ledgerSum !== totalRef;
+
+                                      return (
+                                        <div className="mt-1.5 flex w-full flex-wrap items-center gap-2 rounded-xl border border-[#DCE5F4] bg-white px-2.5 py-1.5">
+                                          <span className="text-[11px] font-semibold text-slate-600">
+                                            Total Ref:{' '}
+                                            <span className="font-mono font-bold text-[#0A192F] tabular-nums">
+                                              {formatTsh(totalRef)}
+                                            </span>
+                                          </span>
+                                          <span className="text-[11px] font-semibold text-emerald-700">
+                                            Paid:{' '}
+                                            <span className="font-mono font-bold tabular-nums">
+                                              {formatTsh(paidRef)}
+                                            </span>
+                                          </span>
+                                          {pendingRef > 0 && (
+                                            <span className="text-[11px] font-semibold text-amber-800">
+                                              Pending:{' '}
+                                              <span className="font-mono font-bold tabular-nums">
+                                                {formatTsh(pendingRef)}
+                                              </span>
+                                            </span>
+                                          )}
+                                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-extrabold text-emerald-900">
+                                            Referral Current Balance:{' '}
+                                            <span className="font-mono tabular-nums">
+                                              {formatTsh(currentRef)}
+                                            </span>
+                                          </span>
+                                          {hasLedgerDiff && (
+                                            <span
+                                              title="Jumla ya rekodi kwenye meza ya kamisheni ni tofauti na commissionEarned ya akaunti."
+                                              className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600"
+                                            >
+                                              Ledger: {formatTsh(ledgerSum)}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
                                     {m.balance > m.profit && (
                                       <button
                                         type="button"
@@ -5679,13 +5765,13 @@ export function AdminPage({
 
                         <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
                           <p className="text-[11px] font-semibold text-amber-900">
-                            Referral Balances
+                            Referral Current Balance
                           </p>
                           <p className="mt-1 font-mono text-xl font-extrabold text-amber-800 tabular-nums">
-                            {formatTsh(referralBalanceData.totalOwed)}
+                            {formatTsh(referralBalanceData.totalCurrentBalance)}
                           </p>
                           <p className="mt-0.5 text-[11px] text-amber-900/80">
-                            Bado hazijatolewa · Pending:{' '}
+                            Baada ya Paid &amp; Pending · Pending:{' '}
                             {formatTsh(referralBalanceData.totalPendingRequested)}
                           </p>
                         </LiveSpringCard>
@@ -5843,7 +5929,7 @@ export function AdminPage({
                                 </div>
                               </div>
 
-                              <div className="grid shrink-0 grid-cols-3 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right">
+                              <div className="grid shrink-0 grid-cols-2 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right sm:grid-cols-4">
                                 <div>
                                   <p className="text-[10px] font-semibold text-slate-500">
                                     Total Referral
@@ -5851,6 +5937,11 @@ export function AdminPage({
                                   <p className="font-mono text-xs font-bold text-[#0A192F] tabular-nums">
                                     {formatTsh(row.totalReferralEarned)}
                                   </p>
+                                  {commissions.length > 0 && row.ledgerSum > 0 && row.ledgerSum !== row.totalReferralEarned && (
+                                    <p className="font-mono text-[10px] text-slate-400">
+                                      Ledger: {formatTsh(row.ledgerSum)}
+                                    </p>
+                                  )}
                                 </div>
                                 <div>
                                   <p className="text-[10px] font-semibold text-emerald-700">
@@ -5861,11 +5952,19 @@ export function AdminPage({
                                   </p>
                                 </div>
                                 <div>
+                                  <p className="text-[10px] font-semibold text-sky-700">
+                                    Pending
+                                  </p>
+                                  <p className="font-mono text-xs font-bold text-sky-700 tabular-nums">
+                                    {formatTsh(row.pendingReserved)}
+                                  </p>
+                                </div>
+                                <div>
                                   <p className="text-[10px] font-semibold text-amber-800">
-                                    Referral Balance
+                                    Referral Current Balance
                                   </p>
                                   <p className="font-mono text-xs font-extrabold text-amber-700 tabular-nums">
-                                    {formatTsh(row.owedBalance)}
+                                    {formatTsh(row.currentBalance)}
                                   </p>
                                 </div>
                               </div>
@@ -6142,7 +6241,7 @@ export function AdminPage({
                                   </div>
                                 </div>
 
-                                <div className="grid shrink-0 grid-cols-2 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right">
+                                <div className="grid shrink-0 grid-cols-3 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right">
                                   <div>
                                     <p className="text-[10px] font-semibold text-slate-500">
                                       Total Referral
@@ -6152,11 +6251,20 @@ export function AdminPage({
                                     </p>
                                   </div>
                                   <div>
+                                    <p className="text-[10px] font-semibold text-emerald-700">
+                                      Paid / Pending
+                                    </p>
+                                    <p className="font-mono text-[11px] font-bold text-emerald-700 tabular-nums">
+                                      {formatTsh(entry.totalPaid)}
+                                      {entry.pendingReserved > 0 ? ` / ${formatTsh(entry.pendingReserved)}` : ''}
+                                    </p>
+                                  </div>
+                                  <div>
                                     <p className="text-[10px] font-semibold text-amber-800">
-                                      Referral Balance
+                                      Referral Current Balance
                                     </p>
                                     <p className="font-mono text-xs font-extrabold text-amber-700 tabular-nums">
-                                      {formatTsh(entry.owedBalance)}
+                                      {formatTsh(entry.currentBalance)}
                                     </p>
                                   </div>
                                 </div>
@@ -6734,13 +6842,13 @@ export function AdminPage({
 
                   <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
                     <p className="text-[11px] font-semibold text-amber-900">
-                      Referral Balances
+                      Referral Current Balance
                     </p>
                     <p className="mt-1 font-mono text-xl font-extrabold text-amber-800 tabular-nums">
-                      {formatTsh(referralBalanceData.totalOwed)}
+                      {formatTsh(referralBalanceData.totalCurrentBalance)}
                     </p>
                     <p className="mt-0.5 text-[11px] text-amber-900/80">
-                      Bado hazijatolewa · Pending: {formatTsh(referralBalanceData.totalPendingRequested)}
+                      Baada ya Paid &amp; Pending · Pending: {formatTsh(referralBalanceData.totalPendingRequested)}
                     </p>
                   </LiveSpringCard>
 
@@ -6883,7 +6991,7 @@ export function AdminPage({
                             </p>
                           </div>
 
-                          <div className="grid shrink-0 grid-cols-3 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right">
+                          <div className="grid shrink-0 grid-cols-2 gap-2.5 rounded-xl border border-[#DCE5F4] bg-white px-3 py-2 text-right sm:grid-cols-4">
                             <div>
                               <p className="text-[10px] font-semibold text-slate-500">
                                 Total Referral
@@ -6891,6 +6999,11 @@ export function AdminPage({
                               <p className="font-mono text-xs font-bold text-[#0A192F] tabular-nums">
                                 {formatTsh(row.totalReferralEarned)}
                               </p>
+                              {commissions.length > 0 && row.ledgerSum > 0 && row.ledgerSum !== row.totalReferralEarned && (
+                                <p className="font-mono text-[10px] text-slate-400">
+                                  Ledger: {formatTsh(row.ledgerSum)}
+                                </p>
+                              )}
                             </div>
                             <div>
                               <p className="text-[10px] font-semibold text-emerald-700">
@@ -6901,11 +7014,19 @@ export function AdminPage({
                               </p>
                             </div>
                             <div>
+                              <p className="text-[10px] font-semibold text-sky-700">
+                                Pending
+                              </p>
+                              <p className="font-mono text-xs font-bold text-sky-700 tabular-nums">
+                                {formatTsh(row.pendingReserved)}
+                              </p>
+                            </div>
+                            <div>
                               <p className="text-[10px] font-semibold text-amber-800">
-                                Referral Balance
+                                Referral Current Balance
                               </p>
                               <p className="font-mono text-xs font-extrabold text-amber-700 tabular-nums">
-                                {formatTsh(row.owedBalance)}
+                                {formatTsh(row.currentBalance)}
                               </p>
                             </div>
                           </div>

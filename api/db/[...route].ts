@@ -1,0 +1,102 @@
+import type { IncomingMessage, ServerResponse } from 'http';
+import {
+  handleDbAdminActivate,
+  handleDbAdminClawback,
+  handleDbAdminDeactivate,
+  handleDbAdminDeleteMember,
+  handleDbAdminOverview,
+  handleDbAdminReassignSponsor,
+  handleDbAdminRepairBalance,
+  handleDbAdminWithdrawalDecision,
+  handleDbCheckReferral,
+  handleDbClaimCommission,
+  handleDbFirebaseExchange,
+  handleDbHealth,
+  handleDbLogin,
+  handleDbMemberActivate,
+  handleDbMemberProfile,
+  handleDbMemberWithdraw,
+  handleDbPublicPayouts,
+  handleDbRegister,
+  handleDbVideoReward,
+} from '../_neonApi.js';
+
+type VercelRequest = IncomingMessage & {
+  method?: string;
+  query?: Record<string, string | string[] | undefined>;
+  body?: unknown;
+};
+
+type VercelResponse = ServerResponse & {
+  status: (code: number) => VercelResponse;
+  json: (payload: unknown) => void;
+  send: (body: Buffer | string) => void;
+};
+
+function getDbRoute(req: VercelRequest): string {
+  const q = req.query?.route;
+  if (typeof q === 'string' && q.trim()) return q.trim();
+  if (Array.isArray(q) && q.length > 0) return q.join('/').trim();
+
+  try {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    return pathname.replace(/^\/api\/db\/?/, '').replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  try {
+    const route = getDbRoute(req);
+    switch (route) {
+      case 'health':
+        return await handleDbHealth(req, res);
+      case 'public/payouts':
+        return await handleDbPublicPayouts(req, res);
+      case 'public/check-referral':
+        return await handleDbCheckReferral(req, res);
+      case 'auth/firebase-exchange':
+        return await handleDbFirebaseExchange(req, res);
+      case 'auth/register':
+        return await handleDbRegister(req, res);
+      case 'auth/login':
+        return await handleDbLogin(req, res);
+      case 'member/profile':
+        return await handleDbMemberProfile(req, res);
+      case 'member/video-reward':
+        return await handleDbVideoReward(req, res);
+      case 'member/claim-commission':
+        return await handleDbClaimCommission(req, res);
+      case 'member/withdraw':
+        return await handleDbMemberWithdraw(req, res);
+      case 'member/activate':
+        return await handleDbMemberActivate(req, res);
+      case 'admin/overview':
+        return await handleDbAdminOverview(req, res);
+      case 'admin/activate':
+        return await handleDbAdminActivate(req, res);
+      case 'admin/deactivate':
+        return await handleDbAdminDeactivate(req, res);
+      case 'admin/clawback':
+        return await handleDbAdminClawback(req, res);
+      case 'admin/delete-member':
+        return await handleDbAdminDeleteMember(req, res);
+      case 'admin/repair-balance':
+        return await handleDbAdminRepairBalance(req, res);
+      case 'admin/withdrawal-decision':
+        return await handleDbAdminWithdrawalDecision(req, res);
+      case 'admin/reassign-sponsor':
+        return await handleDbAdminReassignSponsor(req, res);
+      default:
+        res.status(404).json({ ok: false, error: 'Database endpoint haijapatikana.' });
+    }
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : '';
+    const detail = raw.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://***').slice(0, 180);
+    res.status(500).json({
+      ok: false,
+      error: detail ? `Hitilafu ya seva ya Database (${detail}).` : 'Hitilafu ya seva ya Database.',
+    });
+  }
+}

@@ -42,6 +42,27 @@ import {
   importNeonBatchAsync,
   initNeonSchemaAsync,
 } from './api/_neonDb.js';
+import {
+  handleDbAdminActivate,
+  handleDbAdminClawback,
+  handleDbAdminDeactivate,
+  handleDbAdminDeleteMember,
+  handleDbAdminOverview,
+  handleDbAdminReassignSponsor,
+  handleDbAdminRepairBalance,
+  handleDbAdminWithdrawalDecision,
+  handleDbCheckReferral,
+  handleDbClaimCommission,
+  handleDbFirebaseExchange,
+  handleDbHealth,
+  handleDbLogin,
+  handleDbMemberActivate,
+  handleDbMemberProfile,
+  handleDbMemberWithdraw,
+  handleDbPublicPayouts,
+  handleDbRegister,
+  handleDbVideoReward,
+} from './api/_neonApi.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1166,6 +1187,65 @@ async function startServer() {
     const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
     const result = await importNeonBatchAsync(table, rows);
     res.status(result.ok ? 200 : result.configured ? 400 : 503).json(result);
+  });
+
+  // Neon PostgreSQL API layer (parallel to Firestore for zero-downtime cutover)
+  app.get('/api/db/health', (req: Request, res: Response) => {
+    void handleDbHealth(req, res);
+  });
+  app.get('/api/db/public/payouts', (req: Request, res: Response) => {
+    void handleDbPublicPayouts(req, res);
+  });
+  app.get('/api/db/public/check-referral', (req: Request, res: Response) => {
+    void handleDbCheckReferral(req, res);
+  });
+  app.post('/api/db/auth/firebase-exchange', (req: Request, res: Response) => {
+    void handleDbFirebaseExchange(req, res);
+  });
+  app.post('/api/db/auth/register', (req: Request, res: Response) => {
+    void handleDbRegister(req, res);
+  });
+  app.post('/api/db/auth/login', (req: Request, res: Response) => {
+    void handleDbLogin(req, res);
+  });
+  app.all('/api/db/member/profile', (req: Request, res: Response) => {
+    void handleDbMemberProfile(req, res);
+  });
+  app.post('/api/db/member/video-reward', (req: Request, res: Response) => {
+    void handleDbVideoReward(req, res);
+  });
+  app.post('/api/db/member/claim-commission', (req: Request, res: Response) => {
+    void handleDbClaimCommission(req, res);
+  });
+  app.post('/api/db/member/withdraw', (req: Request, res: Response) => {
+    void handleDbMemberWithdraw(req, res);
+  });
+  app.post('/api/db/member/activate', (req: Request, res: Response) => {
+    void handleDbMemberActivate(req, res);
+  });
+  app.get('/api/db/admin/overview', (req: Request, res: Response) => {
+    void handleDbAdminOverview(req, res);
+  });
+  app.post('/api/db/admin/activate', (req: Request, res: Response) => {
+    void handleDbAdminActivate(req, res);
+  });
+  app.post('/api/db/admin/deactivate', (req: Request, res: Response) => {
+    void handleDbAdminDeactivate(req, res);
+  });
+  app.post('/api/db/admin/clawback', (req: Request, res: Response) => {
+    void handleDbAdminClawback(req, res);
+  });
+  app.post('/api/db/admin/delete-member', (req: Request, res: Response) => {
+    void handleDbAdminDeleteMember(req, res);
+  });
+  app.post('/api/db/admin/repair-balance', (req: Request, res: Response) => {
+    void handleDbAdminRepairBalance(req, res);
+  });
+  app.post('/api/db/admin/withdrawal-decision', (req: Request, res: Response) => {
+    void handleDbAdminWithdrawalDecision(req, res);
+  });
+  app.post('/api/db/admin/reassign-sponsor', (req: Request, res: Response) => {
+    void handleDbAdminReassignSponsor(req, res);
   });
 
   const httpServer = http.createServer(app);
