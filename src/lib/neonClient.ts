@@ -401,11 +401,14 @@ export async function neonAdminSetMode(
   if (res.ok && data.ok && (data.mode === 'neon' || data.mode === 'firestore')) {
     syncDbBackendModeCache(data.mode, data.updatedAt);
   }
+  const fallbackErr = !res.ok
+    ? `Seva imerudisha hitilafu (HTTP ${res.status}).`
+    : 'Majibu ya seva hayajakamilika.';
   return {
     ok: Boolean(res.ok && data.ok),
     mode: data.mode,
     updatedAt: data.updatedAt,
-    error: data.error,
+    error: data.error || (res.ok && data.ok ? undefined : fallbackErr),
   };
 }
 

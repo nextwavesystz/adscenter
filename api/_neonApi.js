@@ -479,7 +479,7 @@ export async function handleDbAdminSetMode(req, res) {
         JSON.stringify({
           mode: nextMode,
           locked: true,
-          updatedBy: String(adminSession?.username || 'admin'),
+          updatedBy: String(adminSession?.sub || 'admin'),
         }),
       ],
     );

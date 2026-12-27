@@ -24,7 +24,7 @@ import {
   type Query,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { db } from '../lib/firebase';
 import {
   fetchDbBackendModeState,
@@ -386,9 +386,11 @@ export function AdminNeonPanel({
   );
   const [modeUpdatedAt, setModeUpdatedAt] = useState<string | undefined>(undefined);
   const [modeCheckError, setModeCheckError] = useState(false);
+  const [modeSwitchError, setModeSwitchError] = useState('');
   const [switchingMode, setSwitchingMode] = useState(false);
   const [confirmEnableNeon, setConfirmEnableNeon] = useState(false);
   const [confirmDisableNeon, setConfirmDisableNeon] = useState(false);
+  const modeSeqRef = useRef(0);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [initializing, setInitializing] = useState(false);
   const [migrating, setMigrating] = useState(false);
@@ -403,6 +405,7 @@ export function AdminNeonPanel({
   const [auditError, setAuditError] = useState('');
 
   const fetchStatus = useCallback(async () => {
+    const reqSeq = ++modeSeqRef.current;
     setLoadingStatus(true);
     try {
       const [statusRes, healthRes, modeState] = await Promise.all([
@@ -425,6 +428,8 @@ export function AdminNeonPanel({
       } else {
         setApiHealth(null);
       }
+      // Ignore stale responses if the user toggled Neon ON/OFF while this check was in flight
+      if (reqSeq !== modeSeqRef.current) return;
       if (modeState.ok) {
         setLiveMode(modeState.mode);
         setModeUpdatedAt(modeState.updatedAt);
@@ -441,7 +446,7 @@ export function AdminNeonPanel({
         setModeCheckError(true);
       }
     } catch {
-      setModeCheckError(true);
+      if (reqSeq === modeSeqRef.current) setModeCheckError(true);
       onNotify('err', 'Imeshindwa kukagua hali ya Neon PostgreSQL.');
     } finally {
       setLoadingStatus(false);
@@ -450,18 +455,24 @@ export function AdminNeonPanel({
 
   const handleSetLiveMode = useCallback(
     async (targetMode: DbBackendMode) => {
+      modeSeqRef.current += 1;
       setSwitchingMode(true);
+      setModeSwitchError('');
       try {
         const res = await neonAdminSetMode(adminToken, targetMode);
         if (!res.ok) {
-          onNotify('err', res.error || 'Imeshindwa kubadili hali ya database.');
+          const msg = res.error || 'Imeshindwa kubadili hali ya database.';
+          setModeSwitchError(msg);
+          onNotify('err', msg);
           return;
         }
         const confirmed = res.mode === 'neon' ? 'neon' : 'firestore';
+        modeSeqRef.current += 1;
         setLiveMode(confirmed);
         setModeUpdatedAt(res.updatedAt);
         setModeLoaded(true);
         setModeCheckError(false);
+        setModeSwitchError('');
         setConfirmEnableNeon(false);
         setConfirmDisableNeon(false);
         onModeChanged?.(confirmed);
@@ -471,8 +482,13 @@ export function AdminNeonPanel({
             ? 'Imefungwa: Neon PostgreSQL (LIVE). Haitajizima hata ukilog out.'
             : 'Imefungwa: Firestore (Backup Mode). Neon imezimwa hadi utakapoiwasha tena.',
         );
-      } catch {
-        onNotify('err', 'Hitilafu ya mtandao wakati wa kubadili hali ya database.');
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? `Hitilafu ya mtandao: ${err.message}`
+            : 'Hitilafu ya mtandao wakati wa kubadili hali ya database.';
+        setModeSwitchError(msg);
+        onNotify('err', msg);
       } finally {
         setSwitchingMode(false);
       }
@@ -1050,6 +1066,28 @@ export function AdminNeonPanel({
               <p className="mt-1 text-[11px] font-semibold text-amber-800">
                 Imeshindwa kuthibitisha upya kutoka server kwa sasa — hali ya mwisho iliyofungwa inalindwa.
               </p>
+            )}
+            {modeSwitchError && (
+              <p
+                role="alert"
+                className="mt-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-800"
+              >
+                Imeshindwa kubadili: {modeSwitchError}
+              </p>
+            )}
+            {liveMode !== 'neon' && modeLoaded && !confirmEnableNeon && (
+              (() => {
+                const blocker = !apiHealth?.ok
+                  ? 'Neon API bado haijawa tayari (angalia ujumbe hapo juu).'
+                  : !apiHealth.schemaReady
+                    ? 'Bonyeza "1. Unda Meza (Auto)" kwanza.'
+                    : (status?.counts?.users ?? 0) <= 0
+                      ? 'Hakuna wanachama kwenye Neon bado — hamisha data kwanza.'
+                      : '';
+                return blocker ? (
+                  <p className="mt-1 text-[11px] font-semibold text-amber-800">{blocker}</p>
+                ) : null;
+              })()
             )}
           </div>
 
