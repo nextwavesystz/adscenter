@@ -7,6 +7,7 @@ import {
   handleDbAdminOverview,
   handleDbAdminReassignSponsor,
   handleDbAdminRepairBalance,
+  handleDbAdminSetMode,
   handleDbAdminWithdrawalDecision,
   handleDbCheckReferral,
   handleDbClaimCommission,
@@ -16,6 +17,7 @@ import {
   handleDbMemberActivate,
   handleDbMemberProfile,
   handleDbMemberWithdraw,
+  handleDbModeGet,
   handleDbPublicPayouts,
   handleDbRegister,
   handleDbVideoReward,
@@ -52,6 +54,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     switch (route) {
       case 'health':
         return await handleDbHealth(req, res);
+      case 'mode':
+        return await handleDbModeGet(req, res);
+      case 'admin/set-mode':
+        return await handleDbAdminSetMode(req, res);
       case 'public/payouts':
         return await handleDbPublicPayouts(req, res);
       case 'public/check-referral':

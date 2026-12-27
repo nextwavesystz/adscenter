@@ -106,6 +106,20 @@ export function requireMemberAuth(req) {
   return verifyMemberToken(token);
 }
 
+export async function requireMemberAuthAsync(req) {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const hmacSession = verifyMemberToken(token);
+  if (hmacSession) return hmacSession;
+  try {
+    const fb = await verifyFirebaseIdToken(token);
+    if (!fb?.uid) return null;
+    return { uid: fb.uid, username: '', viaFirebase: true };
+  } catch {
+    return null;
+  }
+}
+
 async function getFirebasePublicCerts() {
   if (cachedCerts && Date.now() < cachedCertsExpiresAt) {
     return cachedCerts;

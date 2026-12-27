@@ -7,7 +7,7 @@ import {
   checkAuthRateLimit,
   hashMemberPassword,
   hashPhoneRefLock,
-  requireMemberAuth,
+  requireMemberAuthAsync,
   signMemberToken,
   verifyFirebaseIdToken,
   verifyMemberPassword,
@@ -305,6 +305,54 @@ export async function handleDbHealth(req, res) {
   }
 }
 
+export async function handleDbModeGet(_req, res) {
+  const sql = ensureDb(res);
+  if (!sql) return;
+  try {
+    const rows = await sql.query(
+      `SELECT value_json, updated_at FROM app_kv WHERE key = 'db_backend_mode' LIMIT 1`,
+    );
+    const rawMode = rows[0]?.value_json?.mode;
+    const mode = rawMode === 'neon' ? 'neon' : 'firestore';
+    res.status(200).json({
+      ok: true,
+      mode,
+      updatedAt: rows[0]?.updated_at ? safeIso(rows[0].updated_at) : undefined,
+    });
+  } catch {
+    res.status(200).json({ ok: true, mode: 'firestore' });
+  }
+}
+
+export async function handleDbAdminSetMode(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ ok: false, error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+  const sql = ensureDb(res);
+  if (!sql) return;
+  try {
+    const body = await readJsonBody(req);
+    const nextMode = body?.mode === 'neon' ? 'neon' : 'firestore';
+    await sql.query(
+      `INSERT INTO app_kv (key, value_json, updated_at)
+       VALUES ('db_backend_mode', $1::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET
+         value_json = EXCLUDED.value_json,
+         updated_at = NOW()`,
+      [JSON.stringify({ mode: nextMode })],
+    );
+    res.status(200).json({ ok: true, mode: nextMode });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: sanitizeErr(err) });
+  }
+}
+
 export async function handleDbPublicPayouts(_req, res) {
   const sql = ensureDb(res);
   if (!sql) return;
@@ -574,7 +622,7 @@ export async function handleDbLogin(req, res) {
 // MEMBER ENDPOINTS (STRICT OWNERSHIP)
 // ============================================================
 export async function handleDbMemberProfile(req, res) {
-  const session = requireMemberAuth(req);
+  const session = await requireMemberAuthAsync(req);
   if (!session) {
     res.status(401).json({ ok: false, error: 'Tafadhali ingia kwanza.' });
     return;
@@ -710,7 +758,7 @@ export async function handleDbVideoReward(req, res) {
     res.status(405).json({ error: 'Method not allowed' });
     return;
   }
-  const session = requireMemberAuth(req);
+  const session = await requireMemberAuthAsync(req);
   if (!session) {
     res.status(401).json({ ok: false, error: 'Tafadhali ingia kwanza.' });
     return;
@@ -759,7 +807,7 @@ export async function handleDbClaimCommission(req, res) {
     res.status(405).json({ error: 'Method not allowed' });
     return;
   }
-  const session = requireMemberAuth(req);
+  const session = await requireMemberAuthAsync(req);
   if (!session) {
     res.status(401).json({ ok: false, error: 'Tafadhali ingia kwanza.' });
     return;
@@ -824,7 +872,7 @@ export async function handleDbMemberWithdraw(req, res) {
     res.status(405).json({ error: 'Method not allowed' });
     return;
   }
-  const session = requireMemberAuth(req);
+  const session = await requireMemberAuthAsync(req);
   if (!session) {
     res.status(401).json({ ok: false, error: 'Tafadhali ingia kwanza.' });
     return;
@@ -904,7 +952,7 @@ export async function handleDbMemberActivate(req, res) {
     res.status(405).json({ error: 'Method not allowed' });
     return;
   }
-  const session = requireMemberAuth(req);
+  const session = await requireMemberAuthAsync(req);
   if (!session) {
     res.status(401).json({ ok: false, error: 'Tafadhali ingia kwanza.' });
     return;

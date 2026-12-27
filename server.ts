@@ -50,6 +50,7 @@ import {
   handleDbAdminOverview,
   handleDbAdminReassignSponsor,
   handleDbAdminRepairBalance,
+  handleDbAdminSetMode,
   handleDbAdminWithdrawalDecision,
   handleDbCheckReferral,
   handleDbClaimCommission,
@@ -59,6 +60,7 @@ import {
   handleDbMemberActivate,
   handleDbMemberProfile,
   handleDbMemberWithdraw,
+  handleDbModeGet,
   handleDbPublicPayouts,
   handleDbRegister,
   handleDbVideoReward,
@@ -1192,6 +1194,12 @@ async function startServer() {
   // Neon PostgreSQL API layer (parallel to Firestore for zero-downtime cutover)
   app.get('/api/db/health', (req: Request, res: Response) => {
     void handleDbHealth(req, res);
+  });
+  app.get('/api/db/mode', (req: Request, res: Response) => {
+    void handleDbModeGet(req, res);
+  });
+  app.post('/api/db/admin/set-mode', (req: Request, res: Response) => {
+    void handleDbAdminSetMode(req, res);
   });
   app.get('/api/db/public/payouts', (req: Request, res: Response) => {
     void handleDbPublicPayouts(req, res);

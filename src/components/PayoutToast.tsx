@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { MIN_WITHDRAW_TSH } from '../constants/config';
 import { DASHBOARD_THEMES, type DashboardTierTheme } from '../constants/themes';
 import { db } from '../lib/firebase';
+import { fetchNeonPublicPayouts } from '../lib/neonClient';
 import { OS_SPRING_TOAST } from '../utils/motion';
 import { playNotificationChime, unlockAudio } from '../utils/sound';
 
@@ -358,24 +359,41 @@ export function PayoutToast({ enabled = true, theme = DASHBOARD_THEMES.pro }: Pa
       if (cancelled) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       try {
-        const snap = await getDocs(payoutsQuery);
+        // Primary: Neon PostgreSQL (zero Firestore reads)
+        const neonRows = await fetchNeonPublicPayouts();
         if (cancelled) return;
-        const list: RealPublicPayout[] = snap.docs
-          .map((dSnap) => {
-            const d = dSnap.data() as Record<string, unknown>;
-            const rawTs = d.createdAt as Timestamp | undefined;
-            const createdAtMs =
-              rawTs && typeof rawTs.toMillis === 'function' ? rawTs.toMillis() : Date.now();
-            return {
-              id: String(d.id ?? dSnap.id),
+        let list: RealPublicPayout[] = [];
+        if (neonRows && neonRows.length > 0) {
+          list = neonRows
+            .map((d) => ({
+              id: String(d.id),
               memberName: String(d.memberName ?? '').trim(),
               maskedPhone: String(d.maskedPhone ?? '').trim(),
               amount: Number(d.amount ?? 0),
-              createdAtMs,
-            };
-          })
-          .filter((item) => item.memberName.length >= 2 && item.amount >= MIN_WITHDRAW_TSH)
-          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+              createdAtMs: Date.parse(d.createdAt) || Date.now(),
+            }))
+            .filter((item) => item.memberName.length >= 2 && item.amount >= MIN_WITHDRAW_TSH)
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        } else {
+          const snap = await getDocs(payoutsQuery);
+          if (cancelled) return;
+          list = snap.docs
+            .map((dSnap) => {
+              const d = dSnap.data() as Record<string, unknown>;
+              const rawTs = d.createdAt as Timestamp | undefined;
+              const createdAtMs =
+                rawTs && typeof rawTs.toMillis === 'function' ? rawTs.toMillis() : Date.now();
+              return {
+                id: String(d.id ?? dSnap.id),
+                memberName: String(d.memberName ?? '').trim(),
+                maskedPhone: String(d.maskedPhone ?? '').trim(),
+                amount: Number(d.amount ?? 0),
+                createdAtMs,
+              };
+            })
+            .filter((item) => item.memberName.length >= 2 && item.amount >= MIN_WITHDRAW_TSH)
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        }
 
         try {
           localStorage.setItem(
