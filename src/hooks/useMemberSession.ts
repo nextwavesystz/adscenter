@@ -993,6 +993,7 @@ export function useMemberSession(options?: {
       !authReady ||
       !effectiveUid ||
       quotaExceeded ||
+      dbMode === 'neon' ||
       profileActivationStatus !== 'active'
     ) {
       return;
@@ -1002,7 +1003,7 @@ export function useMemberSession(options?: {
     if (!cachedAux?.l1) {
       void fetchTeamData(effectiveUid, true, true);
     }
-  }, [enabled, liveTeamSync, authReady, effectiveUid, quotaExceeded, profileActivationStatus, fetchTeamData]);
+  }, [enabled, liveTeamSync, authReady, effectiveUid, quotaExceeded, dbMode, profileActivationStatus, fetchTeamData]);
 
   // Load L1/L2/L3 & refresh commissions lazily when user opens Updates & Timu Yangu (30m throttle, no live listener)
   useEffect(() => {
@@ -1012,6 +1013,7 @@ export function useMemberSession(options?: {
       !authReady ||
       !effectiveUid ||
       quotaExceeded ||
+      dbMode === 'neon' ||
       profileActivationStatus !== 'active'
     ) {
       return;
