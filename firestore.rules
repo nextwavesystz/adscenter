@@ -694,7 +694,7 @@ service cloud.firestore {
     // Non-PII Public Payout Feed (Populated strictly on verified Admin payout approvals)
     match /public_payouts/{payoutId} {
       allow get: if isValidId(payoutId);
-      allow list: if resource.data.amount > 0;
+      allow list: if isAdmin() || resource.data.amount > 0;
 
       allow create: if isAdmin()
         && isValidId(payoutId)

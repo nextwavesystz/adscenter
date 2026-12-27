@@ -4855,19 +4855,44 @@ export function AdminPage({
                                         ? `Chini ya: @${m.invitedByCode}`
                                         : 'Mzizi (Hana Mwalikaji)'}
                                     </span>
-                                    {m.lastOrderId && (
-                                      <span
-                                        className={`font-mono text-[11px] ${
-                                          m.lastOrderId.startsWith('TILL_')
-                                            ? 'rounded-md bg-[#EEF3FC] px-1.5 py-0.5 font-bold text-[#155EEF]'
-                                            : 'text-slate-500'
-                                        }`}
-                                      >
-                                        {m.lastOrderId.startsWith('TILL_')
-                                          ? `Lipa Namba: ${m.lastOrderId.replace(/^TILL_/, '')}`
-                                          : `Order: ${m.lastOrderId}`}
-                                      </span>
-                                    )}
+                                    {m.lastOrderId && (() => {
+                                      const isTill = m.lastOrderId.startsWith('TILL_');
+                                      const tillDisplay = m.lastOrderId.replace(/^TILL_/, '');
+                                      const tillSuffix = m.lastOrderId
+                                        .replace(/^TILL_[A-Z]+_/, '')
+                                        .replace(/\D/g, '');
+                                      const memberDigits = (m.phone || '').replace(/\D/g, '');
+                                      const isPhoneOnlyRef =
+                                        isTill &&
+                                        tillSuffix.length >= 9 &&
+                                        memberDigits.length >= 9 &&
+                                        tillSuffix.slice(-9) === memberDigits.slice(-9);
+                                      const isUnpaidTill =
+                                        isTill && m.activationStatus !== 'active';
+
+                                      return (
+                                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                                          <span
+                                            className={`font-mono text-[11px] ${
+                                              isTill
+                                                ? isUnpaidTill
+                                                  ? 'rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-bold text-amber-900'
+                                                  : 'rounded-md bg-[#EEF3FC] px-1.5 py-0.5 font-bold text-[#155EEF]'
+                                                : 'text-slate-500'
+                                            }`}
+                                          >
+                                            {isTill ? `Lipa Namba: ${tillDisplay}` : `Order: ${m.lastOrderId}`}
+                                          </span>
+                                          {isUnpaidTill && (
+                                            <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                              {isPhoneOnlyRef
+                                                ? 'Namba ya simu tu (sio risiti) · Kagua SMS'
+                                                : 'Haijathibitishwa · Kagua SMS'}
+                                            </span>
+                                          )}
+                                        </span>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
 

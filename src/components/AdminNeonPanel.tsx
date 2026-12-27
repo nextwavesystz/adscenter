@@ -424,6 +424,55 @@ export function AdminNeonPanel({
           updatedAt: m.updatedAt || m.createdAt || new Date().toISOString(),
         }));
       }
+      if (table === 'referrals' && preloadedMembers.length > 0) {
+        return preloadedMembers.map((m) => ({
+          code: m.username,
+          ownerUid: m.uid,
+          ownerUsername: m.username,
+          parentCode: m.invitedByCode && m.invitedByCode !== m.username ? m.invitedByCode : null,
+          createdAt: m.createdAt || new Date().toISOString(),
+        }));
+      }
+      if (table === 'team_members' && preloadedMembers.length > 0) {
+        const byUsername = new Map<string, MemberProfile>();
+        for (const m of preloadedMembers) {
+          if (m.username) byUsername.set(m.username.toLowerCase(), m);
+        }
+        return preloadedMembers.map((m) => {
+          const u1 = m.invitedByCode ? byUsername.get(m.invitedByCode.toLowerCase()) : undefined;
+          const u2 = u1?.invitedByCode ? byUsername.get(u1.invitedByCode.toLowerCase()) : undefined;
+          const u3 = u2?.invitedByCode ? byUsername.get(u2.invitedByCode.toLowerCase()) : undefined;
+          return {
+            uid: m.uid,
+            username: m.username,
+            fullName: m.fullName,
+            phone: m.phone,
+            email: m.email || `${m.username}@adscentertz.site`,
+            packageId: m.packageId,
+            activationStatus: m.activationStatus,
+            invitedByCode: m.invitedByCode ?? null,
+            upline1Uid: u1 && u1.uid !== m.uid ? u1.uid : null,
+            upline2Uid: u2 && u2.uid !== m.uid ? u2.uid : null,
+            upline3Uid: u3 && u3.uid !== m.uid ? u3.uid : null,
+            createdAt: m.createdAt || new Date().toISOString(),
+            updatedAt: m.updatedAt || m.createdAt || new Date().toISOString(),
+          };
+        });
+      }
+      if (table === 'used_orders' && preloadedMembers.length > 0) {
+        const orderRows: Record<string, unknown>[] = [];
+        for (const m of preloadedMembers) {
+          if (m.activationStatus === 'active' && m.lastOrderId) {
+            orderRows.push({
+              id: m.lastOrderId,
+              ownerUid: m.uid,
+              packageId: m.packageId,
+              usedAt: m.activatedAt || m.updatedAt || m.createdAt || new Date().toISOString(),
+            });
+          }
+        }
+        return orderRows.length > 0 ? orderRows : null;
+      }
       if (table === 'commissions' && preloadedCommissions.length > 0) {
         return preloadedCommissions.map((c) => ({
           id: c.id,
@@ -486,6 +535,8 @@ export function AdminNeonPanel({
     }
 
     const lines: string[] = [];
+    const deferredTables: string[] = [];
+    let firestoreQuotaHit = false;
     let totalInserted = 0;
     let totalSkipped = 0;
     let currentStep = 'Kuanza uhamisho';
@@ -495,22 +546,36 @@ export function AdminNeonPanel({
         const { table, label } = COLLECTION_ORDER[i];
         const basePct = Math.round((i / COLLECTION_ORDER.length) * 100);
         setProgressPct(Math.max(4, basePct));
-        currentStep = `Inasoma ${label} kutoka Firestore`;
-        setProgressText(`${currentStep}...`);
 
         let rows: Record<string, unknown>[] = [];
         let usedCacheFallback = false;
-        try {
-          rows = await fetchFirestoreCollection(table, (loadedCount) => {
-            setProgressText(`Inasoma ${label} kutoka Firestore: ${loadedCount.toLocaleString()}...`);
-          });
-        } catch (readErr) {
+
+        if (!firestoreQuotaHit) {
+          currentStep = `Inasoma ${label} kutoka Firestore`;
+          setProgressText(`${currentStep}...`);
+          try {
+            rows = await fetchFirestoreCollection(table, (loadedCount) => {
+              setProgressText(`Inasoma ${label} kutoka Firestore: ${loadedCount.toLocaleString()}...`);
+            });
+          } catch (readErr) {
+            if (isQuotaError(readErr)) {
+              firestoreQuotaHit = true;
+            } else {
+              throw readErr;
+            }
+          }
+        }
+
+        if (firestoreQuotaHit) {
           const cachedRows = getPreloadedRows(table);
-          if (cachedRows && cachedRows.length > 0 && isQuotaError(readErr)) {
+          if (cachedRows && cachedRows.length > 0) {
             rows = cachedRows;
             usedCacheFallback = true;
           } else {
-            throw readErr;
+            deferredTables.push(label);
+            lines.push(`${label}: Inasubiri quota ya Firestore (saa 5 asubuhi EAT)`);
+            setSummaryLines([...lines]);
+            continue;
           }
         }
 
@@ -556,14 +621,20 @@ export function AdminNeonPanel({
       }
 
       setProgressPct(100);
-      setProgressText('Uhamisho umekamilika 100%!');
       await fetchStatus();
-      onNotify(
-        'ok',
-        `Data zimehamishwa kwenda Neon! Jumla safu ${totalInserted.toLocaleString()}${
-          totalSkipped > 0 ? ` (${totalSkipped} zimerukwa)` : ''
-        }.`,
-      );
+      if (deferredTables.length > 0) {
+        const msg = `Sehemu kubwa imehamishwa (${totalInserted.toLocaleString()} safu)! Meza zilizobaki (${deferredTables.length}) zinasubiri quota ya Firestore irudi saa 5 asubuhi EAT—kisha bonyeza tena kumalizia.`;
+        setProgressText(msg);
+        onNotify('ok', msg);
+      } else {
+        setProgressText('Uhamisho umekamilika 100%!');
+        onNotify(
+          'ok',
+          `Data zimehamishwa kwenda Neon! Jumla safu ${totalInserted.toLocaleString()}${
+            totalSkipped > 0 ? ` (${totalSkipped} zimerukwa)` : ''
+          }.`,
+        );
+      }
     } catch (err) {
       const detailed = formatMigrationError(err, currentStep);
       setLastError(detailed);
