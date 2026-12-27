@@ -69,6 +69,7 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mp3}'],
+          globIgnores: ['**/assets/aistudio/**'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -120,6 +121,11 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          // Exclude chat screenshots (300MB+) from production deployments
+          const chatScreenshotsDir = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(chatScreenshotsDir)) {
+            fs.rmSync(chatScreenshotsDir, {recursive: true, force: true});
           }
         },
       },
