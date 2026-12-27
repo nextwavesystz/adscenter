@@ -1038,38 +1038,49 @@ export function AdminPage({
 
       const activeMode = await fetchDbBackendMode(bypassCache);
       if (activeMode === 'neon') {
-        const overview = await neonAdminGetOverview(adminToken);
-        if (overview && overview.ok) {
-          setMembers(overview.members);
-          const activeCnt = overview.members.filter((m) => m.activationStatus === 'active').length;
-          setServerUserCounts({
-            total: overview.members.length,
-            active: activeCnt,
-          });
-          setWithdrawals(
-            overview.withdrawals.map((w) => {
-              const netAmount = w.netAmount ?? w.amount;
-              const fee = w.fee ?? Math.max(0, w.amount - netAmount);
-              return {
-                id: w.id,
-                userId: w.userId,
-                amount: w.amount,
-                fee,
-                netAmount,
-                payoutSource: w.payoutSource === 'video_special' ? 'video_special' : 'referral',
-                phone: w.phone,
-                status: w.status,
-                createdAt: w.createdAt,
-              };
-            }),
-          );
-          setCommissions(overview.commissions);
-          setFirestoreError(null);
+        setAdminDataLoading(true);
+        try {
+          const overview = await neonAdminGetOverview(adminToken);
+          if (overview && overview.ok) {
+            setMembers(overview.members);
+            const activeCnt = overview.members.filter((m) => m.activationStatus === 'active').length;
+            setServerUserCounts({
+              total: overview.members.length,
+              active: activeCnt,
+            });
+            setWithdrawals(
+              overview.withdrawals.map((w) => {
+                const netAmount = w.netAmount ?? w.amount;
+                const fee = w.fee ?? Math.max(0, w.amount - netAmount);
+                return {
+                  id: w.id,
+                  userId: w.userId,
+                  amount: w.amount,
+                  fee,
+                  netAmount,
+                  payoutSource: w.payoutSource === 'video_special' ? 'video_special' : 'referral',
+                  phone: w.phone,
+                  status: w.status,
+                  createdAt: w.createdAt,
+                };
+              }),
+            );
+            setCommissions(overview.commissions);
+            setFirestoreError(null);
+            setFirestoreQuotaExceeded(false);
+            const syncedIso = new Date().toISOString();
+            lastSyncedAtRef.current = syncedIso;
+            setLastSyncedAt(syncedIso);
+            return;
+          }
+          // Neon is locked ON — do NOT fall through to Firestore (prevents false quota banners)
           setFirestoreQuotaExceeded(false);
-          const syncedIso = new Date().toISOString();
-          lastSyncedAtRef.current = syncedIso;
-          setLastSyncedAt(syncedIso);
+          setFirestoreError(
+            'Imeshindwa kupata data kutoka Neon kwa muda mfupi. Neon bado imefungwa ON — bonyeza "Jaribu Tena".',
+          );
           return;
+        } finally {
+          setAdminDataLoading(false);
         }
       }
 

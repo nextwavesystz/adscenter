@@ -4,11 +4,13 @@ import {
   Database,
   Download,
   Loader2,
+  Lock,
   Power,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
+  Unlock,
   UploadCloud,
 } from 'lucide-react';
 import {
@@ -25,8 +27,10 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { db } from '../lib/firebase';
 import {
-  fetchDbBackendMode,
+  fetchDbBackendModeState,
+  getLastConfirmedDbBackendMode,
   neonAdminSetMode,
+  syncDbBackendModeCache,
   type DbBackendMode,
 } from '../lib/neonClient';
 import type { CommissionRecord, MemberProfile } from '../hooks/useMemberSession';
@@ -67,6 +71,9 @@ interface NeonApiHealthResponse {
   connected?: boolean;
   initialized?: boolean;
   schemaReady?: boolean;
+  modeKnown?: boolean;
+  mode?: DbBackendMode;
+  modeUpdatedAt?: string;
   error?: string;
 }
 
@@ -371,9 +378,17 @@ export function AdminNeonPanel({
 }: AdminNeonPanelProps) {
   const [status, setStatus] = useState<NeonStatusResponse | null>(null);
   const [apiHealth, setApiHealth] = useState<NeonApiHealthResponse | null>(null);
-  const [liveMode, setLiveMode] = useState<DbBackendMode>('firestore');
+  const [liveMode, setLiveMode] = useState<DbBackendMode>(
+    () => getLastConfirmedDbBackendMode() ?? 'firestore',
+  );
+  const [modeLoaded, setModeLoaded] = useState<boolean>(
+    () => getLastConfirmedDbBackendMode() !== null,
+  );
+  const [modeUpdatedAt, setModeUpdatedAt] = useState<string | undefined>(undefined);
+  const [modeCheckError, setModeCheckError] = useState(false);
   const [switchingMode, setSwitchingMode] = useState(false);
   const [confirmEnableNeon, setConfirmEnableNeon] = useState(false);
+  const [confirmDisableNeon, setConfirmDisableNeon] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [initializing, setInitializing] = useState(false);
   const [migrating, setMigrating] = useState(false);
@@ -390,25 +405,43 @@ export function AdminNeonPanel({
   const fetchStatus = useCallback(async () => {
     setLoadingStatus(true);
     try {
-      const [statusRes, healthRes, modeVal] = await Promise.all([
-        fetch('/api/admin/neon-status', {
+      const [statusRes, healthRes, modeState] = await Promise.all([
+        fetch(`/api/admin/neon-status?t=${Date.now()}`, {
           headers: { Authorization: `Bearer ${adminToken}` },
+          cache: 'no-store',
         }),
-        fetch('/api/db/health', {
+        fetch(`/api/db/health?t=${Date.now()}`, {
           headers: { Authorization: `Bearer ${adminToken}` },
+          cache: 'no-store',
         }).catch(() => null),
-        fetchDbBackendMode(true),
+        fetchDbBackendModeState(true),
       ]);
       const data = (await statusRes.json().catch(() => null)) as NeonStatusResponse | null;
       if (data) setStatus(data);
+      let hData: NeonApiHealthResponse | null = null;
       if (healthRes) {
-        const hData = (await healthRes.json().catch(() => null)) as NeonApiHealthResponse | null;
+        hData = (await healthRes.json().catch(() => null)) as NeonApiHealthResponse | null;
         if (hData) setApiHealth(hData);
       } else {
         setApiHealth(null);
       }
-      setLiveMode(modeVal);
+      if (modeState.ok) {
+        setLiveMode(modeState.mode);
+        setModeUpdatedAt(modeState.updatedAt);
+        setModeLoaded(true);
+        setModeCheckError(false);
+      } else if (hData?.modeKnown && (hData.mode === 'neon' || hData.mode === 'firestore')) {
+        setLiveMode(hData.mode);
+        setModeUpdatedAt(hData.modeUpdatedAt);
+        syncDbBackendModeCache(hData.mode, hData.modeUpdatedAt);
+        setModeLoaded(true);
+        setModeCheckError(false);
+      } else {
+        // Keep last confirmed locked state instead of silently flipping to Firestore
+        setModeCheckError(true);
+      }
     } catch {
+      setModeCheckError(true);
       onNotify('err', 'Imeshindwa kukagua hali ya Neon PostgreSQL.');
     } finally {
       setLoadingStatus(false);
@@ -424,14 +457,19 @@ export function AdminNeonPanel({
           onNotify('err', res.error || 'Imeshindwa kubadili hali ya database.');
           return;
         }
-        setLiveMode(targetMode);
+        const confirmed = res.mode === 'neon' ? 'neon' : 'firestore';
+        setLiveMode(confirmed);
+        setModeUpdatedAt(res.updatedAt);
+        setModeLoaded(true);
+        setModeCheckError(false);
         setConfirmEnableNeon(false);
-        onModeChanged?.(targetMode);
+        setConfirmDisableNeon(false);
+        onModeChanged?.(confirmed);
         onNotify(
           'ok',
-          targetMode === 'neon'
-            ? 'Neon PostgreSQL (Live) imewashwa! Wanachama na Admin sasa wanatumia Neon.'
-            : 'Imerudishwa kwenye Firestore (Backup Mode).',
+          confirmed === 'neon'
+            ? 'Imefungwa: Neon PostgreSQL (LIVE). Haitajizima hata ukilog out.'
+            : 'Imefungwa: Firestore (Backup Mode). Neon imezimwa hadi utakapoiwasha tena.',
         );
       } catch {
         onNotify('err', 'Hitilafu ya mtandao wakati wa kubadili hali ya database.');
@@ -968,47 +1006,90 @@ export function AdminNeonPanel({
       {/* Live Database Mode Cutover Control */}
       <div
         className={`mt-4 rounded-2xl border p-3.5 text-xs ${
-          liveMode === 'neon'
-            ? 'border-emerald-300 bg-emerald-50/70'
-            : 'border-[#DCE5F4] bg-[#F8FAFD]'
+          !modeLoaded
+            ? 'border-[#DCE5F4] bg-[#F8FAFD]'
+            : liveMode === 'neon'
+              ? 'border-emerald-300 bg-emerald-50/70'
+              : 'border-[#DCE5F4] bg-[#F8FAFD]'
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            <p className="font-bold text-[#0A192F]">
-              Hali ya Database Live:{' '}
-              <span
-                className={`ml-1 inline-flex items-center rounded-lg px-2 py-0.5 font-mono text-[11px] font-bold ${
-                  liveMode === 'neon'
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-200 text-slate-800'
-                }`}
-              >
-                {liveMode === 'neon' ? 'NEON POSTGRESQL (LIVE)' : 'FIRESTORE (BACKUP)'}
-              </span>
+            <p className="flex flex-wrap items-center gap-1.5 font-bold text-[#0A192F]">
+              <span>Hali ya Database Live:</span>
+              {!modeLoaded ? (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-slate-200 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-700">
+                  <Loader2 className="size-3 animate-spin" />
+                  INAKAGUA...
+                </span>
+              ) : liveMode === 'neon' ? (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                  <Lock className="size-3" />
+                  IMEFUNGWA: NEON LIVE (ON)
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-slate-700 px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                  <Unlock className="size-3" />
+                  IMEFUNGWA: FIRESTORE (NEON OFF)
+                </span>
+              )}
             </p>
             <p className="mt-1 text-[11px] text-slate-600">
-              {liveMode === 'neon'
-                ? 'Wanachama na Admin sasa wanatumia Neon PostgreSQL yenye kufuli ya kiwango cha benki.'
-                : 'Ukipata kijani "Neon API Tayari", washa Neon Live ili mfumo utulie bila quota.'}
+              {!modeLoaded
+                ? 'Inasoma kufuli ya server...'
+                : liveMode === 'neon'
+                  ? 'Imefungwa kwenye server. Hata ukilog out au kufunga browser, Neon inabaki ON hadi utakapobonyeza Zima.'
+                  : 'Imefungwa kwenye Firestore (Neon imezimwa). Bonyeza Washa Neon Live kuifunga kwenye Neon.'}
             </p>
+            {modeUpdatedAt && modeLoaded && (
+              <p className="mt-0.5 text-[10px] font-medium text-slate-500">
+                Imefungwa tangu: {new Date(modeUpdatedAt).toLocaleString('sw-TZ')}
+              </p>
+            )}
+            {modeCheckError && (
+              <p className="mt-1 text-[11px] font-semibold text-amber-800">
+                Imeshindwa kuthibitisha upya kutoka server kwa sasa — hali ya mwisho iliyofungwa inalindwa.
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {liveMode === 'neon' ? (
-              <button
-                type="button"
-                onClick={() => void handleSetLiveMode('firestore')}
-                disabled={switchingMode || busy}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100 disabled:opacity-50"
-              >
-                {switchingMode ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : (
+              !confirmDisableNeon ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDisableNeon(true)}
+                  disabled={switchingMode || busy}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100 disabled:opacity-50"
+                >
                   <RotateCcw className="size-3.5" />
-                )}
-                Rudi Firestore
-              </button>
+                  Zima Neon (Rudi Firestore)
+                </button>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleSetLiveMode('firestore')}
+                    disabled={switchingMode}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    {switchingMode ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Lock className="size-3.5" />
+                    )}
+                    Thibitisha: Zima Neon
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDisableNeon(false)}
+                    disabled={switchingMode}
+                    className="inline-flex min-h-9 items-center rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    Ghairi
+                  </button>
+                </div>
+              )
             ) : !confirmEnableNeon ? (
               <button
                 type="button"
@@ -1016,6 +1097,7 @@ export function AdminNeonPanel({
                 disabled={
                   switchingMode ||
                   busy ||
+                  !modeLoaded ||
                   !apiHealth?.ok ||
                   !apiHealth.schemaReady ||
                   (status?.counts?.users ?? 0) <= 0

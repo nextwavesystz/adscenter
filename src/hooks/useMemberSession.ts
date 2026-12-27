@@ -57,6 +57,7 @@ import {
 } from '../utils/referralLock';
 import {
   fetchDbBackendMode,
+  getLastConfirmedDbBackendMode,
   neonMemberActivate,
   neonMemberBootstrap,
   neonMemberClaimCommission,
@@ -495,7 +496,9 @@ export function useMemberSession(options?: {
       firebaseUser.emailVerified !== false,
   );
   const effectiveUid = isImpersonating ? options!.impersonateUid! : firebaseUid;
-  const [dbMode, setDbMode] = useState<DbBackendMode>('firestore');
+  const [dbMode, setDbMode] = useState<DbBackendMode>(
+    () => getLastConfirmedDbBackendMode() ?? 'firestore',
+  );
   const [dbModeChecked, setDbModeChecked] = useState(false);
 
   useEffect(() => {

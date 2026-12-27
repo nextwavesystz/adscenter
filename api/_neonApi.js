@@ -250,7 +250,84 @@ async function clawbackBuyerCommissions(sql, buyerUid) {
 // ============================================================
 // HEALTH & PUBLIC ENDPOINTS
 // ============================================================
+let lastConfirmedDbMode = null;
+
+function setNoStoreHeaders(res) {
+  try {
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+  } catch {
+    // Ignore header errors on mocked responses
+  }
+}
+
+function parseKvMode(valueJson) {
+  if (!valueJson) return null;
+  if (typeof valueJson === 'object' && valueJson !== null) {
+    if (valueJson.mode === 'neon') return 'neon';
+    if (valueJson.mode === 'firestore') return 'firestore';
+    return null;
+  }
+  if (typeof valueJson === 'string') {
+    try {
+      const parsed = JSON.parse(valueJson);
+      if (parsed?.mode === 'neon') return 'neon';
+      if (parsed?.mode === 'firestore') return 'firestore';
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function ensureAppKvTable(sql) {
+  await sql.query(
+    `CREATE TABLE IF NOT EXISTS app_kv (
+      key TEXT PRIMARY KEY,
+      value_json JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+  );
+}
+
+async function readLockedDbModeFromDb(sql) {
+  const attempt = async () => {
+    const rows = await sql.query(
+      `SELECT value_json, updated_at FROM app_kv WHERE key = 'db_backend_mode' LIMIT 1`,
+    );
+    if (!rows || rows.length === 0) {
+      return { found: false, mode: 'firestore', updatedAt: undefined };
+    }
+    const parsedMode = parseKvMode(rows[0]?.value_json);
+    const mode = parsedMode ?? 'firestore';
+    const updatedAt = rows[0]?.updated_at ? safeIso(rows[0].updated_at) : undefined;
+    lastConfirmedDbMode = { mode, updatedAt };
+    return { found: true, mode, updatedAt };
+  };
+
+  try {
+    return await attempt();
+  } catch (err) {
+    // Retry once after a short delay to absorb Neon serverless cold starts
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      return await attempt();
+    } catch (retryErr) {
+      const code = retryErr && typeof retryErr === 'object' ? retryErr.code : '';
+      if (code === '42P01') {
+        // app_kv table doesn't exist yet
+        return { found: false, mode: 'firestore', updatedAt: undefined };
+      }
+      throw retryErr || err;
+    }
+  }
+}
+
 export async function handleDbHealth(req, res) {
+  setNoStoreHeaders(res);
   const sql = ensureDb(res);
   if (!sql) return;
   try {
@@ -264,7 +341,7 @@ export async function handleDbHealth(req, res) {
       'phone_ref_locks',
       'used_orders',
     ];
-    const [existingRows, authColsRows, adminSession] = await Promise.all([
+    const [existingRows, authColsRows, adminSession, modeState] = await Promise.all([
       sql.query(
         `SELECT table_name FROM information_schema.tables
          WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
@@ -276,6 +353,7 @@ export async function handleDbHealth(req, res) {
            AND column_name IN ('password_salt', 'password_hash', 'activated_at')`,
       ),
       requireAdminAuthAsync(req).catch(() => null),
+      readLockedDbModeFromDb(sql).catch(() => null),
     ]);
     const existingSet = new Set(existingRows.map((r) => String(r.table_name)));
     const initialized = tables.every((t) => existingSet.has(t));
@@ -286,7 +364,15 @@ export async function handleDbHealth(req, res) {
       colSet.has('password_hash') &&
       colSet.has('activated_at');
 
-    const payload = { ok: true, connected: true, initialized, schemaReady };
+    const payload = {
+      ok: true,
+      connected: true,
+      initialized,
+      schemaReady,
+      modeKnown: Boolean(modeState),
+      mode: modeState ? modeState.mode : lastConfirmedDbMode?.mode,
+      modeUpdatedAt: modeState ? modeState.updatedAt : lastConfirmedDbMode?.updatedAt,
+    };
     if (adminSession) {
       const counts = {};
       for (const t of tables) {
@@ -306,25 +392,34 @@ export async function handleDbHealth(req, res) {
 }
 
 export async function handleDbModeGet(_req, res) {
+  setNoStoreHeaders(res);
   const sql = ensureDb(res);
   if (!sql) return;
   try {
-    const rows = await sql.query(
-      `SELECT value_json, updated_at FROM app_kv WHERE key = 'db_backend_mode' LIMIT 1`,
-    );
-    const rawMode = rows[0]?.value_json?.mode;
-    const mode = rawMode === 'neon' ? 'neon' : 'firestore';
+    const state = await readLockedDbModeFromDb(sql);
     res.status(200).json({
       ok: true,
-      mode,
-      updatedAt: rows[0]?.updated_at ? safeIso(rows[0].updated_at) : undefined,
+      mode: state.mode,
+      locked: state.found,
+      updatedAt: state.updatedAt,
     });
-  } catch {
-    res.status(200).json({ ok: true, mode: 'firestore' });
+  } catch (err) {
+    if (lastConfirmedDbMode) {
+      res.status(200).json({
+        ok: true,
+        mode: lastConfirmedDbMode.mode,
+        locked: true,
+        cached: true,
+        updatedAt: lastConfirmedDbMode.updatedAt,
+      });
+      return;
+    }
+    res.status(503).json({ ok: false, error: sanitizeErr(err) });
   }
 }
 
 export async function handleDbAdminSetMode(req, res) {
+  setNoStoreHeaders(res);
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
@@ -338,7 +433,13 @@ export async function handleDbAdminSetMode(req, res) {
   if (!sql) return;
   try {
     const body = await readJsonBody(req);
-    const nextMode = body?.mode === 'neon' ? 'neon' : 'firestore';
+    const rawNext = body?.mode;
+    if (rawNext !== 'neon' && rawNext !== 'firestore') {
+      res.status(400).json({ ok: false, error: 'Chagua mode sahihi: neon au firestore.' });
+      return;
+    }
+    const nextMode = rawNext;
+    await ensureAppKvTable(sql);
     if (nextMode === 'neon') {
       const [colRows, userCountRows] = await Promise.all([
         sql.query(
@@ -367,15 +468,25 @@ export async function handleDbAdminSetMode(req, res) {
         return;
       }
     }
-    await sql.query(
+    const rows = await sql.query(
       `INSERT INTO app_kv (key, value_json, updated_at)
        VALUES ('db_backend_mode', $1::jsonb, NOW())
        ON CONFLICT (key) DO UPDATE SET
          value_json = EXCLUDED.value_json,
-         updated_at = NOW()`,
-      [JSON.stringify({ mode: nextMode })],
+         updated_at = NOW()
+       RETURNING value_json, updated_at`,
+      [
+        JSON.stringify({
+          mode: nextMode,
+          locked: true,
+          updatedBy: String(adminSession?.username || 'admin'),
+        }),
+      ],
     );
-    res.status(200).json({ ok: true, mode: nextMode });
+    const confirmedMode = parseKvMode(rows[0]?.value_json) ?? nextMode;
+    const updatedAt = rows[0]?.updated_at ? safeIso(rows[0].updated_at) : new Date().toISOString();
+    lastConfirmedDbMode = { mode: confirmedMode, updatedAt };
+    res.status(200).json({ ok: true, mode: confirmedMode, locked: true, updatedAt });
   } catch (err) {
     res.status(500).json({ ok: false, error: sanitizeErr(err) });
   }

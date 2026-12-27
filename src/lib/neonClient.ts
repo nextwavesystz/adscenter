@@ -57,27 +57,112 @@ export interface NeonAdminOverviewResponse {
   error?: string;
 }
 
+export interface DbModeState {
+  ok: boolean;
+  mode: DbBackendMode;
+  updatedAt?: string;
+  locked?: boolean;
+  fromCache?: boolean;
+}
+
 const MODE_CACHE_TTL_MS = 15_000;
-let cachedMode: { mode: DbBackendMode; fetchedAt: number } | null = null;
+const MODE_STORAGE_KEY = 'adscenter_db_backend_mode_v1';
+let cachedMode: { mode: DbBackendMode; updatedAt?: string; fetchedAt: number } | null = null;
+
+function readPersistedDbMode(): { mode: DbBackendMode; updatedAt?: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(MODE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { mode?: unknown; updatedAt?: unknown };
+    if (parsed?.mode !== 'neon' && parsed?.mode !== 'firestore') return null;
+    return {
+      mode: parsed.mode,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getLastConfirmedDbBackendMode(): DbBackendMode | null {
+  if (cachedMode) return cachedMode.mode;
+  return readPersistedDbMode()?.mode ?? null;
+}
+
+export function syncDbBackendModeCache(mode: DbBackendMode, updatedAt?: string): void {
+  cachedMode = { mode, updatedAt, fetchedAt: Date.now() };
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        MODE_STORAGE_KEY,
+        JSON.stringify({ mode, updatedAt: updatedAt || null, savedAt: Date.now() }),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}
 
 export function invalidateDbBackendModeCache(): void {
   cachedMode = null;
 }
 
-export async function fetchDbBackendMode(forceRefresh = false): Promise<DbBackendMode> {
+export async function fetchDbBackendModeState(forceRefresh = false): Promise<DbModeState> {
   if (!forceRefresh && cachedMode && Date.now() - cachedMode.fetchedAt < MODE_CACHE_TTL_MS) {
-    return cachedMode.mode;
+    return {
+      ok: true,
+      mode: cachedMode.mode,
+      updatedAt: cachedMode.updatedAt,
+      locked: true,
+    };
   }
+  const persisted = readPersistedDbMode();
   try {
-    const res = await fetch('/api/db/mode', { cache: 'no-store' });
-    if (!res.ok) return 'firestore';
+    const res = await fetch(`/api/db/mode?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (!res.ok) {
+      const fallback = cachedMode ?? persisted;
+      return {
+        ok: false,
+        mode: fallback?.mode ?? 'firestore',
+        updatedAt: fallback?.updatedAt,
+        fromCache: Boolean(fallback),
+      };
+    }
     const data = (await res.json().catch(() => null)) as DbModeResponse | null;
-    const mode: DbBackendMode = data?.mode === 'neon' ? 'neon' : 'firestore';
-    cachedMode = { mode, fetchedAt: Date.now() };
-    return mode;
+    if (!data?.ok || (data.mode !== 'neon' && data.mode !== 'firestore')) {
+      const fallback = cachedMode ?? persisted;
+      return {
+        ok: false,
+        mode: fallback?.mode ?? 'firestore',
+        updatedAt: fallback?.updatedAt,
+        fromCache: Boolean(fallback),
+      };
+    }
+    syncDbBackendModeCache(data.mode, data.updatedAt);
+    return {
+      ok: true,
+      mode: data.mode,
+      updatedAt: data.updatedAt,
+      locked: true,
+    };
   } catch {
-    return 'firestore';
+    const fallback = cachedMode ?? persisted;
+    return {
+      ok: false,
+      mode: fallback?.mode ?? 'firestore',
+      updatedAt: fallback?.updatedAt,
+      fromCache: Boolean(fallback),
+    };
   }
+}
+
+export async function fetchDbBackendMode(forceRefresh = false): Promise<DbBackendMode> {
+  const state = await fetchDbBackendModeState(forceRefresh);
+  return state.mode;
 }
 
 export async function getMemberAuthHeader(): Promise<Record<string, string>> {
@@ -298,7 +383,7 @@ export async function neonMemberWithdraw(netAmount: number): Promise<{
 export async function neonAdminSetMode(
   adminToken: string,
   mode: DbBackendMode,
-): Promise<{ ok: boolean; mode?: DbBackendMode; error?: string }> {
+): Promise<{ ok: boolean; mode?: DbBackendMode; updatedAt?: string; error?: string }> {
   const res = await fetch('/api/db/admin/set-mode', {
     method: 'POST',
     headers: {
@@ -310,12 +395,18 @@ export async function neonAdminSetMode(
   const data = (await res.json().catch(() => ({}))) as {
     ok?: boolean;
     mode?: DbBackendMode;
+    updatedAt?: string;
     error?: string;
   };
-  if (res.ok && data.ok) {
-    cachedMode = { mode: data.mode === 'neon' ? 'neon' : 'firestore', fetchedAt: Date.now() };
+  if (res.ok && data.ok && (data.mode === 'neon' || data.mode === 'firestore')) {
+    syncDbBackendModeCache(data.mode, data.updatedAt);
   }
-  return { ok: Boolean(res.ok && data.ok), mode: data.mode, error: data.error };
+  return {
+    ok: Boolean(res.ok && data.ok),
+    mode: data.mode,
+    updatedAt: data.updatedAt,
+    error: data.error,
+  };
 }
 
 export async function neonAdminGetOverview(
