@@ -16,6 +16,7 @@ import {
   handleDbHealth,
   handleDbLogin,
   handleDbMemberActivate,
+  handleDbMemberBootstrap,
   handleDbMemberProfile,
   handleDbMemberWithdraw,
   handleDbModeGet,
@@ -71,6 +72,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await handleDbLogin(req, res);
       case 'member/profile':
         return await handleDbMemberProfile(req, res);
+      case 'member/bootstrap':
+        return await handleDbMemberBootstrap(req, res);
       case 'member/video-reward':
         return await handleDbVideoReward(req, res);
       case 'member/claim-commission':

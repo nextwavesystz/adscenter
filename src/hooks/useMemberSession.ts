@@ -57,6 +57,8 @@ import {
 } from '../utils/referralLock';
 import {
   fetchDbBackendMode,
+  neonMemberActivate,
+  neonMemberBootstrap,
   neonMemberClaimCommission,
   neonMemberGetProfile,
   neonMemberPatchProfile,
@@ -498,18 +500,27 @@ export function useMemberSession(options?: {
 
   useEffect(() => {
     let active = true;
-    void fetchDbBackendMode()
+    const safetyTimer = window.setTimeout(() => {
+      if (active) setDbModeChecked(true);
+    }, 3000);
+    void fetchDbBackendMode(true)
       .then((mode) => {
-        if (active) {
-          setDbMode(mode);
-          setDbModeChecked(true);
+        if (!active) return;
+        window.clearTimeout(safetyTimer);
+        setDbMode(mode);
+        if (mode === 'neon') {
+          setQuotaExceeded(false);
         }
+        setDbModeChecked(true);
       })
       .catch(() => {
-        if (active) setDbModeChecked(true);
+        if (!active) return;
+        window.clearTimeout(safetyTimer);
+        setDbModeChecked(true);
       });
     return () => {
       active = false;
+      window.clearTimeout(safetyTimer);
     };
   }, [firebaseUid]);
 
@@ -745,10 +756,21 @@ export function useMemberSession(options?: {
 
   // Single lightweight live profile listener + delayed getDoc fallback so opening account never wastes double reads
   useEffect(() => {
-    if (!enabled || !authReady || !effectiveUid || quotaExceeded) {
+    if (!enabled || !authReady || !effectiveUid) {
       if (!enabled) {
         setProfileLoading(false);
       }
+      return;
+    }
+
+    // Critical: WAIT until backend mode is known before ever touching Firestore,
+    // so Neon Live users never get trapped on Firestore's daily quota error.
+    if (!isImpersonating && !dbModeChecked) {
+      setProfileLoading(true);
+      return;
+    }
+
+    if (dbMode !== 'neon' && quotaExceeded) {
       return;
     }
 
@@ -768,7 +790,8 @@ export function useMemberSession(options?: {
       cachedAux?.l2 && cachedAux?.l3 ? cachedAux.cachedAt : 0;
     lastCommissionSumRef.current = null;
 
-    if (dbMode === 'neon' && !isImpersonating && dbModeChecked) {
+    if (dbMode === 'neon' && !isImpersonating) {
+      setQuotaExceeded(false);
       let cancelled = false;
       void (async () => {
         try {
@@ -1051,7 +1074,7 @@ export function useMemberSession(options?: {
   // Lightweight once-per-day activity touch (Tanzania EAT) so Today Active Users reflects logins/visits too
   const activityPingedDayRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!enabled || isImpersonating || quotaExceeded || !auth.currentUser || !profile) return;
+    if (!enabled || isImpersonating || quotaExceeded || dbMode === 'neon' || !auth.currentUser || !profile) return;
     const eatFormatter = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Dar_es_Salaam',
       year: 'numeric',
@@ -1088,6 +1111,7 @@ export function useMemberSession(options?: {
       !enabled ||
       isImpersonating ||
       quotaExceeded ||
+      dbMode === 'neon' ||
       !auth.currentUser ||
       !profile ||
       auth.currentUser.email?.toLowerCase() === OWNER_ADMIN_EMAIL
@@ -1140,7 +1164,7 @@ export function useMemberSession(options?: {
 
   // Atomically claim any earned referral commissions into user's wallet
   useEffect(() => {
-    if (!enabled || isImpersonating || quotaExceeded || !auth.currentUser || !profile) return;
+    if (!enabled || isImpersonating || quotaExceeded || dbMode === 'neon' || !auth.currentUser || !profile) return;
     const pending = commissions.find(
       (c) => c.status === 'earned' && !claimingIdsRef.current.has(c.id),
     );
@@ -1249,6 +1273,45 @@ export function useMemberSession(options?: {
 
       // Cross-browser / repeat-signup authoritative lock keyed by non-PII SHA-256 phone digest
       const localLockedRef = captureAndLockRef();
+      if (dbMode === 'neon') {
+        const seedWatched = Array.from(
+          new Set(guestWallet.watchedIds.filter((id) => Number.isInteger(id) && id > 0)),
+        ).slice(0, 100);
+        const maxGuestReward = seedWatched.length * 8000;
+        const seedProfit = Math.min(maxGuestReward, Math.max(0, Math.round(guestWallet.profit)));
+        const res = await neonMemberBootstrap({
+          username: cleanUsername,
+          email: contactEmail,
+          fullName: payload.fullName.trim().slice(0, 80),
+          phone: normalizedPhone,
+          packageId: payload.packageId,
+          invitedByCode: localLockedRef || payload.invitedByCode,
+          watchedIds: seedWatched,
+          profit: seedProfit,
+        });
+        if (!res.ok || !res.profile) {
+          if (res.kind === 'phone') {
+            throw new DuplicateAccountError('phone', res.existingUsername, res.error);
+          }
+          if (res.kind === 'username') {
+            throw new DuplicateAccountError('username', res.existingUsername, res.error);
+          }
+          throw new Error(res.error || 'Imeshindwa kufungua akaunti kwenye Neon.');
+        }
+        saveLastKnownUsername(res.profile.username);
+        if (res.profile.invitedByCode) {
+          lockReferrerIfUnlocked(res.profile.invitedByCode);
+          setCapturedRef(res.profile.invitedByCode);
+        } else {
+          lockNoReferrerIfUnlocked();
+          setCapturedRef('');
+        }
+        setProfile(res.profile);
+        setWithdrawalsLoaded(true);
+        setProfileLoading(false);
+        setQuotaExceeded(false);
+        return;
+      }
       const phoneLockId = await hashPhoneForRefLock(normalizedPhone);
       let phoneLockStatus: 'exists' | 'missing' | 'unavailable' = 'unavailable';
       let serverLockedSponsor: string | null = null;
@@ -1485,7 +1548,7 @@ export function useMemberSession(options?: {
         handleFirestoreError(error, OperationType.CREATE, userPath);
       }
     },
-    [guestWallet.balance, guestWallet.profit, guestWallet.watchedIds],
+    [dbMode, guestWallet.balance, guestWallet.profit, guestWallet.watchedIds],
   );
 
   const signUpWithUsername = useCallback(
@@ -1510,29 +1573,31 @@ export function useMemberSession(options?: {
         throw new Error('Weka namba sahihi ya simu ya Tanzania (mfano 07XXXXXXXX au 06XXXXXXXX).');
       }
 
-      // Check duplicate phone BEFORE creating Auth account (prevents Simba vs Tembo duplicate accounts!)
-      const phoneLockId = await hashPhoneForRefLock(normalizedPhone);
-      if (phoneLockId) {
-        const existingPhoneLock = await raceWithTimeout(
-          getDoc(doc(db, 'phone_ref_locks', phoneLockId)).catch(() => null),
-          2500,
-        );
-        if (existingPhoneLock?.exists()) {
-          const rawOwner = String(existingPhoneLock.data().ownerUsername ?? '').trim().toLowerCase();
-          const cleanOwner = normalizeUsername(rawOwner);
-          throw new DuplicateAccountError(
-            'phone',
-            cleanOwner.length >= 3 && cleanOwner.length <= 24 ? cleanOwner : undefined,
+      // Check duplicate phone BEFORE creating Auth account (in Neon mode, server enforces uniqueness atomically)
+      if (dbMode !== 'neon') {
+        const phoneLockId = await hashPhoneForRefLock(normalizedPhone);
+        if (phoneLockId) {
+          const existingPhoneLock = await raceWithTimeout(
+            getDoc(doc(db, 'phone_ref_locks', phoneLockId)).catch(() => null),
+            2500,
           );
+          if (existingPhoneLock?.exists()) {
+            const rawOwner = String(existingPhoneLock.data().ownerUsername ?? '').trim().toLowerCase();
+            const cleanOwner = normalizeUsername(rawOwner);
+            throw new DuplicateAccountError(
+              'phone',
+              cleanOwner.length >= 3 && cleanOwner.length <= 24 ? cleanOwner : undefined,
+            );
+          }
         }
-      }
 
-      const existingRef = await raceWithTimeout(
-        getDoc(doc(db, 'referrals', cleanUsername)).catch(() => null),
-        1500,
-      );
-      if (existingRef?.exists()) {
-        throw new DuplicateAccountError('username', cleanUsername);
+        const existingRef = await raceWithTimeout(
+          getDoc(doc(db, 'referrals', cleanUsername)).catch(() => null),
+          1500,
+        );
+        if (existingRef?.exists()) {
+          throw new DuplicateAccountError('username', cleanUsername);
+        }
       }
 
       const authEmail = identifierToAuthEmail(cleanUsername);
@@ -1561,7 +1626,7 @@ export function useMemberSession(options?: {
         setCreatingProfile(false);
       }
     },
-    [createProfileDoc],
+    [createProfileDoc, dbMode],
   );
 
   const signInWithUsername = useCallback(async (identifier: string, password: string) => {
@@ -1711,6 +1776,14 @@ export function useMemberSession(options?: {
         throw new Error('Upo kwenye hali ya ukaguzi wa Admin. Rudi Admin Portal kubadili kifurushi.');
       }
       if (!auth.currentUser || !profile || profile.activationStatus === 'active') return;
+      if (dbMode === 'neon') {
+        const res = await neonMemberPatchProfile({ packageId });
+        if (!res.ok || !res.profile) {
+          throw new Error(res.error || 'Imeshindwa kubadili kifurushi.');
+        }
+        setProfile(res.profile);
+        return;
+      }
       const userPath = `users/${auth.currentUser.uid}`;
       try {
         await updateDoc(doc(db, 'users', auth.currentUser.uid), {
@@ -1733,7 +1806,7 @@ export function useMemberSession(options?: {
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
-    [isImpersonating, profile, syncTeamMemberFields],
+    [dbMode, isImpersonating, profile, syncTeamMemberFields],
   );
 
   const markPaymentPending = useCallback(
@@ -1742,6 +1815,23 @@ export function useMemberSession(options?: {
         throw new Error('Upo kwenye hali ya ukaguzi wa Admin. Huwezi kuanzisha malipo ya mteja.');
       }
       if (!auth.currentUser || !profile) return;
+      if (dbMode === 'neon') {
+        if (profile.activationStatus === 'active') {
+          if (!canUpgradePackage(profile.packageId, packageId)) {
+            throw new Error('Huwezi kushusha daraja la package. Chagua daraja la juu pekee.');
+          }
+          const res = await neonMemberPatchProfile({ lastOrderId: orderId });
+          if (res.ok && res.profile) setProfile(res.profile);
+          return;
+        }
+        const res = await neonMemberPatchProfile({
+          packageId,
+          lastOrderId: orderId,
+          activationStatus: 'pending_payment',
+        });
+        if (res.ok && res.profile) setProfile(res.profile);
+        return;
+      }
       const userPath = `users/${auth.currentUser.uid}`;
       if (profile.activationStatus === 'active') {
         if (!canUpgradePackage(profile.packageId, packageId)) {
@@ -1795,7 +1885,7 @@ export function useMemberSession(options?: {
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
-    [isImpersonating, profile, syncTeamMemberFields],
+    [dbMode, isImpersonating, profile, syncTeamMemberFields],
   );
 
   const markActivated = useCallback(
@@ -1812,6 +1902,16 @@ export function useMemberSession(options?: {
       }
 
       const uid = auth.currentUser.uid;
+      if (dbMode === 'neon') {
+        const res = await neonMemberActivate(effectiveOrderId, paidPkg);
+        if (!res.ok || !res.profile) {
+          throw new Error(
+            res.error || 'Imeshindwa kuthibitisha malipo ya akaunti yako kwenye Neon.',
+          );
+        }
+        setProfile(res.profile);
+        return;
+      }
       const userPath = `users/${uid}`;
 
       try {
@@ -1939,7 +2039,7 @@ export function useMemberSession(options?: {
         handleFirestoreError(error, OperationType.WRITE, userPath);
       }
     },
-    [isImpersonating, profile, syncTeamMemberFields],
+    [dbMode, isImpersonating, profile, syncTeamMemberFields],
   );
 
   const creditReward = useCallback(
@@ -2263,13 +2363,52 @@ export function useMemberSession(options?: {
         withdrawHistory: [record, ...prev.withdrawHistory],
       }));
     },
-    [isImpersonating, profile],
+    [dbMode, isImpersonating, profile],
   );
+
+  const loadNeonProfileSnapshot = useCallback(async () => {
+    const { status, data } = await neonMemberGetProfile();
+    if (status === 200 && data?.ok && data.profile) {
+      setQuotaExceeded(false);
+      setProfile(data.profile);
+      setMemberWithdrawals(
+        (data.withdrawals ?? []).map((w) => {
+          const { feeAmount, netAmount } = getWithdrawBreakdown(w.amount, w.fee, w.netAmount);
+          return {
+            id: w.id,
+            amount: w.amount,
+            fee: feeAmount,
+            netAmount,
+            payoutSource: w.payoutSource === 'video_special' ? 'video_special' : 'referral',
+            date: w.createdAt,
+            status: w.status,
+          };
+        }),
+      );
+      setWithdrawalsLoaded(true);
+      setCommissions(data.commissions ?? []);
+      const tList = data.teamMembers ?? [];
+      setTeamByLevel({
+        l1: tList.filter((t) => t.level === 1),
+        l2: tList.filter((t) => t.level === 2),
+        l3: tList.filter((t) => t.level === 3),
+      });
+      return true;
+    }
+    return false;
+  }, []);
 
   const refreshMemberData = useCallback(async () => {
     setQuotaExceeded(false);
     const uid = effectiveUid;
     if (!uid) return;
+    const latestMode = await fetchDbBackendMode(true).catch(() => dbMode);
+    setDbMode(latestMode);
+    setDbModeChecked(true);
+    if (latestMode === 'neon' && !isImpersonating) {
+      await loadNeonProfileSnapshot().catch(() => {});
+      return;
+    }
     clearMemberAuxCache(uid);
     teamLoadedForUidRef.current = null;
     lastTeamTabFetchAtRef.current = 0;
@@ -2294,18 +2433,28 @@ export function useMemberSession(options?: {
       }
     }
     await Promise.allSettled([fetchWithdrawals(uid), fetchCommissions(uid)]);
-  }, [effectiveUid, fetchWithdrawals, fetchCommissions, fetchTeamData]);
+  }, [dbMode, effectiveUid, fetchWithdrawals, fetchCommissions, fetchTeamData, isImpersonating, loadNeonProfileSnapshot]);
 
   const refreshWithdrawals = useCallback(async () => {
     const uid = effectiveUid;
-    if (!uid || quotaExceeded) return;
+    if (!uid) return;
+    if (dbMode === 'neon' && !isImpersonating) {
+      await loadNeonProfileSnapshot().catch(() => {});
+      return;
+    }
+    if (quotaExceeded) return;
     clearMemberAuxCache(uid);
     await fetchWithdrawals(uid);
-  }, [effectiveUid, quotaExceeded, fetchWithdrawals]);
+  }, [dbMode, effectiveUid, isImpersonating, loadNeonProfileSnapshot, quotaExceeded, fetchWithdrawals]);
 
   const refreshTeamData = useCallback(async () => {
     const uid = effectiveUid;
-    if (!uid || quotaExceeded || profile?.activationStatus !== 'active') return;
+    if (!uid || profile?.activationStatus !== 'active') return;
+    if (dbMode === 'neon' && !isImpersonating) {
+      await loadNeonProfileSnapshot().catch(() => {});
+      return;
+    }
+    if (quotaExceeded) return;
     clearMemberAuxCache(uid);
     lastTeamTabFetchAtRef.current = Date.now();
     try {
@@ -2319,7 +2468,7 @@ export function useMemberSession(options?: {
         console.error('Failed to refresh team data:', error);
       }
     }
-  }, [effectiveUid, quotaExceeded, profile?.activationStatus, fetchTeamData]);
+  }, [dbMode, effectiveUid, isImpersonating, loadNeonProfileSnapshot, quotaExceeded, profile?.activationStatus, fetchTeamData]);
 
   const logout = useCallback(async () => {
     await signOut(auth);

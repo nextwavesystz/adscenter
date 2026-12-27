@@ -59,6 +59,7 @@ import {
   handleDbHealth,
   handleDbLogin,
   handleDbMemberActivate,
+  handleDbMemberBootstrap,
   handleDbMemberProfile,
   handleDbMemberWithdraw,
   handleDbModeGet,
@@ -1219,6 +1220,9 @@ async function startServer() {
   });
   app.all('/api/db/member/profile', (req: Request, res: Response) => {
     void handleDbMemberProfile(req, res);
+  });
+  app.post('/api/db/member/bootstrap', (req: Request, res: Response) => {
+    void handleDbMemberBootstrap(req, res);
   });
   app.post('/api/db/member/video-reward', (req: Request, res: Response) => {
     void handleDbVideoReward(req, res);

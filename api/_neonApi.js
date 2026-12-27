@@ -757,19 +757,28 @@ export async function handleDbMemberProfile(req, res) {
         current.activation_status !== 'active' && typeof body?.packageId === 'string'
           ? normalizePkg(body.packageId)
           : current.package_id;
+      const nextOrderId =
+        typeof body?.lastOrderId === 'string' && body.lastOrderId.trim()
+          ? body.lastOrderId.trim().slice(0, 64)
+          : current.last_order_id;
+      const nextActivationStatus =
+        current.activation_status !== 'active' && body?.activationStatus === 'pending_payment'
+          ? 'pending_payment'
+          : current.activation_status;
 
       const updated = await sql.query(
         `UPDATE users
-         SET full_name = $2, phone = $3, package_id = $4, updated_at = NOW()
+         SET full_name = $2, phone = $3, package_id = $4,
+             last_order_id = $5, activation_status = $6, updated_at = NOW()
          WHERE uid = $1
          RETURNING *`,
-        [session.uid, nextName, nextPhone, nextPkg],
+        [session.uid, nextName, nextPhone, nextPkg, nextOrderId, nextActivationStatus],
       );
       await sql.query(
         `UPDATE team_members
-         SET full_name = $2, phone = $3, package_id = $4, updated_at = NOW()
+         SET full_name = $2, phone = $3, package_id = $4, activation_status = $5, updated_at = NOW()
          WHERE uid = $1`,
-        [session.uid, nextName, nextPhone, nextPkg],
+        [session.uid, nextName, nextPhone, nextPkg, nextActivationStatus],
       );
       res.status(200).json({ ok: true, profile: sanitizeUserRow(updated[0]) });
     } catch (err) {
@@ -779,6 +788,137 @@ export async function handleDbMemberProfile(req, res) {
   }
 
   res.status(405).json({ error: 'Method not allowed' });
+}
+
+export async function handleDbMemberBootstrap(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+  const session = await requireMemberAuthAsync(req);
+  if (!session?.uid) {
+    res.status(401).json({ ok: false, error: 'Tafadhali ingia kwanza.' });
+    return;
+  }
+  const sql = ensureDb(res);
+  if (!sql) return;
+  try {
+    const existingSelf = await sql.query(`SELECT * FROM users WHERE uid = $1 LIMIT 1`, [session.uid]);
+    if (existingSelf[0]) {
+      res.status(200).json({ ok: true, profile: sanitizeUserRow(existingSelf[0]), alreadyExists: true });
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const username = normalizeUsername(body?.username);
+    const fullName = String(body?.fullName || '').trim().slice(0, 80);
+    const phone = normalizePhone(body?.phone);
+    const emailRaw = String(body?.email || '').trim().toLowerCase().slice(0, 120);
+    const email = emailRaw.includes('@') ? emailRaw : `${username}@adscentertz.site`;
+    const packageId = normalizePkg(body?.packageId);
+    const requestedSponsor = normalizeUsername(body?.invitedByCode || '');
+    const watchedIds = Array.isArray(body?.watchedIds)
+      ? Array.from(new Set(body.watchedIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))).slice(0, 100)
+      : [];
+    const maxSeed = watchedIds.length * 8000;
+    const rawProfit = Number(body?.profit ?? 0);
+    const seedProfit = Number.isFinite(rawProfit) ? Math.min(maxSeed, Math.max(0, Math.round(rawProfit))) : 0;
+
+    if (!username) {
+      res.status(400).json({ ok: false, error: 'Username inapaswa kuwa herufi 3–24 bila nafasi.' });
+      return;
+    }
+    if (fullName.length < 2) {
+      res.status(400).json({ ok: false, error: 'Andika jina kamili sahihi.' });
+      return;
+    }
+    if (!phone) {
+      res.status(400).json({ ok: false, error: 'Weka namba sahihi ya simu ya Tanzania.' });
+      return;
+    }
+
+    const dupUser = await sql.query(`SELECT owner_uid FROM referrals WHERE code = $1 LIMIT 1`, [username]);
+    if (dupUser[0] && String(dupUser[0].owner_uid) !== session.uid) {
+      res.status(409).json({
+        ok: false,
+        kind: 'username',
+        existingUsername: username,
+        error: `Username "@${username}" tayari imechukuliwa.`,
+      });
+      return;
+    }
+
+    const lockId = hashPhoneRefLock(phone);
+    const existingLock = await sql.query(
+      `SELECT id, sponsor_code, owner_username FROM phone_ref_locks WHERE id = $1 LIMIT 1`,
+      [lockId],
+    );
+    if (existingLock[0]?.owner_username && String(existingLock[0].owner_username) !== username) {
+      res.status(409).json({
+        ok: false,
+        kind: 'phone',
+        existingUsername: String(existingLock[0].owner_username),
+        error: `Namba hii tayari imesajiliwa na akaunti "@${existingLock[0].owner_username}". Tafadhali ingia (Login).`,
+      });
+      return;
+    }
+
+    let invitedByCode = null;
+    if (existingLock[0]?.sponsor_code && existingLock[0].sponsor_code !== '__none__') {
+      invitedByCode = String(existingLock[0].sponsor_code);
+    } else if (requestedSponsor && requestedSponsor !== username) {
+      const spRows = await sql.query(`SELECT code FROM referrals WHERE code = $1 LIMIT 1`, [
+        requestedSponsor,
+      ]);
+      if (spRows[0]) invitedByCode = String(spRows[0].code);
+    }
+
+    let userCreated = false;
+    try {
+      await sql.query(
+        `INSERT INTO users (
+           uid, username, email, full_name, phone, package_id, activation_status,
+           invited_by_code, commission_earned, profit, balance, watched_ids,
+           video_withdraw_allowed, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,'unpaid',$7,0,$8,$8,$9::int[],FALSE,NOW(),NOW())`,
+        [session.uid, username, email, fullName, phone, packageId, invitedByCode, seedProfit, watchedIds],
+      );
+      userCreated = true;
+      await sql.query(
+        `INSERT INTO referrals (code, owner_uid, owner_username, parent_code, created_at)
+         VALUES ($1,$2,$3,$4,NOW())
+         ON CONFLICT (code) DO NOTHING`,
+        [username, session.uid, username, invitedByCode],
+      );
+      const { u1, u2, u3 } = await resolveUplines(sql, invitedByCode, session.uid);
+      await sql.query(
+        `INSERT INTO team_members (
+           uid, username, full_name, phone, email, package_id, activation_status,
+           invited_by_code, upline1_uid, upline2_uid, upline3_uid, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,'unpaid',$7,$8,$9,$10,NOW(),NOW())
+         ON CONFLICT (uid) DO NOTHING`,
+        [session.uid, username, fullName, phone, email, packageId, invitedByCode, u1, u2, u3],
+      );
+      await sql.query(
+        `INSERT INTO phone_ref_locks (id, sponsor_code, owner_username, locked_at, updated_at)
+         VALUES ($1,$2,$3,NOW(),NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           owner_username = EXCLUDED.owner_username,
+           updated_at = NOW()`,
+        [lockId, invitedByCode || '__none__', username],
+      );
+    } catch (insertErr) {
+      if (userCreated) {
+        await sql.query(`DELETE FROM users WHERE uid = $1`, [session.uid]).catch(() => undefined);
+      }
+      throw insertErr;
+    }
+
+    const createdRows = await sql.query(`SELECT * FROM users WHERE uid = $1 LIMIT 1`, [session.uid]);
+    res.status(201).json({ ok: true, profile: sanitizeUserRow(createdRows[0]) });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: sanitizeErr(err) });
+  }
 }
 
 export async function handleDbVideoReward(req, res) {

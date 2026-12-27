@@ -134,9 +134,11 @@ export async function neonMemberGetProfile(): Promise<{
 }
 
 export async function neonMemberPatchProfile(patch: {
-  fullName: string;
-  phone: string;
-  packageId: PackageId;
+  fullName?: string;
+  phone?: string;
+  packageId?: PackageId;
+  lastOrderId?: string;
+  activationStatus?: 'pending_payment';
 }): Promise<{ ok: boolean; profile?: MemberProfile; error?: string }> {
   const headers = await getMemberAuthHeader();
   const res = await fetch('/api/db/member/profile', {
@@ -150,6 +152,75 @@ export async function neonMemberPatchProfile(patch: {
     error?: string;
   };
   return { ok: Boolean(res.ok && data.ok), profile: data.profile, error: data.error };
+}
+
+export async function neonMemberBootstrap(payload: {
+  username: string;
+  email?: string;
+  fullName: string;
+  phone: string;
+  packageId: PackageId;
+  invitedByCode?: string;
+  watchedIds?: number[];
+  profit?: number;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  kind?: 'phone' | 'username';
+  existingUsername?: string;
+  profile?: MemberProfile;
+  error?: string;
+}> {
+  const headers = await getMemberAuthHeader();
+  const res = await fetch('/api/db/member/bootstrap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    kind?: 'phone' | 'username';
+    existingUsername?: string;
+    profile?: MemberProfile;
+    error?: string;
+  };
+  return {
+    ok: Boolean(res.ok && data.ok),
+    status: res.status,
+    kind: data.kind,
+    existingUsername: data.existingUsername,
+    profile: data.profile,
+    error: data.error,
+  };
+}
+
+export async function neonMemberActivate(
+  orderId: string,
+  packageId: PackageId,
+): Promise<{
+  ok: boolean;
+  profile?: MemberProfile;
+  commissionsCreated?: CommissionRecord[];
+  error?: string;
+}> {
+  const headers = await getMemberAuthHeader();
+  const res = await fetch('/api/db/member/activate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ orderId, packageId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    profile?: MemberProfile;
+    commissionsCreated?: CommissionRecord[];
+    error?: string;
+  };
+  return {
+    ok: Boolean(res.ok && data.ok),
+    profile: data.profile,
+    commissionsCreated: data.commissionsCreated,
+    error: data.error,
+  };
 }
 
 export async function neonMemberVideoReward(
