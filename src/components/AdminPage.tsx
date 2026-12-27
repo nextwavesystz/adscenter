@@ -95,6 +95,12 @@ import { AdminTillSmsPanel } from './AdminTillSmsPanel';
 import { AdminNeonPanel } from './AdminNeonPanel';
 import { LiveSpringCard } from './LiveSpringCard';
 import { OneUITabButton } from './OneUITabButton';
+import {
+  fetchDbBackendMode,
+  neonAdminActivate,
+  neonAdminGetOverview,
+  neonAdminWithdrawalDecision,
+} from '../lib/neonClient';
 
 const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
 
@@ -1028,6 +1034,43 @@ export function AdminPage({
         setFirestoreError(null);
         setFirestoreQuotaExceeded(false);
         return;
+      }
+
+      const activeMode = await fetchDbBackendMode(bypassCache);
+      if (activeMode === 'neon') {
+        const overview = await neonAdminGetOverview(adminToken);
+        if (overview && overview.ok) {
+          setMembers(overview.members);
+          const activeCnt = overview.members.filter((m) => m.activationStatus === 'active').length;
+          setServerUserCounts({
+            total: overview.members.length,
+            active: activeCnt,
+          });
+          setWithdrawals(
+            overview.withdrawals.map((w) => {
+              const netAmount = w.netAmount ?? w.amount;
+              const fee = w.fee ?? Math.max(0, w.amount - netAmount);
+              return {
+                id: w.id,
+                userId: w.userId,
+                amount: w.amount,
+                fee,
+                netAmount,
+                payoutSource: w.payoutSource === 'video_special' ? 'video_special' : 'referral',
+                phone: w.phone,
+                status: w.status,
+                createdAt: w.createdAt,
+              };
+            }),
+          );
+          setCommissions(overview.commissions);
+          setFirestoreError(null);
+          setFirestoreQuotaExceeded(false);
+          const syncedIso = new Date().toISOString();
+          lastSyncedAtRef.current = syncedIso;
+          setLastSyncedAt(syncedIso);
+          return;
+        }
       }
 
       const adminUid = firebaseUser?.uid ?? 'owner';
@@ -2501,6 +2544,29 @@ export function AdminPage({
         : member.lastOrderId || `ADMIN_${Date.now().toString().slice(-8)}`);
 
     try {
+      if ((await fetchDbBackendMode()) === 'neon') {
+        if (!adminToken) {
+          pushToast('err', 'Session ya Admin imeisha. Tafadhali ingia tena.');
+          return false;
+        }
+        const res = await neonAdminActivate(adminToken, member.uid, targetPkg, overrideOrderId?.trim());
+        if (!res.ok || !res.member) {
+          pushToast('err', res.error || 'Imeshindwa kuwasha/kupandisha akaunti kwenye Neon.');
+          return false;
+        }
+        const updatedMember = res.member;
+        setMembers((prev) =>
+          prev.map((m) => (m.uid === updatedMember.uid ? updatedMember : m)),
+        );
+        if (res.commissionsCreated && res.commissionsCreated.length > 0) {
+          setCommissions((prev) => [...res.commissionsCreated!, ...prev]);
+        }
+        pushToast(
+          'ok',
+          `${updatedMember.fullName} (@${updatedMember.username}) amewashwa/amepandishwa kwenye ${targetPkg.toUpperCase()} (Neon)!`,
+        );
+        return true;
+      }
       let shouldWriteUsedOrder = !isDowngrade;
       if (!isDowngrade) {
         const usedSnap = await getDoc(doc(db, 'used_orders', orderId));
@@ -3798,6 +3864,31 @@ export function AdminPage({
     const busyKey = `wd-${row.id}`;
     setActionBusyKey(busyKey);
     try {
+      if ((await fetchDbBackendMode()) === 'neon') {
+        if (!adminToken) {
+          pushToast('err', 'Session ya Admin imeisha. Tafadhali ingia tena.');
+          return;
+        }
+        const res = await neonAdminWithdrawalDecision(adminToken, row.id, 'approved');
+        if (!res.ok || !res.withdrawal) {
+          pushToast(
+            'err',
+            res.error || 'Imeshindwa kuthibitisha ombi hili kwenye Neon.',
+          );
+          if (res.status === 409) {
+            void loadAdminFirestoreData(true, true);
+          }
+          return;
+        }
+        setWithdrawals((prev) =>
+          prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
+        );
+        pushToast(
+          'ok',
+          `Ombi #${row.id} limethibitishwa (Approved) kwenye Neon PostgreSQL!`,
+        );
+        return;
+      }
       // Re-verify fresh Firestore state right before approving to prevent multi-tab or stale-cache double payouts
       const [freshWdSnap, freshUserSnap, freshUserWdsSnap] = await Promise.all([
         getDoc(doc(db, 'users', row.userId, 'withdrawals', row.id)),
@@ -3947,6 +4038,32 @@ export function AdminPage({
     const busyKey = `wd-cancel-${row.id}`;
     setActionBusyKey(busyKey);
     try {
+      if ((await fetchDbBackendMode()) === 'neon') {
+        if (!adminToken) {
+          pushToast('err', 'Session ya Admin imeisha. Tafadhali ingia tena.');
+          return;
+        }
+        const res = await neonAdminWithdrawalDecision(adminToken, row.id, 'cancelled');
+        if (!res.ok || !res.withdrawal) {
+          pushToast(
+            'err',
+            res.error || 'Imeshindwa kughairi ombi hili kwenye Neon.',
+          );
+          if (res.status === 409) {
+            void loadAdminFirestoreData(true, true);
+          }
+          return;
+        }
+        setWithdrawals((prev) =>
+          prev.map((item) => (item.id === row.id ? { ...item, status: 'cancelled' } : item)),
+        );
+        void loadAdminFirestoreData(true, true);
+        pushToast(
+          'ok',
+          `Ombi #${row.id} limeghairiwa (Cancelled) na salio limerudishwa salama kwenye Neon.`,
+        );
+        return;
+      }
       const [freshWdSnap, freshUserSnap] = await Promise.all([
         getDoc(doc(db, 'users', row.userId, 'withdrawals', row.id)),
         getDoc(doc(db, 'users', row.userId)),
@@ -6489,6 +6606,9 @@ export function AdminPage({
           preloadedMembers={members}
           preloadedCommissions={commissions}
           preloadedWithdrawals={withdrawals}
+          onModeChanged={() => {
+            void loadAdminFirestoreData(true, true, true);
+          }}
           onNotify={pushToast}
         />
 

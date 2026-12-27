@@ -55,6 +55,15 @@ import {
   lockReferrerIfUnlocked,
   NO_REF_SENTINEL,
 } from '../utils/referralLock';
+import {
+  fetchDbBackendMode,
+  neonMemberClaimCommission,
+  neonMemberGetProfile,
+  neonMemberPatchProfile,
+  neonMemberVideoReward,
+  neonMemberWithdraw,
+  type DbBackendMode,
+} from '../lib/neonClient';
 
 export interface MemberProfile {
   uid: string;
@@ -484,6 +493,25 @@ export function useMemberSession(options?: {
       firebaseUser.emailVerified !== false,
   );
   const effectiveUid = isImpersonating ? options!.impersonateUid! : firebaseUid;
+  const [dbMode, setDbMode] = useState<DbBackendMode>('firestore');
+  const [dbModeChecked, setDbModeChecked] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetchDbBackendMode()
+      .then((mode) => {
+        if (active) {
+          setDbMode(mode);
+          setDbModeChecked(true);
+        }
+      })
+      .catch(() => {
+        if (active) setDbModeChecked(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [firebaseUid]);
 
   useEffect(() => {
     setCapturedRef(captureUrlRef());
@@ -740,6 +768,79 @@ export function useMemberSession(options?: {
       cachedAux?.l2 && cachedAux?.l3 ? cachedAux.cachedAt : 0;
     lastCommissionSumRef.current = null;
 
+    if (dbMode === 'neon' && !isImpersonating && dbModeChecked) {
+      let cancelled = false;
+      void (async () => {
+        try {
+          const { status, data } = await neonMemberGetProfile();
+          if (cancelled) return;
+          if (status === 200 && data?.ok && data.profile) {
+            settled = true;
+            setProfileLoading(false);
+            setProfile(data.profile);
+            const mappedWds: WithdrawRecord[] = (data.withdrawals ?? []).map((w) => {
+              const { feeAmount, netAmount } = getWithdrawBreakdown(w.amount, w.fee, w.netAmount);
+              return {
+                id: w.id,
+                amount: w.amount,
+                fee: feeAmount,
+                netAmount,
+                payoutSource: w.payoutSource === 'video_special' ? 'video_special' : 'referral',
+                date: w.createdAt,
+                status: w.status,
+              };
+            });
+            setMemberWithdrawals(mappedWds);
+            setWithdrawalsLoaded(true);
+            setCommissions(data.commissions ?? []);
+            const tList = data.teamMembers ?? [];
+            setTeamByLevel({
+              l1: tList.filter((t) => t.level === 1),
+              l2: tList.filter((t) => t.level === 2),
+              l3: tList.filter((t) => t.level === 3),
+            });
+            teamLoadedForUidRef.current = effectiveUid;
+            if (auth.currentUser?.email?.toLowerCase() !== OWNER_ADMIN_EMAIL) {
+              saveLastKnownUsername(data.profile.username);
+              if (data.profile.invitedByCode) {
+                lockReferrerIfUnlocked(data.profile.invitedByCode);
+              } else {
+                lockNoReferrerIfUnlocked();
+              }
+            }
+            // Auto-claim any earned commissions atomically via Serializable PostgreSQL transaction
+            const earnedList = (data.commissions ?? []).filter((c) => c.status === 'earned');
+            for (const c of earnedList) {
+              if (cancelled) break;
+              const claimRes = await neonMemberClaimCommission(c.id).catch(() => null);
+              if (claimRes?.ok && claimRes.profile && !cancelled) {
+                setProfile(claimRes.profile);
+                setCommissions((prev) =>
+                  prev.map((item) => (item.id === c.id ? { ...item, status: 'claimed' } : item)),
+                );
+              }
+            }
+            return;
+          }
+          if (status === 404) {
+            // Safe fallback for brand-new users not yet synced to Neon
+            setDbMode('firestore');
+            return;
+          }
+          settled = true;
+          setProfileLoading(false);
+        } catch {
+          if (!cancelled) {
+            settled = true;
+            setProfileLoading(false);
+          }
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const userPath = `users/${effectiveUid}`;
     const userRef = doc(db, 'users', effectiveUid);
 
@@ -825,13 +926,13 @@ export function useMemberSession(options?: {
       cancelFallbackTimer();
       unsubProfile();
     };
-  }, [enabled, authReady, effectiveUid, quotaExceeded]);
+  }, [enabled, authReady, effectiveUid, quotaExceeded, dbMode, dbModeChecked, isImpersonating]);
 
   // Load withdrawals & commissions only after profile resolves (and skip if freshly cached in sessionStorage)
   const profileUid = profile?.uid ?? null;
   const profileStatus = profile?.activationStatus ?? null;
   useEffect(() => {
-    if (!enabled || !authReady || !profileUid || quotaExceeded) return;
+    if (!enabled || !authReady || !profileUid || quotaExceeded || dbMode === 'neon') return;
     if (profileStatus === 'active') {
       const cachedAux = readMemberAuxCache(profileUid);
       if (!cachedAux?.withdrawals) {
@@ -845,7 +946,7 @@ export function useMemberSession(options?: {
         });
       }
     }
-  }, [enabled, authReady, profileUid, profileStatus, quotaExceeded, fetchWithdrawals, fetchCommissions]);
+  }, [enabled, authReady, profileUid, profileStatus, quotaExceeded, dbMode, fetchWithdrawals, fetchCommissions]);
 
   // Auto-refresh team & commissions whenever commissionEarned changes on profile
   const profileActivationStatus = profile?.activationStatus;
@@ -856,6 +957,7 @@ export function useMemberSession(options?: {
       !authReady ||
       !effectiveUid ||
       quotaExceeded ||
+      dbMode === 'neon' ||
       profileActivationStatus !== 'active' ||
       typeof profileCommissionEarned !== 'number'
     ) {
@@ -876,6 +978,7 @@ export function useMemberSession(options?: {
     authReady,
     effectiveUid,
     quotaExceeded,
+    dbMode,
     profileActivationStatus,
     profileCommissionEarned,
     fetchTeamData,
@@ -1554,6 +1657,18 @@ export function useMemberSession(options?: {
           }
         }
       }
+      if (dbMode === 'neon') {
+        const res = await neonMemberPatchProfile({
+          fullName: payload.fullName.trim().slice(0, 80),
+          phone: normalizedPhone,
+          packageId: payload.packageId,
+        });
+        if (!res.ok || !res.profile) {
+          throw new Error(res.error || 'Imeshindwa kusasisha taarifa zako.');
+        }
+        setProfile(res.profile);
+        return;
+      }
       const userPath = `users/${auth.currentUser.uid}`;
       const patch: Record<string, unknown> = {
         fullName: payload.fullName.trim().slice(0, 80),
@@ -1585,7 +1700,7 @@ export function useMemberSession(options?: {
         handleFirestoreError(error, OperationType.UPDATE, userPath);
       }
     },
-    [isImpersonating, profile, syncTeamMemberFields],
+    [dbMode, isImpersonating, profile, syncTeamMemberFields],
   );
 
   const updateSelectedPackage = useCallback(
@@ -1835,6 +1950,13 @@ export function useMemberSession(options?: {
         if (profile.watchedIds.includes(videoId) || profile.watchedIds.length >= 100) {
           return;
         }
+        if (dbMode === 'neon') {
+          const res = await neonMemberVideoReward(videoId, safeAmount).catch(() => null);
+          if (res?.ok && res.profile) {
+            setProfile(res.profile);
+          }
+          return;
+        }
         const userPath = `users/${auth.currentUser.uid}`;
         const userRef = doc(db, 'users', auth.currentUser.uid);
         try {
@@ -1889,7 +2011,7 @@ export function useMemberSession(options?: {
         };
       });
     },
-    [isImpersonating, profile],
+    [dbMode, isImpersonating, profile],
   );
 
   const recordWithdrawAttempt = useCallback(
@@ -1904,6 +2026,30 @@ export function useMemberSession(options?: {
       const txId = `AC${Date.now().toString().slice(-7)}${rand}`;
 
       if (auth.currentUser && profile) {
+        if (dbMode === 'neon') {
+          const res = await neonMemberWithdraw(safePayout);
+          if (!res.ok || !res.withdrawal || !res.profile) {
+            throw new Error(
+              res.error ||
+                'Salio la referral linaloweza kutoka halitoshi (fedha za video hazitoki).',
+            );
+          }
+          const w = res.withdrawal;
+          const { feeAmount: wFee, netAmount: wNet } = getWithdrawBreakdown(w.amount, w.fee, w.netAmount);
+          const created: WithdrawRecord = {
+            id: w.id,
+            amount: w.amount,
+            fee: wFee,
+            netAmount: wNet,
+            payoutSource: w.payoutSource === 'video_special' ? 'video_special' : 'referral',
+            date: w.createdAt,
+            status: w.status,
+          };
+          setMemberWithdrawals((prev) => [created, ...prev]);
+          setWithdrawalsLoaded(true);
+          setProfile(res.profile);
+          return;
+        }
         const uid = auth.currentUser.uid;
         const batchPath = `users/${uid}/withdrawals/${txId}`;
         try {

@@ -339,6 +339,34 @@ export async function handleDbAdminSetMode(req, res) {
   try {
     const body = await readJsonBody(req);
     const nextMode = body?.mode === 'neon' ? 'neon' : 'firestore';
+    if (nextMode === 'neon') {
+      const [colRows, userCountRows] = await Promise.all([
+        sql.query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'users'
+             AND column_name IN ('password_salt', 'password_hash', 'activated_at')`,
+        ),
+        sql.query(`SELECT COUNT(*)::int AS cnt FROM users`),
+      ]);
+      const colSet = new Set(colRows.map((r) => String(r.column_name)));
+      const schemaOk =
+        colSet.has('password_salt') && colSet.has('password_hash') && colSet.has('activated_at');
+      const userCount = Number(userCountRows[0]?.cnt ?? 0);
+      if (!schemaOk) {
+        res.status(409).json({
+          ok: false,
+          error: 'Bonyeza "1. Unda Meza (Auto)" kwanza kabla ya kuwasha Neon Live.',
+        });
+        return;
+      }
+      if (userCount <= 0) {
+        res.status(409).json({
+          ok: false,
+          error: 'Hakuna wanachama kwenye Neon bado. Hamisha data kwanza.',
+        });
+        return;
+      }
+    }
     await sql.query(
       `INSERT INTO app_kv (key, value_json, updated_at)
        VALUES ('db_backend_mode', $1::jsonb, NOW())
@@ -822,47 +850,51 @@ export async function handleDbClaimCommission(req, res) {
       return;
     }
 
-    const claimed = await sql.query(
-      `UPDATE commissions
-       SET status = 'claimed', claimed_at = NOW()
-       WHERE id = $1 AND recipient_uid = $2 AND status = 'earned'
-       RETURNING *`,
-      [commissionId, session.uid],
+    // Single Serializable atomic CTE: impossible to double-claim or claim without crediting user
+    const txResults = await sql.transaction(
+      (txn) => [
+        txn.query(
+          `WITH claimed AS (
+             UPDATE commissions
+             SET status = 'claimed', claimed_at = NOW()
+             WHERE id = $1 AND recipient_uid = $2 AND status = 'earned'
+             RETURNING *
+           ),
+           credited AS (
+             UPDATE users u
+             SET commission_earned = u.commission_earned + c.amount,
+                 profit = u.profit + c.amount,
+                 balance = LEAST(u.balance + c.amount, u.profit + c.amount),
+                 last_claimed_commission_id = c.id,
+                 updated_at = NOW()
+             FROM claimed c
+             WHERE u.uid = c.recipient_uid
+             RETURNING u.*
+           )
+           SELECT
+             (SELECT row_to_json(claimed) FROM claimed) AS commission_row,
+             (SELECT row_to_json(credited) FROM credited) AS user_row`,
+          [commissionId, session.uid],
+        ),
+      ],
+      { isolationLevel: 'Serializable' },
     );
-    if (!claimed[0]) {
+
+    const outcome = txResults?.[0]?.[0];
+    if (!outcome?.commission_row || !outcome?.user_row) {
       res.status(409).json({ ok: false, error: 'Kamisheni hii haipatikani au tayari ilishachukuliwa.' });
       return;
     }
-
-    const amount = Math.max(0, Number(claimed[0].amount ?? 0));
-    let updated;
-    try {
-      updated = await sql.query(
-        `UPDATE users
-         SET commission_earned = commission_earned + $2,
-             profit = profit + $2,
-             balance = LEAST(balance + $2, profit + $2),
-             last_claimed_commission_id = $3,
-             updated_at = NOW()
-         WHERE uid = $1
-         RETURNING *`,
-        [session.uid, amount, commissionId],
-      );
-      if (!updated[0]) throw new Error('Akaunti haikupatikana.');
-    } catch (creditErr) {
-      await sql
-        .query(`UPDATE commissions SET status = 'earned', claimed_at = NULL WHERE id = $1`, [
-          commissionId,
-        ])
-        .catch(() => undefined);
-      throw creditErr;
-    }
     res.status(200).json({
       ok: true,
-      commission: sanitizeCommissionRow(claimed[0]),
-      profile: sanitizeUserRow(updated[0]),
+      commission: sanitizeCommissionRow(outcome.commission_row),
+      profile: sanitizeUserRow(outcome.user_row),
     });
   } catch (err) {
+    if (String(err?.code || '') === '40001') {
+      res.status(409).json({ ok: false, error: 'Ombi jingine linachakatwa. Tafadhali jaribu tena.' });
+      return;
+    }
     res.status(500).json({ ok: false, error: sanitizeErr(err) });
   }
 }
@@ -889,27 +921,61 @@ export async function handleDbMemberWithdraw(req, res) {
     const fee = expectedWithdrawFee(netAmount);
     const totalAmount = netAmount + fee;
 
-    // Atomic strict ledger guard: ONLY remaining referral commission (minus approved & pending) can ever be withdrawn.
-    // Video profit is mathematically unreachable by this query even under concurrent requests.
-    const deducted = await sql.query(
-      `UPDATE users u
-       SET balance = u.balance - $2, updated_at = NOW()
-       WHERE u.uid = $1
-         AND u.activation_status = 'active'
-         AND u.balance >= $2
-         AND (
-           u.commission_earned - COALESCE((
-             SELECT SUM(w.amount)
+    // Bank-grade Serializable atomic transaction:
+    // Checks commission_earned - SUM(approved + pending referral withdrawals) >= totalAmount,
+    // inserts withdrawal row, and updates balance inside ONE ACID transaction.
+    // Video profit is mathematically unreachable; concurrent double-spends are impossible.
+    const wdId = `wd_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const txResults = await sql.transaction(
+      (txn) => [
+        txn.query(
+          `WITH locked_user AS (
+             SELECT uid, phone, activation_status, balance, profit, commission_earned
+             FROM users
+             WHERE uid = $1
+             FOR UPDATE
+           ),
+           wd_totals AS (
+             SELECT COALESCE(SUM(w.amount), 0) AS reserved
              FROM withdrawals w
-             WHERE w.user_id = u.uid
+             WHERE w.user_id = $1
                AND w.payout_source = 'referral'
                AND w.status IN ('approved', 'pending')
-           ), 0)
-         ) >= $2
-       RETURNING *`,
-      [session.uid, totalAmount],
+           ),
+           eligible AS (
+             SELECT u.uid, u.phone
+             FROM locked_user u
+             CROSS JOIN wd_totals wt
+             WHERE u.activation_status = 'active'
+               AND u.balance >= $3
+               AND (u.commission_earned - wt.reserved) >= $3
+           ),
+           ins AS (
+             INSERT INTO withdrawals (
+               id, user_id, amount, fee, net_amount, payout_source, phone, status, created_at
+             )
+             SELECT $2, e.uid, $3, $4, $5, 'referral', e.phone, 'pending', NOW()
+             FROM eligible e
+             RETURNING *
+           ),
+           upd AS (
+             UPDATE users u
+             SET balance = u.balance - $3, updated_at = NOW()
+             FROM ins
+             WHERE u.uid = ins.user_id
+             RETURNING u.*
+           )
+           SELECT
+             (SELECT row_to_json(ins) FROM ins) AS withdrawal_row,
+             (SELECT row_to_json(upd) FROM upd) AS user_row`,
+          [session.uid, wdId, totalAmount, fee, netAmount],
+        ),
+      ],
+      { isolationLevel: 'Serializable' },
     );
-    if (!deducted[0]) {
+
+    const outcome = txResults?.[0]?.[0];
+    if (!outcome?.withdrawal_row || !outcome?.user_row) {
       res.status(400).json({
         ok: false,
         error:
@@ -918,31 +984,19 @@ export async function handleDbMemberWithdraw(req, res) {
       return;
     }
 
-    const wdId = `wd_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    let inserted;
-    try {
-      inserted = await sql.query(
-        `INSERT INTO withdrawals (
-           id, user_id, amount, fee, net_amount, payout_source, phone, status, created_at
-         ) VALUES ($1,$2,$3,$4,$5,'referral',$6,'pending',NOW())
-         RETURNING *`,
-        [wdId, session.uid, totalAmount, fee, netAmount, deducted[0].phone],
-      );
-    } catch (wdErr) {
-      await sql
-        .query(
-          `UPDATE users SET balance = LEAST(balance + $2, profit), updated_at = NOW() WHERE uid = $1`,
-          [session.uid, totalAmount],
-        )
-        .catch(() => undefined);
-      throw wdErr;
-    }
     res.status(201).json({
       ok: true,
-      withdrawal: sanitizeWithdrawalRow(inserted[0]),
-      profile: sanitizeUserRow(deducted[0]),
+      withdrawal: sanitizeWithdrawalRow(outcome.withdrawal_row),
+      profile: sanitizeUserRow(outcome.user_row),
     });
   } catch (err) {
+    if (String(err?.code || '') === '40001') {
+      res.status(409).json({
+        ok: false,
+        error: 'Ombi jingine la kutoa pesa linachakatwa sasa hivi. Subiri sekunde chache ujaribu tena.',
+      });
+      return;
+    }
     res.status(500).json({ ok: false, error: sanitizeErr(err) });
   }
 }
@@ -1379,43 +1433,100 @@ export async function handleDbAdminWithdrawalDecision(req, res) {
     const withdrawalId = String(body?.withdrawalId || '').trim();
     const decision = body?.decision === 'cancelled' ? 'cancelled' : 'approved';
 
-    let updated;
+    let wd = null;
     if (decision === 'approved') {
-      // Strictly re-verify remaining referral commission BEFORE approving so paid total can never exceed commission_earned
-      updated = await sql.query(
-        `UPDATE withdrawals w
-         SET status = 'approved'
-         WHERE w.id = $1
-           AND w.status = 'pending'
-           AND (
-             w.payout_source = 'video_special'
-             OR EXISTS (
-               SELECT 1 FROM users u
-               WHERE u.uid = w.user_id
+      // Serializable atomic approval: strictly re-verifies remaining commission before flipping status + recording payout
+      const txResults = await sql.transaction(
+        (txn) => [
+          txn.query(
+            `WITH target_wd AS (
+               SELECT w.id, w.user_id, w.amount, w.net_amount, w.payout_source, w.phone
+               FROM withdrawals w
+               WHERE w.id = $1 AND w.status = 'pending'
+               FOR UPDATE
+             ),
+             locked_user AS (
+               SELECT u.uid, u.full_name, u.phone, u.commission_earned
+               FROM users u
+               JOIN target_wd tw ON tw.user_id = u.uid
+               FOR UPDATE
+             ),
+             approved_totals AS (
+               SELECT COALESCE(SUM(w2.amount), 0) AS approved_sum
+               FROM withdrawals w2
+               JOIN target_wd tw ON tw.user_id = w2.user_id
+               WHERE w2.payout_source = 'referral' AND w2.status = 'approved'
+             ),
+             upd AS (
+               UPDATE withdrawals w
+               SET status = 'approved'
+               FROM target_wd tw
+               JOIN locked_user lu ON lu.uid = tw.user_id
+               CROSS JOIN approved_totals atot
+               WHERE w.id = tw.id
                  AND (
-                   u.commission_earned - COALESCE((
-                     SELECT SUM(w2.amount)
-                     FROM withdrawals w2
-                     WHERE w2.user_id = w.user_id
-                       AND w2.payout_source = 'referral'
-                       AND w2.status = 'approved'
-                   ), 0)
-                 ) >= w.amount
+                   tw.payout_source = 'video_special'
+                   OR (lu.commission_earned - atot.approved_sum) >= tw.amount
+                 )
+               RETURNING w.*
              )
-           )
-         RETURNING *`,
-        [withdrawalId],
+             SELECT
+               (SELECT row_to_json(upd) FROM upd) AS wd_row,
+               (SELECT full_name FROM locked_user LIMIT 1) AS full_name,
+               (SELECT phone FROM locked_user LIMIT 1) AS user_phone`,
+            [withdrawalId],
+          ),
+        ],
+        { isolationLevel: 'Serializable' },
       );
+      const outcome = txResults?.[0]?.[0];
+      wd = outcome?.wd_row || null;
+      if (wd) {
+        const pubAmount = Number(wd.net_amount ?? wd.amount ?? 0);
+        if (pubAmount > 0) {
+          await sql
+            .query(
+              `INSERT INTO public_payouts (id, member_name, masked_phone, amount, created_at)
+               VALUES ($1,$2,$3,$4,NOW())
+               ON CONFLICT (id) DO NOTHING`,
+              [
+                wd.id,
+                outcome.full_name || 'Mwanachama',
+                maskPhone(outcome.user_phone || wd.phone),
+                pubAmount,
+              ],
+            )
+            .catch(() => undefined);
+        }
+      }
     } else {
-      updated = await sql.query(
-        `UPDATE withdrawals
-         SET status = 'cancelled'
-         WHERE id = $1 AND status = 'pending'
-         RETURNING *`,
-        [withdrawalId],
+      // Serializable atomic cancel + refund (clamped so balance can never exceed profit)
+      const txResults = await sql.transaction(
+        (txn) => [
+          txn.query(
+            `WITH upd AS (
+               UPDATE withdrawals
+               SET status = 'cancelled'
+               WHERE id = $1 AND status = 'pending'
+               RETURNING *
+             ),
+             refunded AS (
+               UPDATE users u
+               SET balance = LEAST(u.balance + upd.amount, u.profit),
+                   updated_at = NOW()
+               FROM upd
+               WHERE u.uid = upd.user_id
+               RETURNING u.uid
+             )
+             SELECT (SELECT row_to_json(upd) FROM upd) AS wd_row`,
+            [withdrawalId],
+          ),
+        ],
+        { isolationLevel: 'Serializable' },
       );
+      wd = txResults?.[0]?.[0]?.wd_row || null;
     }
-    const wd = updated[0];
+
     if (!wd) {
       res.status(409).json({
         ok: false,
@@ -1427,32 +1538,12 @@ export async function handleDbAdminWithdrawalDecision(req, res) {
       return;
     }
 
-    if (decision === 'cancelled') {
-      await sql.query(
-        `UPDATE users
-         SET balance = LEAST(balance + $2, profit), updated_at = NOW()
-         WHERE uid = $1`,
-        [wd.user_id, Number(wd.amount)],
-      );
-    } else {
-      const userRows = await sql.query(`SELECT full_name, phone FROM users WHERE uid = $1 LIMIT 1`, [
-        wd.user_id,
-      ]);
-      const memberName = userRows[0]?.full_name || 'Mwanachama';
-      const masked = maskPhone(userRows[0]?.phone || wd.phone);
-      const pubAmount = Number(wd.net_amount ?? wd.amount ?? 0);
-      if (pubAmount > 0) {
-        await sql.query(
-          `INSERT INTO public_payouts (id, member_name, masked_phone, amount, created_at)
-           VALUES ($1,$2,$3,$4,NOW())
-           ON CONFLICT (id) DO NOTHING`,
-          [wd.id, memberName, masked, pubAmount],
-        );
-      }
-    }
-
     res.status(200).json({ ok: true, withdrawal: sanitizeWithdrawalRow(wd) });
   } catch (err) {
+    if (String(err?.code || '') === '40001') {
+      res.status(409).json({ ok: false, error: 'Ombi hili linachakatwa sasa hivi. Jaribu tena.' });
+      return;
+    }
     res.status(500).json({ ok: false, error: sanitizeErr(err) });
   }
 }
@@ -1531,6 +1622,202 @@ export async function handleDbAdminReassignSponsor(req, res) {
     );
 
     res.status(200).json({ ok: true, member: sanitizeUserRow(updated[0]) });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: sanitizeErr(err) });
+  }
+}
+
+export async function handleDbAdminAudit(req, res) {
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ ok: false, error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+  const sql = ensureDb(res);
+  if (!sql) return;
+  try {
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const searchRaw = String(reqUrl.searchParams.get('q') || '').trim();
+    const searchClean = searchRaw.slice(0, 64);
+
+    const [summaryRows, overRows, balRows, dupOrderRows] = await Promise.all([
+      sql.query(
+        `WITH wd_agg AS (
+           SELECT
+             user_id,
+             COALESCE(SUM(CASE WHEN payout_source <> 'video_special' AND status = 'approved' THEN amount ELSE 0 END), 0) AS approved_ref,
+             COALESCE(SUM(CASE WHEN payout_source <> 'video_special' AND status = 'pending' THEN amount ELSE 0 END), 0) AS pending_ref
+           FROM withdrawals
+           GROUP BY user_id
+         )
+         SELECT
+           (SELECT COUNT(*)::int FROM users) AS total_users,
+           (SELECT COUNT(*)::int FROM users WHERE activation_status = 'active') AS active_users,
+           (SELECT COUNT(*)::int FROM commissions) AS commissions_rows,
+           (SELECT COUNT(*)::int FROM withdrawals) AS withdrawals_rows,
+           COALESCE(SUM(u.commission_earned), 0) AS total_commission_earned,
+           COALESCE(SUM(COALESCE(w.approved_ref, 0)), 0) AS total_approved_ref,
+           COALESCE(SUM(COALESCE(w.pending_ref, 0)), 0) AS total_pending_ref,
+           COALESCE(SUM(GREATEST(0, u.commission_earned - COALESCE(w.approved_ref, 0) - COALESCE(w.pending_ref, 0))), 0) AS total_referral_remaining,
+           COUNT(*) FILTER (WHERE (COALESCE(w.approved_ref, 0) + COALESCE(w.pending_ref, 0)) > u.commission_earned)::int AS over_withdrawn_count,
+           COUNT(*) FILTER (WHERE u.balance > u.profit)::int AS balance_exceeds_profit_count
+         FROM users u
+         LEFT JOIN wd_agg w ON w.user_id = u.uid`,
+      ),
+      sql.query(
+        `WITH wd_agg AS (
+           SELECT
+             user_id,
+             COALESCE(SUM(CASE WHEN payout_source <> 'video_special' AND status = 'approved' THEN amount ELSE 0 END), 0) AS approved_ref,
+             COALESCE(SUM(CASE WHEN payout_source <> 'video_special' AND status = 'pending' THEN amount ELSE 0 END), 0) AS pending_ref
+           FROM withdrawals
+           GROUP BY user_id
+         )
+         SELECT u.uid, u.username, u.full_name, u.phone, u.commission_earned,
+                COALESCE(w.approved_ref, 0) AS approved_ref,
+                COALESCE(w.pending_ref, 0) AS pending_ref,
+                ((COALESCE(w.approved_ref, 0) + COALESCE(w.pending_ref, 0)) - u.commission_earned) AS deficit
+         FROM users u
+         JOIN wd_agg w ON w.user_id = u.uid
+         WHERE (COALESCE(w.approved_ref, 0) + COALESCE(w.pending_ref, 0)) > u.commission_earned
+         ORDER BY deficit DESC
+         LIMIT 50`,
+      ),
+      sql.query(
+        `SELECT uid, username, full_name, phone, balance, profit, (balance - profit) AS excess
+         FROM users
+         WHERE balance > profit
+         ORDER BY excess DESC
+         LIMIT 50`,
+      ),
+      sql.query(
+        `SELECT last_order_id AS order_id, COUNT(*)::int AS cnt, array_agg(username ORDER BY username) AS usernames
+         FROM users
+         WHERE activation_status = 'active'
+           AND last_order_id IS NOT NULL
+           AND char_length(last_order_id) >= 4
+           AND last_order_id NOT LIKE 'ADMIN_%'
+           AND last_order_id <> 'LEGACY'
+         GROUP BY last_order_id
+         HAVING COUNT(*) > 1
+         ORDER BY cnt DESC
+         LIMIT 30`,
+      ),
+    ]);
+
+    let matches = [];
+    if (searchClean.length >= 2) {
+      const pattern = `%${searchClean.replace(/[%_\\]/g, '\\$&')}%`;
+      const phoneDigits = searchClean.replace(/\D/g, '');
+      const phonePattern = phoneDigits.length >= 4 ? `%${phoneDigits.slice(-9)}%` : pattern;
+      const userMatches = await sql.query(
+        `SELECT uid, username, full_name, phone, package_id, activation_status, last_order_id,
+                commission_earned, profit, balance, activated_at, created_at
+         FROM users
+         WHERE full_name ILIKE $1 ESCAPE '\\'
+            OR username ILIKE $1 ESCAPE '\\'
+            OR phone LIKE $2
+         ORDER BY commission_earned DESC, created_at DESC
+         LIMIT 15`,
+        [pattern, phonePattern],
+      );
+      if (userMatches.length > 0) {
+        const uids = userMatches.map((u) => String(u.uid));
+        const wdRows = await sql.query(
+          `SELECT * FROM withdrawals
+           WHERE user_id = ANY($1::text[])
+           ORDER BY created_at DESC`,
+          [uids],
+        );
+        const byUid = new Map();
+        for (const w of wdRows) {
+          const k = String(w.user_id);
+          const list = byUid.get(k) || [];
+          list.push(sanitizeWithdrawalRow(w));
+          byUid.set(k, list);
+        }
+        matches = userMatches.map((u) => {
+          const wds = byUid.get(String(u.uid)) || [];
+          const refApproved = wds.filter((w) => w.payoutSource !== 'video_special' && w.status === 'approved');
+          const refPending = wds.filter((w) => w.payoutSource !== 'video_special' && w.status === 'pending');
+          const approvedGross = refApproved.reduce((s, w) => s + w.amount, 0);
+          const approvedNet = refApproved.reduce((s, w) => s + (w.netAmount ?? w.amount), 0);
+          const approvedFee = refApproved.reduce((s, w) => s + (w.fee ?? Math.max(0, w.amount - (w.netAmount ?? w.amount))), 0);
+          const pendingGross = refPending.reduce((s, w) => s + w.amount, 0);
+          const earned = Math.max(0, Number(u.commission_earned ?? 0));
+          const profit = Math.max(0, Number(u.profit ?? 0));
+          const balance = Math.max(0, Number(u.balance ?? 0));
+          return {
+            uid: String(u.uid),
+            username: String(u.username),
+            fullName: String(u.full_name),
+            phone: String(u.phone),
+            packageId: normalizePkg(u.package_id),
+            activationStatus: String(u.activation_status || 'unpaid'),
+            lastOrderId: u.last_order_id ? String(u.last_order_id) : undefined,
+            commissionEarned: earned,
+            approvedCount: refApproved.length,
+            approvedGross,
+            approvedNet,
+            approvedFee,
+            pendingCount: refPending.length,
+            pendingGross,
+            referralBalance: Math.max(0, earned - approvedGross - pendingGross),
+            rawReferralDelta: earned - approvedGross - pendingGross,
+            videoProfit: Math.max(0, profit - earned),
+            profit,
+            balance,
+            isOverWithdrawn: approvedGross + pendingGross > earned,
+            hasBalanceAnomaly: balance > profit,
+            withdrawals: wds,
+          };
+        });
+      }
+    }
+
+    const s = summaryRows[0] || {};
+    res.status(200).json({
+      ok: true,
+      auditedAt: new Date().toISOString(),
+      summary: {
+        totalUsers: Number(s.total_users ?? 0),
+        activeUsers: Number(s.active_users ?? 0),
+        commissionsRows: Number(s.commissions_rows ?? 0),
+        withdrawalsRows: Number(s.withdrawals_rows ?? 0),
+        totalCommissionEarned: Number(s.total_commission_earned ?? 0),
+        totalApprovedReferral: Number(s.total_approved_ref ?? 0),
+        totalPendingReferral: Number(s.total_pending_ref ?? 0),
+        totalReferralRemaining: Number(s.total_referral_remaining ?? 0),
+        overWithdrawnCount: Number(s.over_withdrawn_count ?? 0),
+        balanceExceedsProfitCount: Number(s.balance_exceeds_profit_count ?? 0),
+        duplicateOrdersCount: dupOrderRows.length,
+      },
+      overWithdrawn: overRows.map((r) => ({
+        uid: String(r.uid),
+        username: String(r.username),
+        fullName: String(r.full_name),
+        phone: String(r.phone),
+        commissionEarned: Number(r.commission_earned ?? 0),
+        approvedReferral: Number(r.approved_ref ?? 0),
+        pendingReferral: Number(r.pending_ref ?? 0),
+        deficit: Number(r.deficit ?? 0),
+      })),
+      balanceAnomalies: balRows.map((r) => ({
+        uid: String(r.uid),
+        username: String(r.username),
+        fullName: String(r.full_name),
+        phone: String(r.phone),
+        balance: Number(r.balance ?? 0),
+        profit: Number(r.profit ?? 0),
+        excess: Number(r.excess ?? 0),
+      })),
+      duplicateOrders: dupOrderRows.map((r) => ({
+        orderId: String(r.order_id),
+        count: Number(r.cnt ?? 0),
+        usernames: Array.isArray(r.usernames) ? r.usernames.map(String) : [],
+      })),
+      matches,
+    });
   } catch (err) {
     res.status(500).json({ ok: false, error: sanitizeErr(err) });
   }

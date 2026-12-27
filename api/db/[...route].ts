@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
   handleDbAdminActivate,
+  handleDbAdminAudit,
   handleDbAdminClawback,
   handleDbAdminDeactivate,
   handleDbAdminDeleteMember,
@@ -80,6 +81,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await handleDbMemberActivate(req, res);
       case 'admin/overview':
         return await handleDbAdminOverview(req, res);
+      case 'admin/audit':
+        return await handleDbAdminAudit(req, res);
       case 'admin/activate':
         return await handleDbAdminActivate(req, res);
       case 'admin/deactivate':

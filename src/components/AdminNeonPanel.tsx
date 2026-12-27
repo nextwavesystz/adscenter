@@ -1,9 +1,14 @@
 import {
+  AlertTriangle,
   CheckCircle2,
   Database,
   Download,
   Loader2,
+  Power,
   RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
   UploadCloud,
 } from 'lucide-react';
 import {
@@ -19,6 +24,11 @@ import {
 } from 'firebase/firestore';
 import { useCallback, useEffect, useState } from 'react';
 import { db } from '../lib/firebase';
+import {
+  fetchDbBackendMode,
+  neonAdminSetMode,
+  type DbBackendMode,
+} from '../lib/neonClient';
 import type { CommissionRecord, MemberProfile } from '../hooks/useMemberSession';
 
 interface PreloadedWithdrawalRow {
@@ -39,6 +49,7 @@ interface AdminNeonPanelProps {
   preloadedMembers?: MemberProfile[];
   preloadedCommissions?: CommissionRecord[];
   preloadedWithdrawals?: PreloadedWithdrawalRow[];
+  onModeChanged?: (mode: DbBackendMode) => void;
   onNotify: (tone: 'ok' | 'err', message: string) => void;
 }
 
@@ -57,6 +68,90 @@ interface NeonApiHealthResponse {
   initialized?: boolean;
   schemaReady?: boolean;
   error?: string;
+}
+
+interface AuditWithdrawalItem {
+  id: string;
+  amount: number;
+  fee?: number;
+  netAmount?: number;
+  payoutSource: 'referral' | 'video_special';
+  phone: string;
+  status: 'pending' | 'approved' | 'cancelled';
+  createdAt: string;
+}
+
+interface AuditMemberMatch {
+  uid: string;
+  username: string;
+  fullName: string;
+  phone: string;
+  packageId: string;
+  activationStatus: string;
+  lastOrderId?: string;
+  commissionEarned: number;
+  approvedCount: number;
+  approvedGross: number;
+  approvedNet: number;
+  approvedFee: number;
+  pendingCount: number;
+  pendingGross: number;
+  referralBalance: number;
+  rawReferralDelta: number;
+  videoProfit: number;
+  profit: number;
+  balance: number;
+  isOverWithdrawn: boolean;
+  hasBalanceAnomaly: boolean;
+  withdrawals: AuditWithdrawalItem[];
+}
+
+interface NeonAuditResponse {
+  ok: boolean;
+  auditedAt: string;
+  summary: {
+    totalUsers: number;
+    activeUsers: number;
+    commissionsRows: number;
+    withdrawalsRows: number;
+    totalCommissionEarned: number;
+    totalApprovedReferral: number;
+    totalPendingReferral: number;
+    totalReferralRemaining: number;
+    overWithdrawnCount: number;
+    balanceExceedsProfitCount: number;
+    duplicateOrdersCount: number;
+  };
+  overWithdrawn: Array<{
+    uid: string;
+    username: string;
+    fullName: string;
+    phone: string;
+    commissionEarned: number;
+    approvedReferral: number;
+    pendingReferral: number;
+    deficit: number;
+  }>;
+  balanceAnomalies: Array<{
+    uid: string;
+    username: string;
+    fullName: string;
+    phone: string;
+    balance: number;
+    profit: number;
+    excess: number;
+  }>;
+  duplicateOrders: Array<{
+    orderId: string;
+    count: number;
+    usernames: string[];
+  }>;
+  matches: AuditMemberMatch[];
+  error?: string;
+}
+
+function fmtTsh(n: number): string {
+  return `TSh ${Math.round(Number(n) || 0).toLocaleString('en-US')}`;
 }
 
 const FIRESTORE_PAGE_SIZE = 400;
@@ -271,10 +366,14 @@ export function AdminNeonPanel({
   preloadedMembers = [],
   preloadedCommissions = [],
   preloadedWithdrawals = [],
+  onModeChanged,
   onNotify,
 }: AdminNeonPanelProps) {
   const [status, setStatus] = useState<NeonStatusResponse | null>(null);
   const [apiHealth, setApiHealth] = useState<NeonApiHealthResponse | null>(null);
+  const [liveMode, setLiveMode] = useState<DbBackendMode>('firestore');
+  const [switchingMode, setSwitchingMode] = useState(false);
+  const [confirmEnableNeon, setConfirmEnableNeon] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [initializing, setInitializing] = useState(false);
   const [migrating, setMigrating] = useState(false);
@@ -283,17 +382,22 @@ export function AdminNeonPanel({
   const [progressPct, setProgressPct] = useState(0);
   const [lastError, setLastError] = useState('');
   const [summaryLines, setSummaryLines] = useState<string[]>([]);
+  const [auditQuery, setAuditQuery] = useState('');
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditData, setAuditData] = useState<NeonAuditResponse | null>(null);
+  const [auditError, setAuditError] = useState('');
 
   const fetchStatus = useCallback(async () => {
     setLoadingStatus(true);
     try {
-      const [statusRes, healthRes] = await Promise.all([
+      const [statusRes, healthRes, modeVal] = await Promise.all([
         fetch('/api/admin/neon-status', {
           headers: { Authorization: `Bearer ${adminToken}` },
         }),
         fetch('/api/db/health', {
           headers: { Authorization: `Bearer ${adminToken}` },
         }).catch(() => null),
+        fetchDbBackendMode(true),
       ]);
       const data = (await statusRes.json().catch(() => null)) as NeonStatusResponse | null;
       if (data) setStatus(data);
@@ -303,12 +407,40 @@ export function AdminNeonPanel({
       } else {
         setApiHealth(null);
       }
+      setLiveMode(modeVal);
     } catch {
       onNotify('err', 'Imeshindwa kukagua hali ya Neon PostgreSQL.');
     } finally {
       setLoadingStatus(false);
     }
   }, [adminToken, onNotify]);
+
+  const handleSetLiveMode = useCallback(
+    async (targetMode: DbBackendMode) => {
+      setSwitchingMode(true);
+      try {
+        const res = await neonAdminSetMode(adminToken, targetMode);
+        if (!res.ok) {
+          onNotify('err', res.error || 'Imeshindwa kubadili hali ya database.');
+          return;
+        }
+        setLiveMode(targetMode);
+        setConfirmEnableNeon(false);
+        onModeChanged?.(targetMode);
+        onNotify(
+          'ok',
+          targetMode === 'neon'
+            ? 'Neon PostgreSQL (Live) imewashwa! Wanachama na Admin sasa wanatumia Neon.'
+            : 'Imerudishwa kwenye Firestore (Backup Mode).',
+        );
+      } catch {
+        onNotify('err', 'Hitilafu ya mtandao wakati wa kubadili hali ya database.');
+      } finally {
+        setSwitchingMode(false);
+      }
+    },
+    [adminToken, onModeChanged, onNotify],
+  );
 
   useEffect(() => {
     void fetchStatus();
@@ -327,7 +459,17 @@ export function AdminNeonPanel({
         return false;
       }
       setStatus(data);
-      onNotify('ok', 'Meza zote za Neon PostgreSQL zimeundwa kikamilifu!');
+      // Immediately refresh /api/db/health so the amber schema warning switches to green right away
+      try {
+        const healthRes = await fetch('/api/db/health', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        const hData = (await healthRes.json().catch(() => null)) as NeonApiHealthResponse | null;
+        if (hData) setApiHealth(hData);
+      } catch {
+        // Keep existing status if health re-check fails
+      }
+      onNotify('ok', 'Meza na safu zote za Neon PostgreSQL zimeundwa kikamilifu!');
       return true;
     } catch {
       onNotify('err', 'Hitilafu ya mtandao wakati wa kuunda meza Neon.');
@@ -336,6 +478,32 @@ export function AdminNeonPanel({
       setInitializing(false);
     }
   }, [adminToken, onNotify]);
+
+  const handleRunAudit = useCallback(
+    async (explicitQuery?: string) => {
+      const q = (explicitQuery ?? auditQuery).trim();
+      setAuditLoading(true);
+      setAuditError('');
+      try {
+        const url = q ? `/api/db/admin/audit?q=${encodeURIComponent(q)}` : '/api/db/admin/audit';
+        const res = await fetch(url, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => null)) as NeonAuditResponse | null;
+        if (!res.ok || !data?.ok) {
+          setAuditError(data?.error || 'Imeshindwa kufanya ukaguzi wa hesabu Neon.');
+          return;
+        }
+        setAuditData(data);
+      } catch {
+        setAuditError('Hitilafu ya mtandao wakati wa kukagua hesabu Neon.');
+      } finally {
+        setAuditLoading(false);
+      }
+    },
+    [adminToken, auditQuery],
+  );
 
   const fetchFirestoreCollection = useCallback(
     async (
@@ -586,12 +754,12 @@ export function AdminNeonPanel({
           }
         }
 
-        if (firestoreQuotaHit) {
+        if (firestoreQuotaHit || rows.length === 0) {
           const cachedRows = getPreloadedRows(table);
           if (cachedRows && cachedRows.length > 0) {
             rows = cachedRows;
             usedCacheFallback = true;
-          } else {
+          } else if (firestoreQuotaHit) {
             deferredTables.push(label);
             lines.push(`${label}: Inasubiri quota ya Firestore (saa 5 asubuhi EAT)`);
             setSummaryLines([...lines]);
@@ -797,6 +965,95 @@ export function AdminNeonPanel({
         )}
       </div>
 
+      {/* Live Database Mode Cutover Control */}
+      <div
+        className={`mt-4 rounded-2xl border p-3.5 text-xs ${
+          liveMode === 'neon'
+            ? 'border-emerald-300 bg-emerald-50/70'
+            : 'border-[#DCE5F4] bg-[#F8FAFD]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <p className="font-bold text-[#0A192F]">
+              Hali ya Database Live:{' '}
+              <span
+                className={`ml-1 inline-flex items-center rounded-lg px-2 py-0.5 font-mono text-[11px] font-bold ${
+                  liveMode === 'neon'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-200 text-slate-800'
+                }`}
+              >
+                {liveMode === 'neon' ? 'NEON POSTGRESQL (LIVE)' : 'FIRESTORE (BACKUP)'}
+              </span>
+            </p>
+            <p className="mt-1 text-[11px] text-slate-600">
+              {liveMode === 'neon'
+                ? 'Wanachama na Admin sasa wanatumia Neon PostgreSQL yenye kufuli ya kiwango cha benki.'
+                : 'Ukipata kijani "Neon API Tayari", washa Neon Live ili mfumo utulie bila quota.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {liveMode === 'neon' ? (
+              <button
+                type="button"
+                onClick={() => void handleSetLiveMode('firestore')}
+                disabled={switchingMode || busy}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-[#0A192F] transition hover:bg-slate-100 disabled:opacity-50"
+              >
+                {switchingMode ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="size-3.5" />
+                )}
+                Rudi Firestore
+              </button>
+            ) : !confirmEnableNeon ? (
+              <button
+                type="button"
+                onClick={() => setConfirmEnableNeon(true)}
+                disabled={
+                  switchingMode ||
+                  busy ||
+                  !apiHealth?.ok ||
+                  !apiHealth.schemaReady ||
+                  (status?.counts?.users ?? 0) <= 0
+                }
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Power className="size-3.5" />
+                Washa Neon Live
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleSetLiveMode('neon')}
+                  disabled={switchingMode}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  {switchingMode ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="size-3.5" />
+                  )}
+                  Thibitisha: Washa Neon
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmEnableNeon(false)}
+                  disabled={switchingMode}
+                  className="inline-flex min-h-9 items-center rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  Ghairi
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Action Buttons */}
       <div className="mt-4 flex flex-wrap gap-2.5">
         <button
@@ -878,6 +1135,282 @@ export function AdminNeonPanel({
                 <li key={line}>• {line}</li>
               ))}
             </ul>
+          )}
+        </div>
+      )}
+
+      {/* Bank-Grade Ledger Audit & Member Statement Lookup */}
+      {status?.connected && status.initialized && (
+        <div className="mt-5 rounded-2xl border border-[#DCE5F4] bg-[#F8FAFD] p-3.5 sm:p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-white text-[#155EEF] shadow-xs">
+                <ShieldCheck className="size-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h3 className="text-xs font-bold text-[#0A192F]">
+                  Ukaguzi wa Benki (Ledger Audit)
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-600">
+                  Kagua hesabu zote kwenye Neon au tafuta mwanachama (mfano: <b>Mari Luka</b>) kuona
+                  jumla ya referral, makato, pending na salio lake halisi.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRunAudit()}
+              disabled={auditLoading || busy}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-[#155EEF] px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#124DC7] disabled:opacity-50"
+            >
+              {auditLoading ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="size-3.5" />
+              )}
+              Kagua Hesabu Zote
+            </button>
+          </div>
+
+          <form
+            className="mt-3 flex flex-wrap gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleRunAudit(auditQuery);
+            }}
+          >
+            <div className="relative min-w-[200px] flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={auditQuery}
+                onChange={(e) => setAuditQuery(e.target.value)}
+                placeholder="Tafuta jina, username au namba ya simu..."
+                className="min-h-9 w-full rounded-xl border border-[#DCE5F4] bg-white py-1.5 pr-3 pl-9 text-xs text-[#0A192F] outline-none focus:border-[#155EEF]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={auditLoading || busy}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#DCE5F4] bg-white px-3.5 py-1.5 text-xs font-bold text-[#0A192F] transition hover:bg-[#EEF3FC] disabled:opacity-50"
+            >
+              Tafuta Taarifa
+            </button>
+          </form>
+
+          {auditError && (
+            <p className="mt-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-800">
+              {auditError}
+            </p>
+          )}
+
+          {auditData && (
+            <div className="mt-3 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                  <p className="text-[10px] font-semibold text-slate-500">Jumla ya Kamisheni</p>
+                  <p className="mt-0.5 font-mono text-xs font-bold text-[#0A192F]">
+                    {fmtTsh(auditData.summary.totalCommissionEarned)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                  <p className="text-[10px] font-semibold text-slate-500">Zilizolipwa (Approved)</p>
+                  <p className="mt-0.5 font-mono text-xs font-bold text-emerald-700">
+                    {fmtTsh(auditData.summary.totalApprovedReferral)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                  <p className="text-[10px] font-semibold text-slate-500">Zinazosubiri (Pending)</p>
+                  <p className="mt-0.5 font-mono text-xs font-bold text-amber-700">
+                    {fmtTsh(auditData.summary.totalPendingReferral)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                  <p className="text-[10px] font-semibold text-slate-500">Salio Lililobaki</p>
+                  <p className="mt-0.5 font-mono text-xs font-bold text-[#155EEF]">
+                    {fmtTsh(auditData.summary.totalReferralRemaining)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 ${
+                    auditData.summary.overWithdrawnCount === 0
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-rose-200 bg-rose-50 text-rose-800'
+                  }`}
+                >
+                  {auditData.summary.overWithdrawnCount === 0 ? (
+                    <CheckCircle2 className="size-3.5" />
+                  ) : (
+                    <AlertTriangle className="size-3.5" />
+                  )}
+                  Waliotoa zaidi: {auditData.summary.overWithdrawnCount}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 ${
+                    auditData.summary.balanceExceedsProfitCount === 0
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-amber-200 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  Salio &gt; Mapato: {auditData.summary.balanceExceedsProfitCount}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 ${
+                    auditData.summary.duplicateOrdersCount === 0
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-rose-200 bg-rose-50 text-rose-800'
+                  }`}
+                >
+                  Oda zilizorudiwa: {auditData.summary.duplicateOrdersCount}
+                </span>
+              </div>
+
+              {auditData.overWithdrawn.length > 0 && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50/80 p-3">
+                  <p className="text-[11px] font-bold text-rose-900">
+                    Akaunti zilizoonyesha zimetoka zaidi ya kamisheni yake:
+                  </p>
+                  <ul className="mt-1.5 space-y-1 text-[11px] text-rose-900">
+                    {auditData.overWithdrawn.slice(0, 10).map((row) => (
+                      <li key={row.uid} className="font-mono">
+                        • {row.fullName} (@{row.username}) — Kamisheni:{' '}
+                        {fmtTsh(row.commissionEarned)} | Paid+Pending:{' '}
+                        {fmtTsh(row.approvedReferral + row.pendingReferral)} | Tofauti:{' '}
+                        <b>-{fmtTsh(row.deficit)}</b>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {auditData.duplicateOrders.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                  <p className="text-[11px] font-bold text-amber-900">
+                    Oda zinazoonekana kutumika zaidi ya mara moja:
+                  </p>
+                  <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-amber-900">
+                    {auditData.duplicateOrders.slice(0, 10).map((row) => (
+                      <li key={row.orderId}>
+                        • {row.orderId} ({row.count}x): {row.usernames.join(', ')}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {auditQuery.trim().length >= 2 && (
+                <div className="space-y-2.5">
+                  {auditData.matches.length === 0 ? (
+                    <p className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600">
+                      Hakuna mwanachama aliyepatikana kwa "{auditQuery.trim()}".
+                    </p>
+                  ) : (
+                    auditData.matches.map((m) => (
+                      <div
+                        key={m.uid}
+                        className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                          <div>
+                            <p className="text-xs font-bold text-[#0A192F]">
+                              {m.fullName}{' '}
+                              <span className="font-mono font-normal text-slate-500">
+                                @{m.username}
+                              </span>
+                            </p>
+                            <p className="font-mono text-[10px] text-slate-500">
+                              +{m.phone} · {m.packageId.toUpperCase()} · {m.activationStatus}
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                              m.isOverWithdrawn
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {m.isOverWithdrawn ? 'Kuna Tofauti' : 'Hesabu Iko Sawa'}
+                          </span>
+                        </div>
+
+                        <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-3">
+                          <div>
+                            <p className="text-[10px] text-slate-500">Jumla ya Referral</p>
+                            <p className="font-mono font-bold text-[#0A192F]">
+                              {fmtTsh(m.commissionEarned)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-500">
+                              Approved ({m.approvedCount}x) — Jumla
+                            </p>
+                            <p className="font-mono font-bold text-emerald-700">
+                              {fmtTsh(m.approvedGross)}
+                            </p>
+                            <p className="font-mono text-[10px] text-slate-500">
+                              Net {fmtTsh(m.approvedNet)} + Makato {fmtTsh(m.approvedFee)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-500">
+                              Pending ({m.pendingCount}x)
+                            </p>
+                            <p className="font-mono font-bold text-amber-700">
+                              {fmtTsh(m.pendingGross)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-500">Salio Linalotoka Halisi</p>
+                            <p className="font-mono font-bold text-[#155EEF]">
+                              {fmtTsh(m.referralBalance)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-500">
+                              Mapato ya Video (hayatoki)
+                            </p>
+                            <p className="font-mono font-bold text-slate-700">
+                              {fmtTsh(m.videoProfit)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-500">Profit / Balance (DB)</p>
+                            <p className="font-mono text-slate-700">
+                              {fmtTsh(m.profit)} / {fmtTsh(m.balance)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {m.withdrawals.length > 0 && (
+                          <div className="mt-2.5 border-t border-slate-100 pt-2">
+                            <p className="text-[10px] font-bold text-slate-600">
+                              Historia ya Toa Pesa ({m.withdrawals.length}):
+                            </p>
+                            <ul className="mt-1 space-y-0.5 font-mono text-[10px] text-slate-700">
+                              {m.withdrawals.map((w) => (
+                                <li key={w.id}>
+                                  • {new Date(w.createdAt).toLocaleDateString('sw-TZ')} ·{' '}
+                                  <b>{w.status.toUpperCase()}</b> · Jumla {fmtTsh(w.amount)} (Net{' '}
+                                  {fmtTsh(w.netAmount ?? w.amount)} + Makato{' '}
+                                  {fmtTsh(w.fee ?? Math.max(0, w.amount - (w.netAmount ?? w.amount)))}
+                                  ) · {w.payoutSource}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}

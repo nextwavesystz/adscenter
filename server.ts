@@ -44,6 +44,7 @@ import {
 } from './api/_neonDb.js';
 import {
   handleDbAdminActivate,
+  handleDbAdminAudit,
   handleDbAdminClawback,
   handleDbAdminDeactivate,
   handleDbAdminDeleteMember,
@@ -1233,6 +1234,9 @@ async function startServer() {
   });
   app.get('/api/db/admin/overview', (req: Request, res: Response) => {
     void handleDbAdminOverview(req, res);
+  });
+  app.get('/api/db/admin/audit', (req: Request, res: Response) => {
+    void handleDbAdminAudit(req, res);
   });
   app.post('/api/db/admin/activate', (req: Request, res: Response) => {
     void handleDbAdminActivate(req, res);
