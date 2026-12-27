@@ -1708,9 +1708,9 @@ export function RegisterAccountModal({
                           </p>
                         </div>
                         <div>
-                          <p className="text-[11px] font-medium text-slate-500">Balance</p>
+                          <p className="text-[11px] font-medium text-slate-500">Video (TSh)</p>
                           <p className={`mt-0.5 font-mono text-sm font-bold tabular-nums ${passTheme.accentTextClass}`}>
-                            {profile.balance.toLocaleString('en-US')}
+                            {Math.max(0, profile.profit - profile.commissionEarned).toLocaleString('en-US')}
                           </p>
                         </div>
                       </div>

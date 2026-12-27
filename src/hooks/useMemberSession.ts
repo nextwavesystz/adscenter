@@ -16,6 +16,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -461,6 +462,7 @@ export function useMemberSession(options?: {
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [profile, setProfile] = useState<MemberProfile | null>(null);
   const [memberWithdrawals, setMemberWithdrawals] = useState<WithdrawRecord[]>([]);
+  const [withdrawalsLoaded, setWithdrawalsLoaded] = useState(false);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
   const [teamByLevel, setTeamByLevel] = useState<{
     l1: TeamMemberRecord[];
@@ -514,6 +516,7 @@ export function useMemberSession(options?: {
       if (!user) {
         setProfile(null);
         setMemberWithdrawals([]);
+        setWithdrawalsLoaded(false);
         setCommissions([]);
         setTeamByLevel({ l1: [], l2: [], l3: [] });
         setQuotaExceeded(false);
@@ -568,6 +571,7 @@ export function useMemberSession(options?: {
       });
       items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
       setMemberWithdrawals(items);
+      setWithdrawalsLoaded(true);
       writeMemberAuxCache(uid, { withdrawals: items });
     } catch (error) {
       if (isFirestoreUnavailableError(error)) return;
@@ -724,6 +728,7 @@ export function useMemberSession(options?: {
     setProfileLoading(true);
     const cachedAux = readMemberAuxCache(effectiveUid);
     setMemberWithdrawals(cachedAux?.withdrawals ?? []);
+    setWithdrawalsLoaded(Boolean(cachedAux?.withdrawals));
     setCommissions(cachedAux?.commissions ?? []);
     setTeamByLevel({
       l1: cachedAux?.l1 ?? [],
@@ -1042,22 +1047,51 @@ export function useMemberSession(options?: {
 
     (async () => {
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'commissions', pending.id), {
-          status: 'claimed',
-          claimedAt: serverTimestamp(),
+        const commRef = doc(db, 'commissions', pending.id);
+        const userRef = doc(db, 'users', uid);
+        const didClaim = await runTransaction(db, async (tx) => {
+          const [commSnap, userSnap] = await Promise.all([tx.get(commRef), tx.get(userRef)]);
+          if (!commSnap.exists() || !userSnap.exists()) return false;
+          const cData = commSnap.data() as Record<string, unknown>;
+          if (cData.status !== 'earned' || cData.recipientUid !== uid) return false;
+          const commAmount =
+            typeof cData.amount === 'number' && Number.isFinite(cData.amount)
+              ? Math.max(0, Math.round(cData.amount))
+              : 0;
+          if (commAmount <= 0) return false;
+
+          const uData = userSnap.data() as Record<string, unknown>;
+          const curComm =
+            typeof uData.commissionEarned === 'number' && Number.isFinite(uData.commissionEarned)
+              ? Math.max(0, uData.commissionEarned)
+              : 0;
+          const curProfit =
+            typeof uData.profit === 'number' && Number.isFinite(uData.profit)
+              ? Math.max(0, uData.profit)
+              : 0;
+          const curBalance =
+            typeof uData.balance === 'number' && Number.isFinite(uData.balance)
+              ? Math.min(Math.max(0, uData.balance), curProfit)
+              : 0;
+
+          tx.update(commRef, {
+            status: 'claimed',
+            claimedAt: serverTimestamp(),
+          });
+          tx.update(userRef, {
+            commissionEarned: curComm + commAmount,
+            profit: curProfit + commAmount,
+            balance: curBalance + commAmount,
+            lastClaimedCommissionId: pending.id,
+            updatedAt: serverTimestamp(),
+          });
+          return true;
         });
-        batch.update(doc(db, 'users', uid), {
-          commissionEarned: profile.commissionEarned + pending.amount,
-          profit: profile.profit + pending.amount,
-          balance: profile.balance + pending.amount,
-          lastClaimedCommissionId: pending.id,
-          updatedAt: serverTimestamp(),
-        });
-        await batch.commit();
-        setCommissions((prev) =>
-          prev.map((c) => (c.id === pending.id ? { ...c, status: 'claimed' } : c)),
-        );
+        if (didClaim) {
+          setCommissions((prev) =>
+            prev.map((c) => (c.id === pending.id ? { ...c, status: 'claimed' } : c)),
+          );
+        }
       } catch (error) {
         claimingIdsRef.current.delete(pending.id);
         if (isFirestoreUnavailableError(error)) return;
@@ -1802,13 +1836,32 @@ export function useMemberSession(options?: {
           return;
         }
         const userPath = `users/${auth.currentUser.uid}`;
-        const nextWatched = [...profile.watchedIds, videoId];
+        const userRef = doc(db, 'users', auth.currentUser.uid);
         try {
-          await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-            profit: profile.profit + safeAmount,
-            balance: profile.balance + safeAmount,
-            watchedIds: nextWatched,
-            updatedAt: serverTimestamp(),
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(userRef);
+            if (!snap.exists()) return;
+            const uData = snap.data() as Record<string, unknown>;
+            const curWatched = Array.isArray(uData.watchedIds)
+              ? uData.watchedIds.filter((id): id is number => typeof id === 'number')
+              : [];
+            if (curWatched.includes(videoId) || curWatched.length >= 100) return;
+
+            const curProfit =
+              typeof uData.profit === 'number' && Number.isFinite(uData.profit)
+                ? Math.max(0, uData.profit)
+                : 0;
+            const curBalance =
+              typeof uData.balance === 'number' && Number.isFinite(uData.balance)
+                ? Math.min(Math.max(0, uData.balance), curProfit)
+                : 0;
+
+            tx.update(userRef, {
+              profit: curProfit + safeAmount,
+              balance: curBalance + safeAmount,
+              watchedIds: [...curWatched, videoId],
+              updatedAt: serverTimestamp(),
+            });
           });
         } catch (error) {
           if (isFirestoreQuotaError(error)) {
@@ -1944,24 +1997,68 @@ export function useMemberSession(options?: {
             );
           }
 
-          const nextBalance = Math.max(0, freshBalance - totalDeducted);
-          const batch = writeBatch(db);
-          batch.set(doc(db, 'users', uid, 'withdrawals', txId), {
-            id: txId,
-            userId: uid,
-            amount: totalDeducted,
-            fee: feeAmount,
-            netAmount: payoutAmount,
-            payoutSource,
-            phone: freshPhone,
-            status: 'pending',
-            createdAt: serverTimestamp(),
+          const userRef = doc(db, 'users', uid);
+          const wdRef = doc(db, 'users', uid, 'withdrawals', txId);
+          const nextBalance = await runTransaction(db, async (tx) => {
+            const txUserSnap = await tx.get(userRef);
+            if (!txUserSnap.exists()) {
+              throw new Error('Akaunti yako haijapatikana. Tafadhali ingia tena.');
+            }
+            const txData = txUserSnap.data() as Record<string, unknown>;
+            if (String(txData.activationStatus ?? 'unpaid') !== 'active') {
+              throw new Error(
+                'Akaunti yako bado haijawashwa. Lipia package yako kwanza ili uweze kutoa pesa za kamisheni.',
+              );
+            }
+            const txProfit =
+              typeof txData.profit === 'number' && Number.isFinite(txData.profit)
+                ? Math.max(0, txData.profit)
+                : 0;
+            const txBalance =
+              typeof txData.balance === 'number' && Number.isFinite(txData.balance)
+                ? Math.min(Math.max(0, txData.balance), txProfit)
+                : 0;
+            const txCommEarned =
+              typeof txData.commissionEarned === 'number' &&
+              Number.isFinite(txData.commissionEarned)
+                ? Math.max(0, txData.commissionEarned)
+                : 0;
+            const txPhone =
+              typeof txData.phone === 'string' && txData.phone.trim()
+                ? txData.phone.trim()
+                : freshPhone;
+            const txRemainingComm = Math.max(
+              0,
+              txCommEarned - approvedReferralWithdrawalsSum - pendingReferralWithdrawalsSum,
+            );
+            if (txBalance < totalDeducted) {
+              throw new Error(
+                `Salio halitoshi: kiasi pamoja na makato ni TSh ${totalDeducted.toLocaleString('en-US')}.`,
+              );
+            }
+            if (totalDeducted > txRemainingComm) {
+              throw new Error(
+                `Kamisheni yako ya referral inayoweza kutoka ni TSh ${txRemainingComm.toLocaleString('en-US')} pekee. Fedha za video hazitoki.`,
+              );
+            }
+            const updatedBalance = Math.max(0, txBalance - totalDeducted);
+            tx.set(wdRef, {
+              id: txId,
+              userId: uid,
+              amount: totalDeducted,
+              fee: feeAmount,
+              netAmount: payoutAmount,
+              payoutSource,
+              phone: txPhone,
+              status: 'pending',
+              createdAt: serverTimestamp(),
+            });
+            tx.update(userRef, {
+              balance: updatedBalance,
+              updatedAt: serverTimestamp(),
+            });
+            return updatedBalance;
           });
-          batch.update(doc(db, 'users', uid), {
-            balance: nextBalance,
-            updatedAt: serverTimestamp(),
-          });
-          await batch.commit();
 
           const newRecord: WithdrawRecord = {
             id: txId,
@@ -2103,6 +2200,10 @@ export function useMemberSession(options?: {
     ),
     profit: profile ? profile.profit : guestWallet.profit,
     balance: profile ? profile.balance : guestWallet.balance,
+    videoProfit: profile
+      ? Math.max(0, profile.profit - profile.commissionEarned)
+      : guestWallet.profit,
+    withdrawalsLoaded: profile ? withdrawalsLoaded : true,
     watchedIds: profile ? profile.watchedIds : guestWallet.watchedIds,
     withdrawHistory: profile ? memberWithdrawals : guestWallet.withdrawHistory,
     commissions,

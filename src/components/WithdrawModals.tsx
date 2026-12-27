@@ -41,6 +41,8 @@ interface WithdrawModalProps {
   open: boolean;
   originPoint?: ModalOriginPoint | null;
   balance: number;
+  videoProfit?: number;
+  withdrawalsLoaded?: boolean;
   withdrawableCommission?: number;
   pendingReferralWithdrawalsSum?: number;
   registeredAccount?: MemberProfile | null;
@@ -53,6 +55,8 @@ export function WithdrawModal({
   open,
   originPoint,
   balance,
+  videoProfit = 0,
+  withdrawalsLoaded = true,
   withdrawableCommission = 0,
   pendingReferralWithdrawalsSum = 0,
   registeredAccount,
@@ -140,7 +144,8 @@ export function WithdrawModal({
   const isExceedingCommission =
     isCommissionRestricted && liveCalc !== null && liveCalc.totalDeducted > withdrawableCommission;
   const isExceedingLimit = isExceedingBalance || isExceedingCommission;
-  const canSubmit = liveCalc !== null && !isExceedingLimit;
+  const isWaitingForLedger = isCommissionRestricted && !withdrawalsLoaded;
+  const canSubmit = liveCalc !== null && !isExceedingLimit && !isWaitingForLedger;
   const submittedBreakdown =
     submittedAmount > 0 ? getPayoutWithFeeOnTop(submittedAmount) : null;
   const isCommissionBacked =
@@ -278,20 +283,14 @@ export function WithdrawModal({
                 {step === 'input' && (
                   <form onSubmit={handleSubmit} className="space-y-4">
                     <div className="space-y-2 rounded-2xl border border-[#D5E0F0] bg-[#F4F7FC] px-4 py-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-slate-600">Salio ulilonalo</span>
-                        <span className="font-mono text-base font-bold text-[#155EEF] tabular-nums">
-                          {formatTsh(balance)}
-                        </span>
-                      </div>
-                      {isCommissionRestricted && (
+                      {isCommissionRestricted ? (
                         <>
-                          <div className="flex items-center justify-between border-t border-[#DDE6F4] pt-2">
+                          <div className="flex items-center justify-between">
                             <span className="text-xs font-semibold text-[#0A192F]">
-                              Kamisheni inayoweza kutoka (Referral)
+                              Salio la Referral (Linalotoka)
                             </span>
-                            <span className="font-mono text-sm font-extrabold text-emerald-700 tabular-nums">
-                              {formatTsh(withdrawableCommission)}
+                            <span className="font-mono text-base font-extrabold text-emerald-700 tabular-nums">
+                              {withdrawalsLoaded ? formatTsh(withdrawableCommission) : 'Inakagua...'}
                             </span>
                           </div>
                           {pendingReferralWithdrawalsSum > 0 && (
@@ -299,10 +298,25 @@ export function WithdrawModal({
                               Maombi yanayosubiri (Pending): {formatTsh(pendingReferralWithdrawalsSum)} — tayari yamehifadhiwa kwenye kamisheni yako.
                             </p>
                           )}
+                          <div className="flex items-center justify-between border-t border-[#DDE6F4] pt-2 text-[11px] text-slate-500">
+                            <span>Mapato ya Video (hayatoki)</span>
+                            <span className="font-mono font-semibold text-slate-600 tabular-nums">
+                              {formatTsh(videoProfit)}
+                            </span>
+                          </div>
                           <p className="text-[11px] text-slate-500">
-                            Kutoa pesa kunatumia kamisheni ya referral pekee (salio la video halitoki).
+                            Kutoa pesa kunatumia salio la referral pekee — fedha za video hazitoki.
                           </p>
                         </>
+                      ) : (
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-medium text-slate-600">
+                            Mapato uliyokusanya (Video)
+                          </span>
+                          <span className="font-mono text-base font-bold text-[#155EEF] tabular-nums">
+                            {formatTsh(balance)}
+                          </span>
+                        </div>
                       )}
                     </div>
 

@@ -15,6 +15,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -3875,15 +3876,23 @@ export function AdminPage({
         }
       }
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'users', row.userId, 'withdrawals', row.id), {
-        status: 'approved',
-      });
-      if (!isSpecialVideo) {
-        const pubRef = doc(db, 'public_payouts', row.id);
-        const existingPub = await getDoc(pubRef).catch(() => null);
-        if (!existingPub?.exists()) {
-          batch.set(pubRef, {
+      const wdRef = doc(db, 'users', row.userId, 'withdrawals', row.id);
+      const userRef = doc(db, 'users', row.userId);
+      const pubRef = doc(db, 'public_payouts', row.id);
+      const existingPub = !isSpecialVideo ? await getDoc(pubRef).catch(() => null) : null;
+      const alreadyFinalStatus = await runTransaction(db, async (tx) => {
+        const txWdSnap = await tx.get(wdRef);
+        const txUserSnap = await tx.get(userRef);
+        if (!txWdSnap.exists() || !txUserSnap.exists()) {
+          throw new Error('Ombi au akaunti haipatikani tena.');
+        }
+        const txWdData = txWdSnap.data() as Record<string, unknown>;
+        if (txWdData.status === 'approved' || txWdData.status === 'cancelled') {
+          return txWdData.status === 'approved' ? 'approved' : 'cancelled';
+        }
+        tx.update(wdRef, { status: 'approved' });
+        if (!isSpecialVideo && !existingPub?.exists()) {
+          tx.set(pubRef, {
             id: row.id,
             memberName: (
               (typeof freshUserData.fullName === 'string' && freshUserData.fullName) ||
@@ -3897,8 +3906,20 @@ export function AdminPage({
             createdAt: serverTimestamp(),
           });
         }
+        return null;
+      });
+      if (alreadyFinalStatus) {
+        setWithdrawals((prev) =>
+          prev.map((item) => (item.id === row.id ? { ...item, status: alreadyFinalStatus } : item)),
+        );
+        pushToast(
+          'err',
+          alreadyFinalStatus === 'approved'
+            ? `Ombi #${row.id} tayari lilishathibitishwa (Approved).`
+            : `Ombi #${row.id} tayari lilishaghairiwa (Cancelled).`,
+        );
+        return;
       }
-      await batch.commit();
       syncedPublicPayoutIdsRef.current.add(row.id);
       setWithdrawals((prev) =>
         prev.map((item) => (item.id === row.id ? { ...item, status: 'approved' } : item)),
@@ -3963,22 +3984,64 @@ export function AdminPage({
         typeof freshUserData.balance === 'number' && Number.isFinite(freshUserData.balance)
           ? Math.max(0, freshUserData.balance)
           : 0;
-      const refundAmount =
-        typeof freshWdData.amount === 'number' && Number.isFinite(freshWdData.amount)
-          ? Math.max(0, freshWdData.amount)
-          : row.amount;
-      const nextBalance = freshBalance + refundAmount;
+      const wdRef = doc(db, 'users', row.userId, 'withdrawals', row.id);
+      const userRef = doc(db, 'users', row.userId);
       const nowIso = new Date().toISOString();
-
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'users', row.userId, 'withdrawals', row.id), {
-        status: 'cancelled',
+      const txResult = await runTransaction(db, async (tx) => {
+        const [txWdSnap, txUserSnap] = await Promise.all([tx.get(wdRef), tx.get(userRef)]);
+        if (!txWdSnap.exists() || !txUserSnap.exists()) {
+          throw new Error('Ombi au akaunti haipatikani tena.');
+        }
+        const txWdData = txWdSnap.data() as Record<string, unknown>;
+        if (txWdData.status !== 'pending') {
+          return {
+            alreadyStatus: (txWdData.status === 'approved' ? 'approved' : 'cancelled') as
+              | 'approved'
+              | 'cancelled',
+            nextBalance: freshBalance,
+            refundAmount: 0,
+          };
+        }
+        const txUserData = txUserSnap.data() as Record<string, unknown>;
+        const txProfit =
+          typeof txUserData.profit === 'number' && Number.isFinite(txUserData.profit)
+            ? Math.max(0, txUserData.profit)
+            : 0;
+        const txBalance =
+          typeof txUserData.balance === 'number' && Number.isFinite(txUserData.balance)
+            ? Math.max(0, txUserData.balance)
+            : 0;
+        const txRefund =
+          typeof txWdData.amount === 'number' && Number.isFinite(txWdData.amount)
+            ? Math.max(0, txWdData.amount)
+            : row.amount;
+        const clampedBalance = Math.min(txBalance + txRefund, txProfit);
+        tx.update(wdRef, { status: 'cancelled' });
+        tx.update(userRef, {
+          balance: clampedBalance,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          alreadyStatus: null as 'approved' | 'cancelled' | null,
+          nextBalance: clampedBalance,
+          refundAmount: txRefund,
+        };
       });
-      batch.update(doc(db, 'users', row.userId), {
-        balance: nextBalance,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
+      if (txResult.alreadyStatus) {
+        setWithdrawals((prev) =>
+          prev.map((item) =>
+            item.id === row.id ? { ...item, status: txResult.alreadyStatus! } : item,
+          ),
+        );
+        pushToast(
+          'err',
+          txResult.alreadyStatus === 'approved'
+            ? `Ombi #${row.id} tayari limeshalipwa (Approved) — haliwezi kughairiwa.`
+            : `Ombi #${row.id} tayari limeshaghairiwa (Cancelled).`,
+        );
+        return;
+      }
+      const { nextBalance, refundAmount } = txResult;
 
       setWithdrawals((prev) =>
         prev.map((item) => (item.id === row.id ? { ...item, status: 'cancelled' } : item)),

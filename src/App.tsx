@@ -178,6 +178,8 @@ export default function App() {
     capturedRef,
     profit,
     balance,
+    videoProfit,
+    withdrawalsLoaded,
     watchedIds,
     withdrawHistory,
     commissions,
@@ -1049,7 +1051,7 @@ export default function App() {
 
                       {/* Dual Metric Tiles */}
                       <div data-tour="dashboard-wallet" className="grid gap-4 sm:grid-cols-2">
-                        {/* Net Profit */}
+                        {/* Mapato ya Video (Non-withdrawable) */}
                         <LiveSpringCard
                           as="article"
                           jiggleIntensity="playful"
@@ -1057,22 +1059,24 @@ export default function App() {
                         >
                           <div className="flex items-center justify-between">
                             <p className="text-xs font-semibold tracking-wide text-white/90 uppercase">
-                              Net Profit
+                              {isTierActive ? 'Mapato ya Video' : 'Net Profit'}
                             </p>
                             <span className={`grid size-8 place-items-center rounded-xl ${theme.profitIconClass}`}>
                               <TrendingUp className="size-4" aria-hidden="true" />
                             </span>
                           </div>
                           <p className="mt-4 font-mono text-3xl font-bold tracking-tight text-white tabular-nums sm:text-[2rem]">
-                            <AnimatedTsh value={profit} />
+                            <AnimatedTsh value={isTierActive ? videoProfit : profit} />
                           </p>
                           <div className="mt-3 flex items-end justify-between gap-2">
                             <p className={`text-xs ${theme.profitSubtextClass}`}>
                               {lastEarnedTsh
                                 ? `+${formatTsh(lastEarnedTsh)} imeongezwa`
-                                : profit === 0
-                                  ? 'Tazama video uanze kupata mapato'
-                                  : 'Jumla ya mapato uliyokusanya'}
+                                : isTierActive
+                                  ? 'Kwa kutazama video · hayatoki'
+                                  : profit === 0
+                                    ? 'Tazama video uanze kupata mapato'
+                                    : 'Jumla ya mapato uliyokusanya'}
                             </p>
                             <svg
                               viewBox="0 0 80 24"
@@ -1091,7 +1095,7 @@ export default function App() {
                           </div>
                         </LiveSpringCard>
 
-                        {/* Balance Iliyopo */}
+                        {/* Salio la Referral (Only withdrawable balance for active members) */}
                         <LiveSpringCard
                           as="article"
                           jiggleIntensity="playful"
@@ -1099,15 +1103,26 @@ export default function App() {
                         >
                           <div className="flex items-center justify-between">
                             <p className="text-xs font-semibold tracking-wide text-white/80 uppercase">
-                              Balance Iliyopo
+                              {isTierActive ? 'Salio la Referral' : 'Balance Iliyopo'}
                             </p>
                             <span className={`grid size-8 place-items-center rounded-xl ${theme.balanceIconClass}`}>
                               <Wallet className="size-4" aria-hidden="true" />
                             </span>
                           </div>
                           <p className="mt-4 font-mono text-3xl font-bold tracking-tight text-white tabular-nums sm:text-[2rem]">
-                            <AnimatedTsh value={balance} />
+                            {isTierActive && !withdrawalsLoaded ? (
+                              <span className="text-xl text-white/70">Inakagua...</span>
+                            ) : (
+                              <AnimatedTsh value={isTierActive ? withdrawableCommission : balance} />
+                            )}
                           </p>
+                          {isTierActive && (
+                            <p className="mt-1 text-[11px] font-medium text-white/75">
+                              {pendingReferralWithdrawalsSum > 0
+                                ? `Ndilo pekee linalotoka · Pending: ${formatTsh(pendingReferralWithdrawalsSum)}`
+                                : 'Ndilo pekee linalotoka (Kamisheni L1–L3)'}
+                            </p>
+                          )}
                           <OneUITabButton
                             type="button"
                             data-tour="dashboard-withdraw"
@@ -1116,7 +1131,7 @@ export default function App() {
                             }}
                             className={`mt-4 flex min-h-11 w-full items-center justify-center rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${theme.withdrawButtonClass}`}
                           >
-                            Toa pesa
+                            {isTierActive ? 'Toa Pesa (Referral)' : 'Toa pesa'}
                           </OneUITabButton>
                         </LiveSpringCard>
                       </div>
@@ -1698,6 +1713,8 @@ export default function App() {
               open={withdrawOpen}
               originPoint={withdrawOrigin}
               balance={balance}
+              videoProfit={videoProfit}
+              withdrawalsLoaded={withdrawalsLoaded}
               withdrawableCommission={withdrawableCommission}
               pendingReferralWithdrawalsSum={pendingReferralWithdrawalsSum}
               registeredAccount={profile}

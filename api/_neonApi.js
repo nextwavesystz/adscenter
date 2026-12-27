@@ -609,11 +609,34 @@ export async function handleDbMemberProfile(req, res) {
         ),
       ]);
 
-      await sql.query(`UPDATE users SET updated_at = NOW() WHERE uid = $1`, [session.uid]);
+      const commSummary = {
+        earned: Math.max(0, Number(userRows[0].commission_earned ?? 0)),
+        approvedWd: wdRows
+          .filter((w) => w.status === 'approved' && w.payout_source !== 'video_special')
+          .reduce((sum, w) => sum + Math.max(0, Number(w.amount ?? 0)), 0),
+        pendingWd: wdRows
+          .filter((w) => w.status === 'pending' && w.payout_source !== 'video_special')
+          .reduce((sum, w) => sum + Math.max(0, Number(w.amount ?? 0)), 0),
+      };
+      const referralBalance = Math.max(
+        0,
+        commSummary.earned - commSummary.approvedWd - commSummary.pendingWd,
+      );
+      const videoProfit = Math.max(
+        0,
+        Math.max(0, Number(userRows[0].profit ?? 0)) - commSummary.earned,
+      );
 
       res.status(200).json({
         ok: true,
         profile: sanitizeUserRow(userRows[0]),
+        wallet: {
+          videoProfit,
+          referralEarned: commSummary.earned,
+          approvedReferralWithdrawals: commSummary.approvedWd,
+          pendingReferralWithdrawals: commSummary.pendingWd,
+          referralBalance,
+        },
         commissions: commRows.map(sanitizeCommissionRow),
         withdrawals: wdRows.map(sanitizeWithdrawalRow),
         teamMembers: teamRows.map((t) => ({
@@ -818,21 +841,31 @@ export async function handleDbMemberWithdraw(req, res) {
     const fee = expectedWithdrawFee(netAmount);
     const totalAmount = netAmount + fee;
 
-    // Atomic conditional balance deduction (referral-only, active-only, balance >= totalAmount)
+    // Atomic strict ledger guard: ONLY remaining referral commission (minus approved & pending) can ever be withdrawn.
+    // Video profit is mathematically unreachable by this query even under concurrent requests.
     const deducted = await sql.query(
-      `UPDATE users
-       SET balance = balance - $2, updated_at = NOW()
-       WHERE uid = $1
-         AND activation_status = 'active'
-         AND balance >= $2
-         AND commission_earned >= $2
+      `UPDATE users u
+       SET balance = u.balance - $2, updated_at = NOW()
+       WHERE u.uid = $1
+         AND u.activation_status = 'active'
+         AND u.balance >= $2
+         AND (
+           u.commission_earned - COALESCE((
+             SELECT SUM(w.amount)
+             FROM withdrawals w
+             WHERE w.user_id = u.uid
+               AND w.payout_source = 'referral'
+               AND w.status IN ('approved', 'pending')
+           ), 0)
+         ) >= $2
        RETURNING *`,
       [session.uid, totalAmount],
     );
     if (!deducted[0]) {
       res.status(400).json({
         ok: false,
-        error: 'Salio la kamisheni halitoshi au akaunti yako bado haija-activate.',
+        error:
+          'Salio la referral linaloweza kutoka halitoshi (fedha za video hazitoki) au akaunti yako bado haija-activate.',
       });
       return;
     }
@@ -1298,16 +1331,51 @@ export async function handleDbAdminWithdrawalDecision(req, res) {
     const withdrawalId = String(body?.withdrawalId || '').trim();
     const decision = body?.decision === 'cancelled' ? 'cancelled' : 'approved';
 
-    const updated = await sql.query(
-      `UPDATE withdrawals
-       SET status = $2
-       WHERE id = $1 AND status = 'pending'
-       RETURNING *`,
-      [withdrawalId, decision],
-    );
+    let updated;
+    if (decision === 'approved') {
+      // Strictly re-verify remaining referral commission BEFORE approving so paid total can never exceed commission_earned
+      updated = await sql.query(
+        `UPDATE withdrawals w
+         SET status = 'approved'
+         WHERE w.id = $1
+           AND w.status = 'pending'
+           AND (
+             w.payout_source = 'video_special'
+             OR EXISTS (
+               SELECT 1 FROM users u
+               WHERE u.uid = w.user_id
+                 AND (
+                   u.commission_earned - COALESCE((
+                     SELECT SUM(w2.amount)
+                     FROM withdrawals w2
+                     WHERE w2.user_id = w.user_id
+                       AND w2.payout_source = 'referral'
+                       AND w2.status = 'approved'
+                   ), 0)
+                 ) >= w.amount
+             )
+           )
+         RETURNING *`,
+        [withdrawalId],
+      );
+    } else {
+      updated = await sql.query(
+        `UPDATE withdrawals
+         SET status = 'cancelled'
+         WHERE id = $1 AND status = 'pending'
+         RETURNING *`,
+        [withdrawalId],
+      );
+    }
     const wd = updated[0];
     if (!wd) {
-      res.status(409).json({ ok: false, error: 'Ombi hili haliko pending tena au halikupatikana.' });
+      res.status(409).json({
+        ok: false,
+        error:
+          decision === 'approved'
+            ? 'Ombi hili haliwezi kulipwa: haliko pending au linazidi salio la referral lililobaki.'
+            : 'Ombi hili haliko pending tena au halikupatikana.',
+      });
       return;
     }
 
