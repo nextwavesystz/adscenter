@@ -6290,6 +6290,9 @@ export function AdminPage({
         <AdminNeonPanel
           adminToken={adminToken}
           isOwnerGoogleVerified={isOwnerGoogleVerified}
+          preloadedMembers={members}
+          preloadedCommissions={commissions}
+          preloadedWithdrawals={withdrawals}
           onNotify={pushToast}
         />
 

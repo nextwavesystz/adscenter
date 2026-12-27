@@ -19,10 +19,26 @@ import {
 } from 'firebase/firestore';
 import { useCallback, useEffect, useState } from 'react';
 import { db } from '../lib/firebase';
+import type { CommissionRecord, MemberProfile } from '../hooks/useMemberSession';
+
+interface PreloadedWithdrawalRow {
+  id: string;
+  userId: string;
+  amount: number;
+  fee?: number;
+  netAmount?: number;
+  payoutSource?: 'referral' | 'video_special';
+  phone: string;
+  status: 'pending' | 'approved' | 'cancelled';
+  createdAt: string;
+}
 
 interface AdminNeonPanelProps {
   adminToken: string;
   isOwnerGoogleVerified: boolean;
+  preloadedMembers?: MemberProfile[];
+  preloadedCommissions?: CommissionRecord[];
+  preloadedWithdrawals?: PreloadedWithdrawalRow[];
   onNotify: (tone: 'ok' | 'err', message: string) => void;
 }
 
@@ -37,7 +53,7 @@ interface NeonStatusResponse {
 
 const FIRESTORE_PAGE_SIZE = 400;
 const FIRESTORE_MAX_PAGES = 100; // Up to 40,000 docs per collection safely
-const NEON_IMPORT_CHUNK_SIZE = 100;
+const NEON_IMPORT_CHUNK_SIZE = 50;
 
 const COLLECTION_ORDER: Array<{
   table:
@@ -47,7 +63,8 @@ const COLLECTION_ORDER: Array<{
     | 'commissions'
     | 'withdrawals'
     | 'public_payouts'
-    | 'phone_ref_locks';
+    | 'phone_ref_locks'
+    | 'used_orders';
   label: string;
 }> = [
   { table: 'users', label: 'Wanachama (users)' },
@@ -57,6 +74,7 @@ const COLLECTION_ORDER: Array<{
   { table: 'withdrawals', label: 'Toa Pesa (withdrawals)' },
   { table: 'public_payouts', label: 'Malipo ya Umma (public_payouts)' },
   { table: 'phone_ref_locks', label: 'Ref Locks (phone_ref_locks)' },
+  { table: 'used_orders', label: 'Oda Zilizotumika (used_orders)' },
 ];
 
 function tsToIso(value: unknown): string {
@@ -96,12 +114,14 @@ function isQuotaError(err: unknown): boolean {
 
 async function fetchAllDocs(
   buildQuery: (cursor?: QueryDocumentSnapshot<DocumentData>) => Query<DocumentData>,
+  onProgress?: (loadedCount: number) => void,
 ): Promise<QueryDocumentSnapshot<DocumentData>[]> {
   const all: QueryDocumentSnapshot<DocumentData>[] = [];
   let cursor: QueryDocumentSnapshot<DocumentData> | undefined;
   for (let page = 0; page < FIRESTORE_MAX_PAGES; page += 1) {
     const snap = await getDocs(buildQuery(cursor));
     all.push(...snap.docs);
+    onProgress?.(all.length);
     if (snap.docs.length < FIRESTORE_PAGE_SIZE) break;
     cursor = snap.docs[snap.docs.length - 1];
   }
@@ -131,6 +151,7 @@ function mapDocForNeon(
       balance: typeof d.balance === 'number' ? d.balance : 0,
       watchedIds: Array.isArray(d.watchedIds) ? d.watchedIds : [],
       videoWithdrawAllowed: d.videoWithdrawAllowed === true,
+      activatedAt: d.activatedAt ? tsToIso(d.activatedAt) : null,
       createdAt: tsToIso(d.createdAt),
       updatedAt: tsToIso(d.updatedAt ?? d.createdAt),
     };
@@ -204,17 +225,44 @@ function mapDocForNeon(
       createdAt: tsToIso(d.createdAt),
     };
   }
+  if (table === 'used_orders') {
+    return {
+      id: String(d.id ?? docSnap.id),
+      ownerUid: String(d.ownerUid ?? ''),
+      packageId: String(d.packageId ?? 'starter'),
+      usedAt: tsToIso(d.usedAt),
+    };
+  }
   return {
     id: String(d.id ?? docSnap.id),
     sponsorCode: String(d.sponsorCode ?? '__none__'),
+    ownerUsername: typeof d.ownerUsername === 'string' ? d.ownerUsername : null,
     lockedAt: tsToIso(d.lockedAt),
     updatedAt: tsToIso(d.updatedAt ?? d.lockedAt),
   };
 }
 
+function formatMigrationError(err: unknown, stepLabel: string): string {
+  if (isQuotaError(err)) {
+    return `${stepLabel}: Quota ya Firestore imeisha kwa leo (itasasishwa saa 5 asubuhi EAT).`;
+  }
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  const msg = err instanceof Error ? err.message : String(err ?? 'Hitilafu isiyojulikana');
+  if (code === 'permission-denied') {
+    return `${stepLabel}: Ruhusa imekataliwa (permission-denied). Toka kisha ingia tena na Google ya Admin.`;
+  }
+  return `${stepLabel}: ${msg}`;
+}
+
 export function AdminNeonPanel({
   adminToken,
   isOwnerGoogleVerified,
+  preloadedMembers = [],
+  preloadedCommissions = [],
+  preloadedWithdrawals = [],
   onNotify,
 }: AdminNeonPanelProps) {
   const [status, setStatus] = useState<NeonStatusResponse | null>(null);
@@ -224,6 +272,7 @@ export function AdminNeonPanel({
   const [exportingBackup, setExportingBackup] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [progressPct, setProgressPct] = useState(0);
+  const [lastError, setLastError] = useState('');
   const [summaryLines, setSummaryLines] = useState<string[]>([]);
 
   const fetchStatus = useCallback(async () => {
@@ -269,66 +318,33 @@ export function AdminNeonPanel({
   }, [adminToken, onNotify]);
 
   const fetchFirestoreCollection = useCallback(
-    async (table: (typeof COLLECTION_ORDER)[number]['table']) => {
-      const docs = await fetchAllDocs((cursor) => {
-        const ref =
-          table === 'withdrawals' ? collectionGroup(db, 'withdrawals') : collection(db, table);
-        return cursor
-          ? query(ref, limit(FIRESTORE_PAGE_SIZE), startAfter(cursor))
-          : query(ref, limit(FIRESTORE_PAGE_SIZE));
-      });
+    async (
+      table: (typeof COLLECTION_ORDER)[number]['table'],
+      onProgress?: (loadedCount: number) => void,
+    ) => {
+      const docs = await fetchAllDocs(
+        (cursor) => {
+          const ref =
+            table === 'withdrawals' ? collectionGroup(db, 'withdrawals') : collection(db, table);
+          return cursor
+            ? query(ref, limit(FIRESTORE_PAGE_SIZE), startAfter(cursor))
+            : query(ref, limit(FIRESTORE_PAGE_SIZE));
+        },
+        onProgress,
+      );
       return docs.map((dSnap) => mapDocForNeon(table, dSnap));
     },
     [],
   );
 
-  const handleMigrateAll = useCallback(async () => {
-    if (!isOwnerGoogleVerified) {
-      onNotify('err', 'Ingia kwanza kwa akaunti ya Google ya Admin ili kusoma Firestore.');
-      return;
-    }
-    if (!status?.configured) {
-      onNotify('err', 'DATABASE_URL haijawekwa kwenye Vercel/Server.');
-      return;
-    }
-
-    setMigrating(true);
-    setSummaryLines([]);
-    setProgressPct(2);
-    setProgressText('Inahakikisha meza za Neon zipo tayari...');
-
-    const okInit = status.initialized ? true : await handleInitSchema();
-    if (!okInit) {
-      setMigrating(false);
-      setProgressText('');
-      return;
-    }
-
-    const lines: string[] = [];
-    let totalInserted = 0;
-    let totalSkipped = 0;
-
-    try {
-      for (let i = 0; i < COLLECTION_ORDER.length; i += 1) {
-        const { table, label } = COLLECTION_ORDER[i];
-        const basePct = Math.round((i / COLLECTION_ORDER.length) * 100);
-        setProgressPct(Math.max(4, basePct));
-        setProgressText(`Inasoma ${label} kutoka Firestore...`);
-
-        const rows = await fetchFirestoreCollection(table);
-        if (rows.length === 0) {
-          lines.push(`${label}: 0`);
-          setSummaryLines([...lines]);
-          continue;
-        }
-
-        let tblInserted = 0;
-        let tblSkipped = 0;
-        for (let offset = 0; offset < rows.length; offset += NEON_IMPORT_CHUNK_SIZE) {
-          const chunk = rows.slice(offset, offset + NEON_IMPORT_CHUNK_SIZE);
-          setProgressText(
-            `Inahamisha ${label}: ${Math.min(offset + chunk.length, rows.length)} / ${rows.length}`,
-          );
+  const postImportChunk = useCallback(
+    async (
+      table: (typeof COLLECTION_ORDER)[number]['table'],
+      chunk: Record<string, unknown>[],
+    ): Promise<{ inserted: number; skipped: number; sampleError?: string }> => {
+      let lastChunkErr = '';
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
           const res = await fetch('/api/admin/neon-import', {
             method: 'POST',
             headers: {
@@ -337,19 +353,193 @@ export function AdminNeonPanel({
             },
             body: JSON.stringify({ table, rows: chunk }),
           });
-          const data = (await res.json().catch(() => ({}))) as {
+          const rawText = await res.text();
+          let data: {
             ok?: boolean;
             inserted?: number;
             skipped?: number;
             error?: string;
             sampleError?: string;
-          };
-          if (!res.ok || !data.ok) {
-            throw new Error(data.error || `Imeshindwa kuhamisha ${table}`);
+          } = {};
+          try {
+            data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+          } catch {
+            data = {};
           }
-          tblInserted += Number(data.inserted ?? 0);
-          tblSkipped += Number(data.skipped ?? 0);
-          const frac = (offset + chunk.length) / rows.length;
+          if (res.ok && data.ok) {
+            return {
+              inserted: Number(data.inserted ?? 0),
+              skipped: Number(data.skipped ?? 0),
+              sampleError: data.sampleError,
+            };
+          }
+          lastChunkErr =
+            data.error ||
+            `HTTP ${res.status}${res.status === 504 ? ' (Seva imechelewa kujibu)' : res.status === 401 ? ' (Session ya Admin imeisha—ingia tena)' : ''}`;
+          // Do not retry auth/validation errors
+          if (res.status === 400 || res.status === 401 || res.status === 403) {
+            throw new Error(lastChunkErr);
+          }
+        } catch (err) {
+          lastChunkErr = err instanceof Error ? err.message : 'Hitilafu ya mtandao.';
+          if (
+            lastChunkErr.includes('HTTP 400') ||
+            lastChunkErr.includes('HTTP 401') ||
+            lastChunkErr.includes('HTTP 403') ||
+            lastChunkErr.includes('Session ya Admin')
+          ) {
+            throw new Error(lastChunkErr);
+          }
+        }
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, attempt * 900));
+        }
+      }
+      throw new Error(lastChunkErr || `Imeshindwa kuhamisha ${table} baada ya majaribio 3.`);
+    },
+    [adminToken],
+  );
+
+  const getPreloadedRows = useCallback(
+    (table: (typeof COLLECTION_ORDER)[number]['table']): Record<string, unknown>[] | null => {
+      if (table === 'users' && preloadedMembers.length > 0) {
+        return preloadedMembers.map((m) => ({
+          uid: m.uid,
+          username: m.username,
+          email: m.email ?? null,
+          fullName: m.fullName,
+          phone: m.phone,
+          packageId: m.packageId,
+          activationStatus: m.activationStatus,
+          lastOrderId: m.lastOrderId ?? null,
+          invitedByCode: m.invitedByCode ?? null,
+          commissionEarned: m.commissionEarned,
+          lastClaimedCommissionId: m.lastClaimedCommissionId ?? null,
+          profit: m.profit,
+          balance: m.balance,
+          watchedIds: m.watchedIds,
+          videoWithdrawAllowed: m.videoWithdrawAllowed === true,
+          activatedAt: m.activatedAt ?? null,
+          createdAt: m.createdAt || new Date().toISOString(),
+          updatedAt: m.updatedAt || m.createdAt || new Date().toISOString(),
+        }));
+      }
+      if (table === 'commissions' && preloadedCommissions.length > 0) {
+        return preloadedCommissions.map((c) => ({
+          id: c.id,
+          recipientUid: c.recipientUid,
+          buyerUid: c.buyerUid,
+          buyerUsername: c.buyerUsername,
+          packageId: c.packageId,
+          level: c.level,
+          amount: c.amount,
+          orderId: c.orderId,
+          status: c.status,
+          createdAt: c.createdAt,
+          claimedAt: null,
+        }));
+      }
+      if (table === 'withdrawals' && preloadedWithdrawals.length > 0) {
+        return preloadedWithdrawals.map((w) => ({
+          id: w.id,
+          userId: w.userId,
+          amount: w.amount,
+          fee: w.fee ?? null,
+          netAmount: w.netAmount ?? null,
+          payoutSource: w.payoutSource ?? 'referral',
+          phone: w.phone,
+          status: w.status,
+          createdAt: w.createdAt,
+        }));
+      }
+      return null;
+    },
+    [preloadedCommissions, preloadedMembers, preloadedWithdrawals],
+  );
+
+  const handleMigrateAll = useCallback(async () => {
+    if (!isOwnerGoogleVerified) {
+      const msg = 'Ingia kwanza kwa akaunti ya Google ya Admin ili kusoma Firestore.';
+      setLastError(msg);
+      onNotify('err', msg);
+      return;
+    }
+    if (!status?.configured) {
+      const msg = 'DATABASE_URL haijawekwa kwenye Vercel/Server.';
+      setLastError(msg);
+      onNotify('err', msg);
+      return;
+    }
+
+    setMigrating(true);
+    setSummaryLines([]);
+    setLastError('');
+    setProgressPct(2);
+    setProgressText('Inahakikisha meza zote za Neon zipo tayari...');
+
+    const okInit = status.initialized ? true : await handleInitSchema();
+    if (!okInit) {
+      setMigrating(false);
+      setLastError('Imeshindwa kuunda au kusasisha meza za Neon. Angalia muunganisho wa DATABASE_URL.');
+      setProgressText('');
+      return;
+    }
+
+    const lines: string[] = [];
+    let totalInserted = 0;
+    let totalSkipped = 0;
+    let currentStep = 'Kuanza uhamisho';
+
+    try {
+      for (let i = 0; i < COLLECTION_ORDER.length; i += 1) {
+        const { table, label } = COLLECTION_ORDER[i];
+        const basePct = Math.round((i / COLLECTION_ORDER.length) * 100);
+        setProgressPct(Math.max(4, basePct));
+        currentStep = `Inasoma ${label} kutoka Firestore`;
+        setProgressText(`${currentStep}...`);
+
+        let rows: Record<string, unknown>[] = [];
+        let usedCacheFallback = false;
+        try {
+          rows = await fetchFirestoreCollection(table, (loadedCount) => {
+            setProgressText(`Inasoma ${label} kutoka Firestore: ${loadedCount.toLocaleString()}...`);
+          });
+        } catch (readErr) {
+          const cachedRows = getPreloadedRows(table);
+          if (cachedRows && cachedRows.length > 0 && isQuotaError(readErr)) {
+            rows = cachedRows;
+            usedCacheFallback = true;
+          } else {
+            throw readErr;
+          }
+        }
+
+        if (rows.length === 0) {
+          lines.push(`${label}: 0`);
+          setSummaryLines([...lines]);
+          continue;
+        }
+
+        let tblInserted = 0;
+        let tblSkipped = 0;
+        let tblSampleError = '';
+        currentStep = `Inahamisha ${label} kwenda Neon`;
+
+        for (let offset = 0; offset < rows.length; offset += NEON_IMPORT_CHUNK_SIZE) {
+          const chunk = rows.slice(offset, offset + NEON_IMPORT_CHUNK_SIZE);
+          const done = Math.min(offset + chunk.length, rows.length);
+          setProgressText(
+            `${currentStep}: ${done.toLocaleString()} / ${rows.length.toLocaleString()}${
+              usedCacheFallback ? ' (cache ya Admin)' : ''
+            }`,
+          );
+          const result = await postImportChunk(table, chunk);
+          tblInserted += result.inserted;
+          tblSkipped += result.skipped;
+          if (result.sampleError && !tblSampleError) {
+            tblSampleError = result.sampleError;
+          }
+          const frac = done / rows.length;
           setProgressPct(Math.round(((i + frac) / COLLECTION_ORDER.length) * 100));
         }
 
@@ -357,8 +547,10 @@ export function AdminNeonPanel({
         totalSkipped += tblSkipped;
         lines.push(
           tblSkipped > 0
-            ? `${label}: ${tblInserted} zimeingia (${tblSkipped} zimerukwa)`
-            : `${label}: ${tblInserted} zimeingia`,
+            ? `${label}: ${tblInserted.toLocaleString()} zimeingia (${tblSkipped} zimerukwa${
+                tblSampleError ? ` · ${tblSampleError}` : ''
+              })${usedCacheFallback ? ' [cache]' : ''}`
+            : `${label}: ${tblInserted.toLocaleString()} zimeingia${usedCacheFallback ? ' [cache]' : ''}`,
         );
         setSummaryLines([...lines]);
       }
@@ -373,25 +565,22 @@ export function AdminNeonPanel({
         }.`,
       );
     } catch (err) {
-      if (isQuotaError(err)) {
-        onNotify(
-          'err',
-          'Quota ya Firestore imeisha katikati ya uhamisho. Kilichohamishwa tayari kimehifadhiwa Neon; subiri saa 5 asubuhi EAT kisha bonyeza tena kuendelea.',
-        );
-      } else {
-        onNotify('err', err instanceof Error ? err.message : 'Hitilafu wakati wa kuhamisha data.');
-      }
-      setProgressText('Uhamisho umesimama—unaweza kurudia tena bila kurudufisha data.');
+      const detailed = formatMigrationError(err, currentStep);
+      setLastError(detailed);
+      onNotify('err', detailed);
+      setProgressText('Uhamisho umesimama—angalia sababu hapa chini.');
+      void fetchStatus();
     } finally {
       setMigrating(false);
     }
   }, [
-    adminToken,
     fetchFirestoreCollection,
     fetchStatus,
+    getPreloadedRows,
     handleInitSchema,
     isOwnerGoogleVerified,
     onNotify,
+    postImportChunk,
     status,
   ]);
 
@@ -545,9 +734,15 @@ export function AdminNeonPanel({
         </button>
       </div>
 
-      {/* Progress & Migration Log */}
-      {(progressText || summaryLines.length > 0) && (
-        <div className="mt-4 space-y-2 rounded-2xl border border-blue-100 bg-blue-50/60 p-3.5 text-xs">
+      {/* Progress, Error Details & Migration Log */}
+      {(progressText || lastError || summaryLines.length > 0) && (
+        <div
+          className={`mt-4 space-y-2 rounded-2xl border p-3.5 text-xs ${
+            lastError
+              ? 'border-rose-200 bg-rose-50/80'
+              : 'border-blue-100 bg-blue-50/60'
+          }`}
+        >
           {progressText && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 font-semibold text-[#0A192F]">
@@ -563,6 +758,11 @@ export function AdminNeonPanel({
                 </div>
               )}
             </div>
+          )}
+          {lastError && (
+            <p className="break-words rounded-xl border border-rose-200 bg-white px-3 py-2 font-mono text-[11px] font-semibold text-rose-800">
+              Sababu: {lastError}
+            </p>
           )}
           {summaryLines.length > 0 && (
             <ul className="space-y-0.5 font-mono text-[11px] text-slate-700">
