@@ -126,6 +126,20 @@ const SCHEMA_STATEMENTS = [
     value_json JSONB NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+  `CREATE TABLE IF NOT EXISTS till_sms_records (
+    id TEXT PRIMARY KEY,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sender TEXT NOT NULL DEFAULT 'SMS',
+    raw_message TEXT NOT NULL,
+    is_simulation BOOLEAN NOT NULL DEFAULT FALSE,
+    parsed_json JSONB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unmatched' CHECK (status IN ('unmatched', 'claimed', 'ignored')),
+    claimed_by_username TEXT,
+    claimed_order_id TEXT,
+    claimed_at TIMESTAMPTZ
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_till_sms_status_received ON till_sms_records (status, received_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_till_sms_claimed_order ON till_sms_records (claimed_order_id)`,
 ];
 
 function getDatabaseUrl() {

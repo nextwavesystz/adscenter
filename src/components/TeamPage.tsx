@@ -245,40 +245,68 @@ export function TeamPage({
   const counts = useMemo(() => {
     let l1 = 0;
     let l1Active = 0;
+    let l1TotalTsh = 0;
     let l2 = 0;
     let l2Active = 0;
+    let l2TotalTsh = 0;
     let l3 = 0;
     let l3Active = 0;
+    let l3TotalTsh = 0;
     let activeToday = 0;
     for (const m of teamMembers) {
       const paid = m.activationStatus === 'active';
+      const pkg = getPackageById(m.packageId);
       if (m.level === 1) {
         l1++;
-        if (paid) l1Active++;
+        if (paid) {
+          l1Active++;
+          l1TotalTsh += pkg.commissions.level1;
+        }
       } else if (m.level === 2) {
         l2++;
-        if (paid) l2Active++;
+        if (paid) {
+          l2Active++;
+          l2TotalTsh += pkg.commissions.level2;
+        }
       } else {
         l3++;
-        if (paid) l3Active++;
+        if (paid) {
+          l3Active++;
+          l3TotalTsh += pkg.commissions.level3;
+        }
       }
       if (activeTodayUidSet.has(m.uid)) activeToday++;
+    }
+    let l1LedgerTsh = 0;
+    let l2LedgerTsh = 0;
+    let l3LedgerTsh = 0;
+    for (const c of commissions) {
+      if (c.level === 2) l2LedgerTsh += c.amount;
+      else if (c.level === 3) l3LedgerTsh += c.amount;
+      else l1LedgerTsh += c.amount;
     }
     return {
       all: teamMembers.length,
       l1,
       l1Active,
       l1Unpaid: l1 - l1Active,
+      l1TotalTsh,
+      l1LedgerTsh,
       l2,
       l2Active,
       l2Unpaid: l2 - l2Active,
+      l2TotalTsh,
+      l2LedgerTsh,
       l3,
       l3Active,
       l3Unpaid: l3 - l3Active,
+      l3TotalTsh,
+      l3LedgerTsh,
+      allTotalTsh: l1TotalTsh + l2TotalTsh + l3TotalTsh,
       activeToday,
       activeAll: l1Active + l2Active + l3Active,
     };
-  }, [teamMembers, activeTodayUidSet]);
+  }, [teamMembers, commissions, activeTodayUidSet]);
 
   const levelScopedMembers = useMemo(() => {
     return teamMembers.filter((m) => {
@@ -622,6 +650,9 @@ export function TeamPage({
               <p className="mt-1 text-[11px] text-white/75">
                 {counts.l1Active} Active · {counts.l1Unpaid} Hawajalipia
               </p>
+              <p className="mt-2 border-t border-white/15 pt-1.5 font-mono text-xs font-extrabold text-emerald-300 tabular-nums">
+                Total L1: {formatTsh(counts.l1TotalTsh)}
+              </p>
             </OneUITabButton>
 
             <OneUITabButton
@@ -646,6 +677,9 @@ export function TeamPage({
               <p className="mt-1 text-[11px] text-white/75">
                 {counts.l2Active} Active · {counts.l2Unpaid} Hawajalipia
               </p>
+              <p className="mt-2 border-t border-white/15 pt-1.5 font-mono text-xs font-extrabold text-emerald-300 tabular-nums">
+                Total L2: {formatTsh(counts.l2TotalTsh)}
+              </p>
             </OneUITabButton>
 
             <OneUITabButton
@@ -669,6 +703,9 @@ export function TeamPage({
               </p>
               <p className="mt-1 text-[11px] text-white/75">
                 {counts.l3Active} Active · {counts.l3Unpaid} Hawajalipia
+              </p>
+              <p className="mt-2 border-t border-white/15 pt-1.5 font-mono text-xs font-extrabold text-emerald-300 tabular-nums">
+                Total L3: {formatTsh(counts.l3TotalTsh)}
               </p>
             </OneUITabButton>
 
@@ -1163,11 +1200,66 @@ export function TeamPage({
                     </OneUITabButton>
                   ))}
                 </div>
-                <p className="text-[11px] font-medium text-slate-500">
-                  L1 Hawajalipia: <strong className="font-mono text-[#0A192F]">{counts.l1Unpaid}</strong> ·
-                  L2 Hawajalipia: <strong className="font-mono text-[#0A192F]">{counts.l2Unpaid}</strong> ·
-                  L3 Hawajalipia: <strong className="font-mono text-[#0A192F]">{counts.l3Unpaid}</strong>
-                </p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium text-slate-600">
+                  {selectedLevel === 1 ? (
+                    <>
+                      <span>
+                        Level 1: <strong className="font-mono text-[#0A192F]">{counts.l1Active}/{counts.l1}</strong> Active
+                      </span>
+                      <span className="font-mono font-extrabold text-emerald-700">
+                        Total Level 1: {formatTsh(counts.l1TotalTsh)}
+                      </span>
+                      {commissions.length > 0 && counts.l1LedgerTsh !== counts.l1TotalTsh && (
+                        <span className="font-mono text-[10px] font-semibold text-amber-700">
+                          (Rekodi: {formatTsh(counts.l1LedgerTsh)})
+                        </span>
+                      )}
+                    </>
+                  ) : selectedLevel === 2 ? (
+                    <>
+                      <span>
+                        Level 2: <strong className="font-mono text-[#0A192F]">{counts.l2Active}/{counts.l2}</strong> Active
+                      </span>
+                      <span className="font-mono font-extrabold text-emerald-700">
+                        Total Level 2: {formatTsh(counts.l2TotalTsh)}
+                      </span>
+                      {commissions.length > 0 && counts.l2LedgerTsh !== counts.l2TotalTsh && (
+                        <span className="font-mono text-[10px] font-semibold text-amber-700">
+                          (Rekodi: {formatTsh(counts.l2LedgerTsh)})
+                        </span>
+                      )}
+                    </>
+                  ) : selectedLevel === 3 ? (
+                    <>
+                      <span>
+                        Level 3: <strong className="font-mono text-[#0A192F]">{counts.l3Active}/{counts.l3}</strong> Active
+                      </span>
+                      <span className="font-mono font-extrabold text-emerald-700">
+                        Total Level 3: {formatTsh(counts.l3TotalTsh)}
+                      </span>
+                      {commissions.length > 0 && counts.l3LedgerTsh !== counts.l3TotalTsh && (
+                        <span className="font-mono text-[10px] font-semibold text-amber-700">
+                          (Rekodi: {formatTsh(counts.l3LedgerTsh)})
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-mono font-bold text-emerald-700">
+                        L1: {formatTsh(counts.l1TotalTsh)}
+                      </span>
+                      <span className="font-mono font-bold text-emerald-700">
+                        L2: {formatTsh(counts.l2TotalTsh)}
+                      </span>
+                      <span className="font-mono font-bold text-emerald-700">
+                        L3: {formatTsh(counts.l3TotalTsh)}
+                      </span>
+                      <span className="text-slate-500">
+                        · Hawajalipia: <strong className="font-mono text-[#0A192F]">{counts.l1Unpaid + counts.l2Unpaid + counts.l3Unpaid}</strong>
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
 
               {/* Roster Table (Latest on top + View more) */}

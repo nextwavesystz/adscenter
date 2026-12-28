@@ -7,6 +7,7 @@ import {
   kvGetJson,
   kvSetJson,
 } from './_kv.js';
+import { getSqlClient, isNeonConfigured } from './_neonDb.js';
 import { normalizeTzMsisdn, PACKAGE_PRICES } from './_selcom.js';
 
 const STORE_DIR = getWritableDataDir();
@@ -14,6 +15,157 @@ const STORE_FILE = path.join(STORE_DIR, 'till-sms-store.json');
 const TILL_KV_KEY = 'adscenter:till_sms_store_v1';
 const MAX_RECORDS = 300;
 const SELCOM_TILL_NUMBER = '61251618';
+
+let tillTableReady = false;
+
+async function ensureTillSmsTable(sql) {
+  if (tillTableReady) return;
+  await sql.query(
+    `CREATE TABLE IF NOT EXISTS till_sms_records (
+      id TEXT PRIMARY KEY,
+      received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      sender TEXT NOT NULL DEFAULT 'SMS',
+      raw_message TEXT NOT NULL,
+      is_simulation BOOLEAN NOT NULL DEFAULT FALSE,
+      parsed_json JSONB NOT NULL,
+      status TEXT NOT NULL DEFAULT 'unmatched' CHECK (status IN ('unmatched', 'claimed', 'ignored')),
+      claimed_by_username TEXT,
+      claimed_order_id TEXT,
+      claimed_at TIMESTAMPTZ
+    )`,
+  );
+  await sql.query(
+    `CREATE INDEX IF NOT EXISTS idx_till_sms_status_received ON till_sms_records (status, received_at DESC)`,
+  );
+  tillTableReady = true;
+}
+
+function rowToTillRecord(r) {
+  let parsed = r.parsed_json;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      parsed = {};
+    }
+  }
+  const toIso = (v) => {
+    if (!v) return undefined;
+    if (v instanceof Date) return v.toISOString();
+    const ms = Date.parse(String(v));
+    return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
+  };
+  return {
+    id: String(r.id),
+    receivedAt: toIso(r.received_at) || new Date().toISOString(),
+    sender: String(r.sender || 'SMS'),
+    rawMessage: String(r.raw_message || ''),
+    isSimulation: Boolean(r.is_simulation),
+    parsed: parsed && typeof parsed === 'object' ? parsed : {},
+    status: r.status === 'claimed' ? 'claimed' : r.status === 'ignored' ? 'ignored' : 'unmatched',
+    claimedByUsername: r.claimed_by_username ? String(r.claimed_by_username) : undefined,
+    claimedOrderId: r.claimed_order_id ? String(r.claimed_order_id) : undefined,
+    claimedAt: toIso(r.claimed_at),
+  };
+}
+
+async function listNeonTillRecords() {
+  if (!isNeonConfigured()) return null;
+  try {
+    const sql = getSqlClient();
+    await ensureTillSmsTable(sql);
+    // Keep ALL unmatched real payment SMS forever + latest 1,000 records overall
+    const rows = await sql.query(
+      `(SELECT * FROM till_sms_records WHERE status = 'unmatched' ORDER BY received_at DESC LIMIT 1000)
+       UNION
+       (SELECT * FROM till_sms_records ORDER BY received_at DESC LIMIT 1000)
+       ORDER BY received_at DESC`,
+    );
+    return rows.map(rowToTillRecord);
+  } catch {
+    return null;
+  }
+}
+
+async function upsertNeonTillRecord(record) {
+  if (!isNeonConfigured()) return false;
+  try {
+    const sql = getSqlClient();
+    await ensureTillSmsTable(sql);
+    await sql.query(
+      `INSERT INTO till_sms_records (
+         id, received_at, sender, raw_message, is_simulation, parsed_json,
+         status, claimed_by_username, claimed_order_id, claimed_at
+       ) VALUES ($1,$2::timestamptz,$3,$4,$5,$6::jsonb,$7,$8,$9,$10::timestamptz)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        record.id,
+        record.receivedAt || new Date().toISOString(),
+        record.sender || 'SMS',
+        record.rawMessage || '',
+        Boolean(record.isSimulation),
+        JSON.stringify(record.parsed || {}),
+        record.status || 'unmatched',
+        record.claimedByUsername || null,
+        record.claimedOrderId || null,
+        record.claimedAt || null,
+      ],
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function atomicClaimNeonTillRecord(record, params, orderId, parsed, claimedAt) {
+  if (!isNeonConfigured()) return { ok: true, usedDb: false };
+  try {
+    const sql = getSqlClient();
+    await ensureTillSmsTable(sql);
+    // Seed row into Neon if it previously lived only in KV/file
+    await upsertNeonTillRecord(record);
+    const updated = await sql.query(
+      `UPDATE till_sms_records
+       SET status = 'claimed',
+           claimed_by_username = $2,
+           claimed_order_id = $3,
+           claimed_at = $4::timestamptz,
+           parsed_json = $5::jsonb
+       WHERE id = $1
+         AND (
+           status = 'unmatched'
+           OR (status = 'claimed' AND LOWER(COALESCE(claimed_by_username, '')) = LOWER($2))
+         )
+       RETURNING id`,
+      [record.id, params.username, orderId, claimedAt, JSON.stringify(parsed || {})],
+    );
+    return { ok: Boolean(updated[0]), usedDb: true };
+  } catch {
+    return { ok: true, usedDb: false };
+  }
+}
+
+function mergeTillRecords(primaryRecords, secondaryRecords) {
+  const byId = new Map();
+  const pickBetter = (a, b) => {
+    if (!a) return b;
+    if (!b) return a;
+    if (a.status === 'claimed' && b.status !== 'claimed') return a;
+    if (b.status === 'claimed' && a.status !== 'claimed') return b;
+    const aMs = a.claimedAt ? Date.parse(a.claimedAt) : Date.parse(a.receivedAt || '');
+    const bMs = b.claimedAt ? Date.parse(b.claimedAt) : Date.parse(b.receivedAt || '');
+    return bMs > aMs ? b : a;
+  };
+  for (const r of secondaryRecords || []) {
+    if (r?.id) byId.set(r.id, pickBetter(byId.get(r.id), r));
+  }
+  for (const r of primaryRecords || []) {
+    if (r?.id) byId.set(r.id, pickBetter(byId.get(r.id), r));
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => Date.parse(b.receivedAt || '') - Date.parse(a.receivedAt || ''),
+  );
+}
 
 function readStoreFile() {
   const envSecret = process.env.SMS_WEBHOOK_SECRET?.trim() || '';
@@ -637,6 +789,20 @@ function evaluateTillMatch(record, params, expectedAmount) {
   }
 
   if (record.status === 'claimed') {
+    const claimedUser = String(record.claimedByUsername || '').trim().toLowerCase();
+    const requestUser = String(params.username || '').trim().toLowerCase();
+    if (claimedUser && requestUser && claimedUser === requestUser) {
+      const recordAmount = Number(parsed.amount ?? 0);
+      if (
+        !Number.isFinite(recordAmount) ||
+        recordAmount < expectedAmount ||
+        recordAmount < PACKAGE_PRICES.starter
+      ) {
+        return { kind: 'amount_insufficient', parsed };
+      }
+      // Allow the SAME account owner to retry activation if the previous step failed transiently
+      return { kind: 'reclaim_same_owner', parsed };
+    }
     return { kind: 'already_claimed', parsed };
   }
   if (record.status !== 'unmatched') {
@@ -651,58 +817,78 @@ function evaluateTillMatch(record, params, expectedAmount) {
   return { kind: 'matched', parsed };
 }
 
-function matchFromStore(store, params) {
+function findMatchCandidate(records, params) {
   const expectedAmount = PACKAGE_PRICES[params.packageId];
-  if (!expectedAmount) return { verified: false, reason: 'invalid_package' };
+  if (!expectedAmount) return { outcome: 'invalid_package' };
 
   let sawAmountInsufficient = false;
   let sawAlreadyClaimed = false;
   let sawNeedName = false;
+  let firstReclaim = null;
 
-  for (let i = 0; i < store.records.length; i += 1) {
-    const outcome = evaluateTillMatch(store.records[i], params, expectedAmount);
+  for (let i = 0; i < records.length; i += 1) {
+    const outcome = evaluateTillMatch(records[i], params, expectedAmount);
     if (outcome.kind === 'matched') {
-      const matched = store.records[i];
-      const parsed = outcome.parsed;
-      const token =
-        (isUsableUniqueReceiptCode(parsed.receiptCode) ? parsed.receiptCode : null) ||
-        parsed.transId ||
-        matched.id;
-      const orderId = `TILL_AUTO_${normalizeRefToken(token)}`.slice(0, 64);
-      const claimedAt = new Date().toISOString();
-
-      store.records[i] = {
-        ...matched,
-        parsed,
-        status: 'claimed',
-        claimedByUsername: params.username,
-        claimedOrderId: orderId,
-        claimedAt,
-      };
-
-      return {
-        verified: true,
-        orderId,
-        receiptCode: token,
-        amount: parsed.amount ?? expectedAmount,
-        network: parsed.network,
-      };
+      return { outcome: 'matched', index: i, record: records[i], parsed: outcome.parsed, expectedAmount };
     }
-    if (outcome.kind === 'amount_insufficient') sawAmountInsufficient = true;
-    else if (outcome.kind === 'already_claimed') sawAlreadyClaimed = true;
-    else if (outcome.kind === 'need_name') sawNeedName = true;
+    if (outcome.kind === 'reclaim_same_owner' && !firstReclaim) {
+      firstReclaim = { index: i, record: records[i], parsed: outcome.parsed, expectedAmount };
+    } else if (outcome.kind === 'amount_insufficient') {
+      sawAmountInsufficient = true;
+    } else if (outcome.kind === 'already_claimed') {
+      sawAlreadyClaimed = true;
+    } else if (outcome.kind === 'need_name') {
+      sawNeedName = true;
+    }
   }
 
-  if (sawAmountInsufficient) {
-    return { verified: false, reason: 'amount_insufficient' };
+  if (firstReclaim) {
+    return { outcome: 'reclaim_same_owner', ...firstReclaim };
   }
-  if (sawAlreadyClaimed) {
-    return { verified: false, reason: 'already_claimed' };
+  if (sawAmountInsufficient) return { outcome: 'amount_insufficient' };
+  if (sawAlreadyClaimed) return { outcome: 'already_claimed' };
+  if (sawNeedName) return { outcome: 'need_name' };
+  return { outcome: 'no_match' };
+}
+
+function buildOrderPayload(matched, parsed, expectedAmount) {
+  const token =
+    (isUsableUniqueReceiptCode(parsed.receiptCode) ? parsed.receiptCode : null) ||
+    parsed.transId ||
+    matched.id;
+  const orderId =
+    matched.claimedOrderId && /^TILL_AUTO_[A-Z0-9]{5,54}$/i.test(String(matched.claimedOrderId))
+      ? String(matched.claimedOrderId).toUpperCase()
+      : `TILL_AUTO_${normalizeRefToken(token)}`.slice(0, 64);
+  return { token, orderId, amount: parsed.amount ?? expectedAmount, network: parsed.network };
+}
+
+function matchFromStore(store, params) {
+  const cand = findMatchCandidate(store.records, params);
+  if (cand.outcome !== 'matched' && cand.outcome !== 'reclaim_same_owner') {
+    return { verified: false, reason: cand.outcome };
   }
-  if (sawNeedName) {
-    return { verified: false, reason: 'need_name' };
-  }
-  return { verified: false, reason: 'no_match' };
+  const { index, record: matched, parsed, expectedAmount } = cand;
+  const { token, orderId, amount, network } = buildOrderPayload(matched, parsed, expectedAmount);
+  const claimedAt = matched.claimedAt || new Date().toISOString();
+
+  store.records[index] = {
+    ...matched,
+    parsed,
+    status: 'claimed',
+    claimedByUsername: params.username,
+    claimedOrderId: orderId,
+    claimedAt,
+  };
+
+  return {
+    verified: true,
+    orderId,
+    receiptCode: token,
+    amount,
+    network,
+    reclaimed: cand.outcome === 'reclaim_same_owner',
+  };
 }
 
 export function matchAndClaimTillPayment(params) {
@@ -787,19 +973,24 @@ export async function rotateTillWebhookSecretAsync() {
 }
 
 export async function listTillSmsRecordsAsync() {
-  return (await readStoreAsync()).records;
+  const [kvStore, neonRecords] = await Promise.all([readStoreAsync(), listNeonTillRecords()]);
+  if (!neonRecords) return kvStore.records;
+  return mergeTillRecords(neonRecords, kvStore.records);
 }
 
 export async function ingestTillSmsAsync(params) {
-  const store = await readStoreAsync();
+  const [store, neonRecords] = await Promise.all([readStoreAsync(), listNeonTillRecords()]);
+  const merged = neonRecords ? mergeTillRecords(neonRecords, store.records) : store.records;
   const cleanMsg = params.rawMessage.trim().slice(0, 1200);
   const cleanSender = (params.sender || 'SMS').trim().slice(0, 64);
   const parsed = parseTillPaymentSms(cleanMsg, cleanSender);
 
   const tenMinutesAgo = Date.now() - 10 * 60 * 1000;
-  const existing = store.records.find((r) => isDuplicateRecord(r, parsed, cleanMsg, tenMinutesAgo));
+  const existing = merged.find((r) => isDuplicateRecord(r, parsed, cleanMsg, tenMinutesAgo));
 
   if (existing) {
+    // Ensure existing record is also safely persisted in Neon
+    if (neonRecords) await upsertNeonTillRecord(existing);
     return { record: existing, duplicate: true };
   }
 
@@ -814,7 +1005,7 @@ export async function ingestTillSmsAsync(params) {
   };
 
   store.records = [record, ...store.records].slice(0, MAX_RECORDS);
-  await writeStoreAsync(store);
+  await Promise.all([writeStoreAsync(store), upsertNeonTillRecord(record)]);
   return { record, duplicate: false };
 }
 
@@ -851,19 +1042,55 @@ export async function ingestMultipleTillSmsAsync(params) {
 }
 
 export async function matchAndClaimTillPaymentAsync(params) {
-  const store = await readStoreAsync();
-  const result = matchFromStore(store, params);
-  if (result.verified) {
-    await writeStoreAsync(store);
+  const [store, neonRecords] = await Promise.all([readStoreAsync(), listNeonTillRecords()]);
+  const merged = neonRecords ? mergeTillRecords(neonRecords, store.records) : store.records;
+
+  const cand = findMatchCandidate(merged, params);
+  if (cand.outcome !== 'matched' && cand.outcome !== 'reclaim_same_owner') {
+    return { verified: false, reason: cand.outcome };
   }
-  return result;
+
+  const { record: matched, parsed, expectedAmount } = cand;
+  const { token, orderId, amount, network } = buildOrderPayload(matched, parsed, expectedAmount);
+  const claimedAt = matched.claimedAt || new Date().toISOString();
+
+  // Atomic lock in Neon PostgreSQL so two users can NEVER claim the same SMS simultaneously
+  const dbClaim = await atomicClaimNeonTillRecord(matched, params, orderId, parsed, claimedAt);
+  if (dbClaim.usedDb && !dbClaim.ok) {
+    return { verified: false, reason: 'already_claimed' };
+  }
+
+  const updatedRecord = {
+    ...matched,
+    parsed,
+    status: 'claimed',
+    claimedByUsername: params.username,
+    claimedOrderId: orderId,
+    claimedAt,
+  };
+  const kvIdx = store.records.findIndex((r) => r.id === matched.id);
+  if (kvIdx >= 0) {
+    store.records[kvIdx] = updatedRecord;
+  } else {
+    store.records = [updatedRecord, ...store.records].slice(0, MAX_RECORDS);
+  }
+  await writeStoreAsync(store);
+
+  return {
+    verified: true,
+    orderId,
+    receiptCode: token,
+    amount,
+    network,
+    reclaimed: cand.outcome === 'reclaim_same_owner',
+  };
 }
 
 export async function setTillSmsRecordStatusAsync(id, status) {
-  const store = await readStoreAsync();
-  const idx = store.records.findIndex((r) => r.id === id);
-  if (idx === -1) return { ok: false, reason: 'not_found' };
-  const target = store.records[idx];
+  const [store, neonRecords] = await Promise.all([readStoreAsync(), listNeonTillRecords()]);
+  const merged = neonRecords ? mergeTillRecords(neonRecords, store.records) : store.records;
+  const target = merged.find((r) => r.id === id);
+  if (!target) return { ok: false, reason: 'not_found' };
   if (
     status === 'unmatched' &&
     (!target.parsed?.isIncomingPayment ||
@@ -872,26 +1099,58 @@ export async function setTillSmsRecordStatusAsync(id, status) {
   ) {
     return { ok: false, reason: 'invalid_amount' };
   }
-  store.records[idx] = {
-    ...target,
-    status,
-  };
+  const updated = { ...target, status };
+  const idx = store.records.findIndex((r) => r.id === id);
+  if (idx >= 0) store.records[idx] = updated;
+  else store.records = [updated, ...store.records].slice(0, MAX_RECORDS);
   await writeStoreAsync(store);
+  if (isNeonConfigured()) {
+    try {
+      const sql = getSqlClient();
+      await ensureTillSmsTable(sql);
+      await upsertNeonTillRecord(updated);
+      await sql.query(`UPDATE till_sms_records SET status = $2 WHERE id = $1`, [id, status]);
+    } catch {
+      // Non-fatal fallback if DB temporarily unreachable
+    }
+  }
   return { ok: true };
 }
 
 export async function markTillSmsRecordClaimedAsync(params) {
-  const store = await readStoreAsync();
-  const idx = store.records.findIndex((r) => r.id === params.id);
-  if (idx === -1) return null;
+  const [store, neonRecords] = await Promise.all([readStoreAsync(), listNeonTillRecords()]);
+  const merged = neonRecords ? mergeTillRecords(neonRecords, store.records) : store.records;
+  const target = merged.find((r) => r.id === params.id);
+  if (!target) return null;
+  const claimedAt = new Date().toISOString();
   const updated = {
-    ...store.records[idx],
+    ...target,
     status: 'claimed',
     claimedByUsername: params.username,
     claimedOrderId: params.orderId,
-    claimedAt: new Date().toISOString(),
+    claimedAt,
   };
-  store.records[idx] = updated;
+  const idx = store.records.findIndex((r) => r.id === params.id);
+  if (idx >= 0) store.records[idx] = updated;
+  else store.records = [updated, ...store.records].slice(0, MAX_RECORDS);
   await writeStoreAsync(store);
+  if (isNeonConfigured()) {
+    try {
+      const sql = getSqlClient();
+      await ensureTillSmsTable(sql);
+      await upsertNeonTillRecord(updated);
+      await sql.query(
+        `UPDATE till_sms_records
+         SET status = 'claimed',
+             claimed_by_username = $2,
+             claimed_order_id = $3,
+             claimed_at = $4::timestamptz
+         WHERE id = $1`,
+        [params.id, params.username, params.orderId, claimedAt],
+      );
+    } catch {
+      // Non-fatal fallback if DB temporarily unreachable
+    }
+  }
   return updated;
 }

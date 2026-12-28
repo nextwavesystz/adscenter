@@ -574,12 +574,21 @@ export function RegisterAccountModal({
     setPayError(null);
     setPayMessage(null);
 
+    const trimmedRef = tillReference.trim();
+    if (trimmedRef && typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(`adscenter_last_till_ref_${profile.uid}`, trimmedRef);
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+
     try {
       const res = await fetch('/api/till/verify-claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          reference: tillReference.trim(),
+          reference: trimmedRef,
           payerPhone: profile.phone,
           fullName: profile.fullName,
           packageId: checkoutTargetPkg,
@@ -610,6 +619,13 @@ export function RegisterAccountModal({
         await onActivated(data.orderId, checkoutTargetPkg);
         setUpgradeTargetPkg(null);
         setTillReference('');
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.removeItem(`adscenter_last_till_ref_${profile.uid}`);
+          } catch {
+            // Ignore storage errors
+          }
+        }
         setPayMessage(
           `Malipo yamethibitishwa moja kwa moja (${data.receiptCode || data.orderId})! Akaunti yako imewashwa.`,
         );
@@ -630,24 +646,24 @@ export function RegisterAccountModal({
       }
       if (data.reason === 'already_claimed') {
         setPayError(
-          'Malipo haya tayari yalishatumika kuwasha akaunti. Kama ni malipo yako mapya, hakikisha umeweka jina sahihi au wasiliana na Admin.',
+          'Malipo haya tayari yalishatumika kuwasha akaunti nyingine. Kama ni malipo yako mapya, hakikisha umeweka jina au Ref sahihi.',
         );
         return;
       }
 
       const pendingOrderId = sanitizeTillOrderId(
         tillNetwork,
-        tillReference.trim() || profile.phone,
+        trimmedRef || profile.phone,
       );
       await onPaymentPending(pendingOrderId, checkoutTargetPkg);
       setPayMessage(
-        `Uthibitisho (${pendingOrderId}) umepokelewa! Kama tayari umelipa TSh ${checkoutTargetPackage.priceTsh.toLocaleString('en-US')}/= kwenda 61251618, akaunti itawashwa punde baada ya uhakiki.`,
+        `Uthibitisho (${pendingOrderId}) umepokelewa! Kama tayari umelipa TSh ${checkoutTargetPackage.priceTsh.toLocaleString('en-US')}/= kwenda 61251618, bonyeza tena Thibitisha baada ya sekunde chache mara SMS ikifika.`,
       );
     } catch (error) {
       setPayError(
         formatMutationError(
           error,
-          'Tatizo la mtandao wakati wa kuhakiki malipo. Jaribu tena.',
+          'Tatizo la mtandao wakati wa kuhakiki malipo. Kama umelipa, bonyeza Thibitisha tena kukamilisha.',
         ),
       );
     } finally {
@@ -774,12 +790,23 @@ export function RegisterAccountModal({
     try {
       if (profile.lastOrderId.startsWith('TILL_')) {
         const targetPkg = checkoutTargetPkg ?? profile.packageId;
-        const extractedRef = profile.lastOrderId.replace(/^TILL_[A-Z]+_/, '');
+        let savedRef = '';
+        if (typeof window !== 'undefined') {
+          try {
+            savedRef = (window.localStorage.getItem(`adscenter_last_till_ref_${profile.uid}`) || '').trim();
+          } catch {
+            savedRef = '';
+          }
+        }
+        // Only fall back to lastOrderId suffix when it looks like a numeric/receipt token (never a stripped full name)
+        const rawSuffix = profile.lastOrderId.replace(/^TILL_[A-Z]+_/, '').trim();
+        const safeSuffix = /\d/.test(rawSuffix) && rawSuffix.length >= 6 ? rawSuffix : '';
+        const refToSend = tillReference.trim() || savedRef || safeSuffix;
         const res = await fetch('/api/till/verify-claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            reference: tillReference.trim() || extractedRef,
+            reference: refToSend,
             payerPhone: profile.phone,
             fullName: profile.fullName,
             packageId: targetPkg,
@@ -805,6 +832,13 @@ export function RegisterAccountModal({
           await onActivated(data.orderId, targetPkg);
           setUpgradeTargetPkg(null);
           setTillReference('');
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.removeItem(`adscenter_last_till_ref_${profile.uid}`);
+            } catch {
+              // Ignore storage errors
+            }
+          }
           setPayMessage(
             `Malipo yamethibitishwa (${data.receiptCode || data.orderId})! Akaunti yako imewashwa.`,
           );
@@ -818,7 +852,7 @@ export function RegisterAccountModal({
           );
         } else if (data.reason === 'already_claimed') {
           setPayError(
-            'Malipo haya tayari yalishatumika kuwasha akaunti. Wasiliana na Admin kama ni kosa.',
+            'Malipo haya tayari yalishatumika kuwasha akaunti nyingine. Wasiliana na Admin kama ni kosa.',
           );
         } else {
           setPayMessage(

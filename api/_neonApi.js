@@ -1283,6 +1283,10 @@ export async function handleDbMemberActivate(req, res) {
       current.activation_status === 'active' &&
       PACKAGE_RANKS[targetPkg] <= PACKAGE_RANKS[normalizePkg(current.package_id)]
     ) {
+      if (String(current.last_order_id || '').toUpperCase() === orderId.toUpperCase()) {
+        res.status(200).json({ ok: true, profile: sanitizeUserRow(current), alreadyActivated: true });
+        return;
+      }
       res.status(400).json({ ok: false, error: 'Akaunti tayari iko active kwenye kifurushi hiki.' });
       return;
     }
@@ -1335,12 +1339,21 @@ export async function handleDbMemberActivate(req, res) {
        RETURNING id`,
       [orderId, session.uid, targetPkg],
     );
-    if (!lockRows[0]) {
-      res.status(409).json({
-        ok: false,
-        error: 'Muamala au oda hii tayari ilishatumika kuwasha akaunti nyingine.',
-      });
-      return;
+    const insertedLock = Boolean(lockRows[0]);
+    if (!insertedLock) {
+      // Allow idempotent completion if THIS EXACT user owns the order lock (e.g. previous update dropped)
+      const existingOwner = await sql.query(
+        `SELECT owner_uid, package_id FROM used_orders WHERE id = $1 LIMIT 1`,
+        [orderId],
+      );
+      const isSameOwner = String(existingOwner[0]?.owner_uid || '') === String(session.uid);
+      if (!isSameOwner) {
+        res.status(409).json({
+          ok: false,
+          error: 'Muamala au oda hii tayari ilishatumika kuwasha akaunti nyingine.',
+        });
+        return;
+      }
     }
 
     let updated;
@@ -1363,9 +1376,11 @@ export async function handleDbMemberActivate(req, res) {
         [session.uid, targetPkg],
       );
     } catch (actErr) {
-      await sql
-        .query(`DELETE FROM used_orders WHERE id = $1 AND owner_uid = $2`, [orderId, session.uid])
-        .catch(() => undefined);
+      if (insertedLock) {
+        await sql
+          .query(`DELETE FROM used_orders WHERE id = $1 AND owner_uid = $2`, [orderId, session.uid])
+          .catch(() => undefined);
+      }
       throw actErr;
     }
 
