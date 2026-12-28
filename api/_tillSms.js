@@ -659,15 +659,48 @@ function extractEmbeddedMsisdn(rawInput) {
   return m?.[0] ? normalizeTzMsisdn(m[0]) : null;
 }
 
+function normalizeNameTokensWithInitials(value) {
+  return String(value || '')
+    .toUpperCase()
+    .replace(/[^A-Z\s]/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 1);
+}
+
 function payerNameMatches(inputName, recordName) {
   if (!inputName || !recordName) return false;
   const queryWords = normalizeNameWords(inputName);
   const recordWords = normalizeNameWords(recordName);
   if (queryWords.length < 2 || recordWords.length < 2) return false;
 
-  return queryWords.every((qw) =>
-    recordWords.some((rw) => rw === qw || (qw.length >= 4 && rw.startsWith(qw))),
+  const queryInitials = normalizeNameTokensWithInitials(inputName);
+  const recordInitials = normalizeNameTokensWithInitials(recordName);
+
+  // Count how many full words match exactly or by 4+ char prefix
+  const fullMatches = queryWords.filter((qw) =>
+    recordWords.some(
+      (rw) =>
+        rw === qw ||
+        (qw.length >= 4 && rw.startsWith(qw)) ||
+        (rw.length >= 4 && qw.startsWith(rw)),
+    ),
   );
+  if (fullMatches.length < 2) return false;
+
+  // Allow abbreviated middle-name initials (e.g. "JOHN P MUSA" <-> "JOHN PAUL MUSA")
+  return queryWords.every((qw) =>
+    recordInitials.some(
+      (rw) =>
+        rw === qw ||
+        (rw.length === 1 && qw.startsWith(rw)) ||
+        (qw.length >= 4 && rw.startsWith(qw)) ||
+        (rw.length >= 4 && qw.startsWith(rw)),
+    ),
+  ) || (queryInitials.length === recordInitials.length && fullMatches.length >= 2 && queryInitials.every((qw, i) => {
+    const rw = recordInitials[i];
+    return rw === qw || (rw.length === 1 && qw.startsWith(rw)) || (qw.length === 1 && rw.startsWith(qw));
+  }));
 }
 
 function hasNameWordOverlap(inputName, recordName) {
@@ -720,14 +753,17 @@ function evaluateTillMatch(record, params, expectedAmount) {
       ? normalizeRefToken(pastedParsed.receiptCode)
       : '',
     pastedParsed?.transId ? normalizeRefToken(pastedParsed.transId) : '',
-  ].filter((t) => t.length >= 6 && !t.includes(SELCOM_TILL_NUMBER));
+  ].filter((t) => t.length >= 5 && !t.includes(SELCOM_TILL_NUMBER));
 
   const tokenMatched = candidateTokens.some(
     (tok) =>
-      (recordReceipt && recordReceipt === tok) ||
+      (recordReceipt &&
+        (recordReceipt === tok ||
+          (tok.length >= 8 && (recordReceipt.endsWith(tok) || tok.endsWith(recordReceipt))))) ||
       (recordTransNorm &&
-        (recordTransNorm === tok || (tok.length >= 10 && recordTransNorm.endsWith(tok)))) ||
-      (recordTransTail.length >= 6 && recordTransTail === tok),
+        (recordTransNorm === tok ||
+          (tok.length >= 8 && (recordTransNorm.endsWith(tok) || recordTransNorm.includes(tok))))) ||
+      (recordTransTail.length >= 5 && recordTransTail === tok),
   );
 
   const recordPhones =

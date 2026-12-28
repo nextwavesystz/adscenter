@@ -13,11 +13,15 @@ import {
   MessageSquareText,
   Phone,
   RefreshCw,
+  Search,
   Send,
   Share2,
+  ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -191,6 +195,8 @@ export function AdminTillSmsPanel({
   const [smsText, setSmsText] = useState('');
   const [ingesting, setIngesting] = useState(false);
   const [activatingId, setActivatingId] = useState<string | null>(null);
+  const [smsQuery, setSmsQuery] = useState('');
+  const [smsStatusFilter, setSmsStatusFilter] = useState<'all' | 'unmatched' | 'claimed' | 'ignored'>('all');
   const handledShareRef = useRef<string>('');
 
   const publicOrigin =
@@ -470,6 +476,114 @@ export function AdminTillSmsPanel({
   }, [records, members]);
 
   const unmatchedCount = records.filter((r) => r.status === 'unmatched').length;
+  const claimedCount = records.filter((r) => r.status === 'claimed').length;
+  const ignoredCount = records.filter((r) => r.status === 'ignored').length;
+
+  const trimmedQuery = smsQuery.trim();
+  const qLower = trimmedQuery.toLowerCase();
+  const qClean = trimmedQuery.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  const filteredRecords = useMemo(() => {
+    return records.filter((rec) => {
+      if (smsStatusFilter !== 'all' && rec.status !== smsStatusFilter) return false;
+      if (!qLower) return true;
+      const hay = [
+        rec.id,
+        rec.parsed.receiptCode || '',
+        rec.parsed.transId || '',
+        rec.parsed.payerName || '',
+        rec.parsed.payerPhone || '',
+        rec.parsed.maskedPhone?.raw || '',
+        rec.claimedByUsername || '',
+        rec.claimedOrderId || '',
+        rec.rawMessage || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (hay.includes(qLower)) return true;
+      if (qClean.length >= 4) {
+        const hayClean = hay.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (hayClean.includes(qClean)) return true;
+      }
+      return false;
+    });
+  }, [records, smsStatusFilter, qLower, qClean]);
+
+  const matchingOrderMembers = useMemo(() => {
+    if (qLower.length < 3) return [];
+    return members.filter((m) => {
+      const orderLower = (m.lastOrderId || '').toLowerCase();
+      const orderClean = (m.lastOrderId || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const phoneClean = (m.phone || '').replace(/\D/g, '');
+      const qDigits = qLower.replace(/\D/g, '');
+      return (
+        (orderLower && orderLower.includes(qLower)) ||
+        (qClean.length >= 5 && orderClean.includes(qClean)) ||
+        (qDigits.length >= 6 && phoneClean.includes(qDigits.slice(-9)))
+      );
+    }).slice(0, 5);
+  }, [members, qLower, qClean]);
+
+  const searchVerdict = useMemo(() => {
+    if (trimmedQuery.length < 3) return null;
+    const claimedHit = records.find(
+      (r) =>
+        r.status === 'claimed' &&
+        ([
+          r.id,
+          r.parsed.receiptCode || '',
+          r.parsed.transId || '',
+          r.parsed.payerName || '',
+          r.parsed.payerPhone || '',
+          r.claimedByUsername || '',
+          r.claimedOrderId || '',
+          r.rawMessage || '',
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(qLower) ||
+          (qClean.length >= 5 &&
+            [
+              r.parsed.receiptCode || '',
+              r.parsed.transId || '',
+              r.claimedOrderId || '',
+            ]
+              .join('')
+              .toUpperCase()
+              .replace(/[^A-Z0-9]/g, '')
+              .includes(qClean))),
+    );
+    if (claimedHit) return { kind: 'claimed' as const, record: claimedHit };
+
+    const activeMemberHit = matchingOrderMembers.find((m) => m.activationStatus === 'active');
+    if (activeMemberHit) return { kind: 'member_order_used' as const, member: activeMemberHit };
+
+    const unmatchedHit = records.find(
+      (r) =>
+        r.status === 'unmatched' &&
+        !r.isSimulation &&
+        ([
+          r.id,
+          r.parsed.receiptCode || '',
+          r.parsed.transId || '',
+          r.parsed.payerName || '',
+          r.parsed.payerPhone || '',
+          r.rawMessage || '',
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(qLower) ||
+          (qClean.length >= 5 &&
+            [r.parsed.receiptCode || '', r.parsed.transId || '']
+              .join('')
+              .toUpperCase()
+              .replace(/[^A-Z0-9]/g, '')
+              .includes(qClean))),
+    );
+    if (unmatchedHit) return { kind: 'unmatched' as const, record: unmatchedHit };
+
+    return { kind: 'not_found' as const };
+  }, [trimmedQuery, qLower, qClean, records, matchingOrderMembers]);
 
   return (
     <section className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs">
@@ -914,15 +1028,144 @@ export function AdminTillSmsPanel({
                   </div>
                 </div>
 
-                <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
-                  {records.length === 0 ? (
+                {/* Anti-Fraud Search & Filter Bar */}
+                <div className="space-y-2 rounded-xl border border-[#DCE5F4] bg-white p-2.5">
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={smsQuery}
+                      onChange={(e) => setSmsQuery(e.target.value)}
+                      placeholder="Kagua fake: tafuta Ref, Order ID (TILL_AUTO_... / AC...), Jina, Simu, au @username..."
+                      className="w-full rounded-lg border border-[#D5E0F0] bg-[#F8FAFD] py-2 pr-8 pl-8 text-[11px] font-medium text-[#0A192F] outline-none focus:border-[#155EEF] focus:bg-white"
+                    />
+                    {smsQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSmsQuery('')}
+                        aria-label="Futa utafutaji"
+                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `Zote (${records.length})` },
+                        { id: 'unmatched', label: `Tayari (${unmatchedCount})` },
+                        { id: 'claimed', label: `Zimetumika (${claimedCount})` },
+                        { id: 'ignored', label: `Zimepuuzwa (${ignoredCount})` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setSmsStatusFilter(f.id)}
+                        className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
+                          smsStatusFilter === f.id
+                            ? 'bg-[#155EEF] text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {searchVerdict && (
+                    <div
+                      className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-[11px] ${
+                        searchVerdict.kind === 'claimed' ||
+                        searchVerdict.kind === 'member_order_used'
+                          ? 'bg-emerald-50 text-emerald-950 ring-1 ring-emerald-200'
+                          : searchVerdict.kind === 'unmatched'
+                            ? 'bg-sky-50 text-sky-950 ring-1 ring-sky-200'
+                            : 'bg-rose-50 text-rose-950 ring-1 ring-rose-200'
+                      }`}
+                    >
+                      {searchVerdict.kind === 'not_found' ? (
+                        <ShieldAlert className="mt-0.5 size-4 shrink-0 text-rose-600" aria-hidden="true" />
+                      ) : (
+                        <ShieldCheck
+                          className={`mt-0.5 size-4 shrink-0 ${
+                            searchVerdict.kind === 'unmatched' ? 'text-sky-600' : 'text-emerald-600'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="min-w-0 leading-relaxed">
+                        {searchVerdict.kind === 'claimed' ? (
+                          <>
+                            <p className="font-extrabold">
+                              IMETUMIKA: Akaunti @{searchVerdict.record.claimedByUsername}
+                            </p>
+                            <p className="font-mono text-[10px]">
+                              Order: {searchVerdict.record.claimedOrderId || searchVerdict.record.parsed.receiptCode || searchVerdict.record.id}
+                              {searchVerdict.record.claimedAt
+                                ? ` · ${new Date(searchVerdict.record.claimedAt).toLocaleString('en-GB', { hour12: false })}`
+                                : ''}
+                            </p>
+                            <p className="text-[10px] font-semibold text-emerald-900">
+                              Muamala huu tayari ulishatumika — USII-ACTIVATE tena kwenye akaunti nyingine!
+                            </p>
+                          </>
+                        ) : searchVerdict.kind === 'member_order_used' ? (
+                          <>
+                            <p className="font-extrabold">
+                              IMETUMIKA: @{searchVerdict.member.username} ({searchVerdict.member.fullName})
+                            </p>
+                            <p className="font-mono text-[10px]">
+                              Order: {searchVerdict.member.lastOrderId} · {searchVerdict.member.packageId.toUpperCase()}
+                            </p>
+                            <p className="text-[10px] font-semibold text-emerald-900">
+                              Oda hii tayari imefungwa kwenye akaunti hii — usii-activate tena!
+                            </p>
+                          </>
+                        ) : searchVerdict.kind === 'unmatched' ? (
+                          <>
+                            <p className="font-extrabold">
+                              HALALI &amp; HAIJATUMIKA ({formatTsh(searchVerdict.record.parsed.amount ?? 0)})
+                            </p>
+                            <p className="text-[10px]">
+                              SMS halisi imefika kutoka Relay na haijawasha akaunti yoyote bado.
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="font-extrabold">
+                              HAIJAPATIKANA KWENYE RELAY YA {SELCOM_LIPA_NAMBA}
+                            </p>
+                            <p className="text-[10px]">
+                              Hakuna SMS wala akaunti inayolingana na "{trimmedQuery}". Inawezekana ni risiti fake au SMS bado haijafika — usii-activate kabla ya kuthibitisha Selcom!
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                  {filteredRecords.length === 0 ? (
                     <div className="rounded-xl bg-white p-4 text-center text-xs text-slate-500 ring-1 ring-slate-200/70">
                       <MessageSquareText className="mx-auto mb-1.5 size-5 text-slate-400" />
-                      Bado hakuna SMS ya malipo iliyoingizwa. Nakili SMS ya Selcom Pay kutoka simu
-                      yako ubonyeze <strong>Bandika Kutoka Clipboard</strong> hapo juu.
+                      {records.length === 0 ? (
+                        <>
+                          Bado hakuna SMS ya malipo iliyoingizwa. Nakili SMS ya Selcom Pay kutoka simu
+                          yako ubonyeze <strong>Bandika Kutoka Clipboard</strong> hapo juu.
+                        </>
+                      ) : (
+                        <>Hakuna SMS inayolingana na kichujio au utafutaji "{trimmedQuery}".</>
+                      )}
                     </div>
                   ) : (
-                    records.slice(0, 20).map((rec) => {
+                    filteredRecords.slice(0, trimmedQuery ? 50 : 30).map((rec) => {
                       const matched = matchedMap.get(rec.id);
                       const isRowBusy =
                         activatingId === rec.id ||
@@ -950,8 +1193,23 @@ export function AdminTillSmsPanel({
                                 </span>
                               )}
                               {rec.parsed.receiptCode && (
-                                <span className="rounded-md bg-[#EEF3FC] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#155EEF]">
-                                  Ref: {rec.parsed.receiptCode}
+                                <button
+                                  type="button"
+                                  title="Nakili Ref"
+                                  onClick={() => void copyText(`ref-${rec.id}`, rec.parsed.receiptCode || '', 'Ref')}
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#EEF3FC] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#155EEF] hover:bg-[#dce8fb]"
+                                >
+                                  <span>Ref: {rec.parsed.receiptCode}</span>
+                                  {copiedKey === `ref-${rec.id}` ? (
+                                    <Check className="size-2.5" aria-hidden="true" />
+                                  ) : (
+                                    <Copy className="size-2.5" aria-hidden="true" />
+                                  )}
+                                </button>
+                              )}
+                              {rec.parsed.transId && rec.parsed.transId !== rec.parsed.receiptCode && (
+                                <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                                  TID: {rec.parsed.transId}
                                 </span>
                               )}
                               {(rec.parsed.payerPhone || rec.parsed.maskedPhone?.raw) && (
@@ -968,12 +1226,36 @@ export function AdminTillSmsPanel({
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               {rec.status === 'claimed' ? (
-                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                                  <CheckCircle2 className="size-3" />
-                                  Imemwasha @{rec.claimedByUsername}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                    <CheckCircle2 className="size-3" />
+                                    Imemwasha @{rec.claimedByUsername}
+                                  </span>
+                                  {rec.claimedOrderId && (
+                                    <button
+                                      type="button"
+                                      title="Nakili Order ID"
+                                      onClick={() =>
+                                        void copyText(`ord-${rec.id}`, rec.claimedOrderId || '', 'Order ID')
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-700 hover:bg-slate-200"
+                                    >
+                                      <span>{rec.claimedOrderId}</span>
+                                      {copiedKey === `ord-${rec.id}` ? (
+                                        <Check className="size-2.5 text-emerald-600" aria-hidden="true" />
+                                      ) : (
+                                        <Copy className="size-2.5 text-slate-500" aria-hidden="true" />
+                                      )}
+                                    </button>
+                                  )}
+                                  {rec.claimedAt && (
+                                    <span className="font-mono text-[9px] text-slate-400">
+                                      {new Date(rec.claimedAt).toLocaleString('en-GB', { hour12: false })}
+                                    </span>
+                                  )}
+                                </div>
                               ) : rec.status === 'unmatched' ? (
                                 <>
                                   <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800">

@@ -140,34 +140,40 @@ export async function handleTillSmsWebhook(req, res) {
   }
 }
 
-const tillVerifyAttempts = new Map();
+const tillVerifyIpAttempts = new Map();
+const tillVerifyUserAttempts = new Map();
 
-function checkTillVerifyRateLimit(req) {
-  const ip = getRequestIp(req);
+function bumpRateBucket(map, key, maxCount, windowMs) {
   const now = Date.now();
-  const entry = tillVerifyAttempts.get(ip);
+  const entry = map.get(key);
   if (!entry || entry.resetAt <= now) {
-    tillVerifyAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    map.set(key, { count: 1, resetAt: now + windowMs });
     return true;
   }
-  if (entry.count >= 25) {
+  if (entry.count >= maxCount) {
     return false;
   }
   entry.count += 1;
   return true;
 }
 
+function checkTillVerifyRateLimit(req, username = '') {
+  const ip = getRequestIp(req);
+  const windowMs = 15 * 60 * 1000;
+  // High per-IP ceiling so mobile carriers (Vodacom/Airtel/Yas CGNAT) don't block unrelated members
+  if (!bumpRateBucket(tillVerifyIpAttempts, ip, 250, windowMs)) {
+    return false;
+  }
+  const cleanUser = String(username || '').trim().toLowerCase();
+  if (cleanUser) {
+    return bumpRateBucket(tillVerifyUserAttempts, `${ip}:${cleanUser}`, 30, windowMs);
+  }
+  return true;
+}
+
 export async function handleTillVerifyClaim(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
-    return;
-  }
-
-  if (!checkTillVerifyRateLimit(req)) {
-    res.status(429).json({
-      verified: false,
-      error: 'Umejaribu kukagua mara nyingi sana. Subiri kidogo kisha jaribu tena.',
-    });
     return;
   }
 
@@ -183,6 +189,14 @@ export async function handleTillVerifyClaim(req, res) {
     const packageId = typeof body?.packageId === 'string' ? body.packageId.trim() : '';
     const username =
       typeof body?.username === 'string' ? body.username.trim().toLowerCase() : '';
+
+    if (!checkTillVerifyRateLimit(req, username)) {
+      res.status(429).json({
+        verified: false,
+        error: 'Umejaribu kukagua mara nyingi sana. Subiri kidogo kisha jaribu tena.',
+      });
+      return;
+    }
 
     if (packageId !== 'starter' && packageId !== 'pro' && packageId !== 'vip') {
       res.status(400).json({ verified: false, error: 'Package iliyochaguliwa si sahihi.' });
