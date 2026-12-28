@@ -127,10 +127,25 @@ interface AdminWithdrawalRow {
   createdAt: string;
 }
 
+interface LevelBreakdown {
+  total: number;
+  active: number;
+  starterActive: number;
+  proActive: number;
+  vipActive: number;
+  expectedTsh: number;
+  ledgerTsh: number;
+  ledgerCount: number;
+}
+
 interface ReferralBalanceRow {
   member: MemberProfile;
   totalReferralEarned: number;
   ledgerSum: number;
+  expectedTeamTotal: number;
+  l1: LevelBreakdown;
+  l2: LevelBreakdown;
+  l3: LevelBreakdown;
   totalPaid: number;
   pendingReserved: number;
   owedBalance: number;
@@ -1814,20 +1829,50 @@ export function AdminPage({
       childrenByCode.set(code, list);
     }
 
+    const makeEmptyLevel = (): LevelBreakdown => ({
+      total: 0,
+      active: 0,
+      starterActive: 0,
+      proActive: 0,
+      vipActive: 0,
+      expectedTsh: 0,
+      ledgerTsh: 0,
+      ledgerCount: 0,
+    });
+
     const getSubtreeStats = (rootUsername: string, rootUid: string) => {
+      const l1 = makeEmptyLevel();
+      const l2 = makeEmptyLevel();
+      const l3 = makeEmptyLevel();
       const rootCode = rootUsername.trim().toLowerCase();
-      if (!rootCode) return { total: 0, active: 0 };
+      if (!rootCode) return { total: 0, active: 0, l1, l2, l3 };
       const visited = new Set<string>([rootUid]);
       let frontier = childrenByCode.get(rootCode) ?? [];
       let total = 0;
       let active = 0;
+      const levels: [LevelBreakdown, LevelBreakdown, LevelBreakdown] = [l1, l2, l3];
       for (let depth = 1; depth <= 3 && frontier.length > 0; depth += 1) {
         const nextFrontier: MemberProfile[] = [];
+        const bucket = levels[depth - 1];
         for (const node of frontier) {
           if (visited.has(node.uid)) continue;
           visited.add(node.uid);
           total += 1;
-          if (node.activationStatus === 'active') active += 1;
+          bucket.total += 1;
+          if (node.activationStatus === 'active') {
+            active += 1;
+            bucket.active += 1;
+            const pkg = getPackageById(node.packageId);
+            if (pkg.id === 'vip') bucket.vipActive += 1;
+            else if (pkg.id === 'pro') bucket.proActive += 1;
+            else bucket.starterActive += 1;
+            bucket.expectedTsh +=
+              depth === 1
+                ? pkg.commissions.level1
+                : depth === 2
+                  ? pkg.commissions.level2
+                  : pkg.commissions.level3;
+          }
           if (depth < 3) {
             const nodeCode = node.username.trim().toLowerCase();
             if (nodeCode) {
@@ -1838,14 +1883,37 @@ export function AdminPage({
         }
         frontier = nextFrontier;
       }
-      return { total, active };
+      return { total, active, l1, l2, l3 };
     };
 
     const commSumByUid = new Map<string, number>();
     const commCountByUid = new Map<string, number>();
+    const commByUidLevel = new Map<
+      string,
+      { l1Tsh: number; l1Cnt: number; l2Tsh: number; l2Cnt: number; l3Tsh: number; l3Cnt: number }
+    >();
     for (const c of commissions) {
       commSumByUid.set(c.recipientUid, (commSumByUid.get(c.recipientUid) ?? 0) + c.amount);
       commCountByUid.set(c.recipientUid, (commCountByUid.get(c.recipientUid) ?? 0) + 1);
+      const lv = commByUidLevel.get(c.recipientUid) ?? {
+        l1Tsh: 0,
+        l1Cnt: 0,
+        l2Tsh: 0,
+        l2Cnt: 0,
+        l3Tsh: 0,
+        l3Cnt: 0,
+      };
+      if (c.level === 2) {
+        lv.l2Tsh += c.amount;
+        lv.l2Cnt += 1;
+      } else if (c.level === 3) {
+        lv.l3Tsh += c.amount;
+        lv.l3Cnt += 1;
+      } else {
+        lv.l1Tsh += c.amount;
+        lv.l1Cnt += 1;
+      }
+      commByUidLevel.set(c.recipientUid, lv);
     }
 
     const approvedPaidByUid = new Map<string, number>();
@@ -1933,6 +2001,10 @@ export function AdminPage({
         member: m,
         totalReferralEarned,
         ledgerSum,
+        expectedTeamTotal: 0,
+        l1: makeEmptyLevel(),
+        l2: makeEmptyLevel(),
+        l3: makeEmptyLevel(),
         totalPaid: paidForUser,
         pendingReserved: pendingPayableSum,
         owedBalance,
@@ -1948,6 +2020,20 @@ export function AdminPage({
 
       if (totalReferralEarned > 0 || ledgerSum > 0 || direct.total > 0 || commissionTxCount > 0) {
         const teamStats = getSubtreeStats(m.username, m.uid);
+        const lv = commByUidLevel.get(m.uid);
+        if (lv) {
+          teamStats.l1.ledgerTsh = lv.l1Tsh;
+          teamStats.l1.ledgerCount = lv.l1Cnt;
+          teamStats.l2.ledgerTsh = lv.l2Tsh;
+          teamStats.l2.ledgerCount = lv.l2Cnt;
+          teamStats.l3.ledgerTsh = lv.l3Tsh;
+          teamStats.l3.ledgerCount = lv.l3Cnt;
+        }
+        rowItem.l1 = teamStats.l1;
+        rowItem.l2 = teamStats.l2;
+        rowItem.l3 = teamStats.l3;
+        rowItem.expectedTeamTotal =
+          teamStats.l1.expectedTsh + teamStats.l2.expectedTsh + teamStats.l3.expectedTsh;
         rowItem.teamInviteCount = teamStats.total;
         rowItem.teamActiveCount = teamStats.active;
         rows.push(rowItem);
@@ -6046,7 +6132,7 @@ export function AdminPage({
                             <LiveSpringCard
                               key={row.member.uid}
                               jiggleIntensity="soft"
-                              className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
+                              className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:flex-wrap sm:items-center"
                             >
                               <div className="min-w-0 space-y-1">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -6173,6 +6259,82 @@ export function AdminPage({
                                   <p className="font-mono text-xs font-extrabold text-amber-700 tabular-nums">
                                     {formatTsh(row.currentBalance)}
                                   </p>
+                                </div>
+                              </div>
+
+                              {/* Level 1 / Level 2 / Level 3 Exact Earnings Breakdown */}
+                              <div className="w-full basis-full rounded-xl border border-[#DCE5F4] bg-white/90 p-2.5">
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                  {(
+                                    [
+                                      { label: 'Level 1 (Moja kwa moja)', data: row.l1 },
+                                      { label: 'Level 2 (Timu ya 2)', data: row.l2 },
+                                      { label: 'Level 3 (Timu ya 3)', data: row.l3 },
+                                    ] as const
+                                  ).map(({ label, data }) => {
+                                    const pkgParts = [
+                                      data.starterActive > 0 ? `S:${data.starterActive}` : '',
+                                      data.proActive > 0 ? `P:${data.proActive}` : '',
+                                      data.vipActive > 0 ? `V:${data.vipActive}` : '',
+                                    ].filter(Boolean);
+                                    const diffLv = data.ledgerTsh - data.expectedTsh;
+                                    return (
+                                      <div
+                                        key={label}
+                                        className="rounded-lg border border-slate-200/80 bg-[#F8FAFD] px-2.5 py-2"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-[10px] font-bold text-slate-600">
+                                            {label}
+                                          </span>
+                                          <span className="text-[10px] font-semibold text-slate-500">
+                                            {data.active}/{data.total} Active
+                                          </span>
+                                        </div>
+                                        <p className="mt-0.5 font-mono text-xs font-extrabold text-[#0A192F] tabular-nums">
+                                          {formatTsh(data.expectedTsh)}
+                                        </p>
+                                        {pkgParts.length > 0 && (
+                                          <p className="text-[10px] text-slate-500">
+                                            {pkgParts.join(' · ')}
+                                          </p>
+                                        )}
+                                        {(data.ledgerCount > 0 || (commissions.length > 0 && diffLv !== 0)) && (
+                                          <p
+                                            className={`mt-0.5 font-mono text-[10px] ${
+                                              diffLv === 0
+                                                ? 'text-emerald-700'
+                                                : 'font-semibold text-amber-800'
+                                            }`}
+                                          >
+                                            Ledger: {formatTsh(data.ledgerTsh)} ({data.ledgerCount})
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-1.5 text-[10px]">
+                                  <span className="font-mono font-bold text-[#0A192F]">
+                                    Jumla ya Timu (L1+L2+L3): {formatTsh(row.expectedTeamTotal)}
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-2 font-mono">
+                                    {row.totalReferralEarned !== row.expectedTeamTotal && (
+                                      <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-900">
+                                        Akaunti vs Timu:{' '}
+                                        {row.totalReferralEarned - row.expectedTeamTotal > 0 ? '+' : ''}
+                                        {formatTsh(row.totalReferralEarned - row.expectedTeamTotal)}
+                                      </span>
+                                    )}
+                                    {commissions.length > 0 &&
+                                      row.ledgerSum !== row.expectedTeamTotal && (
+                                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700">
+                                          Ledger vs Timu:{' '}
+                                          {row.ledgerSum - row.expectedTeamTotal > 0 ? '+' : ''}
+                                          {formatTsh(row.ledgerSum - row.expectedTeamTotal)}
+                                        </span>
+                                      )}
+                                  </div>
                                 </div>
                               </div>
                             </LiveSpringCard>
@@ -7146,8 +7308,9 @@ export function AdminPage({
                       {modalRows.map((row) => (
                         <div
                           key={row.member.uid}
-                          className="flex flex-col justify-between gap-3 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5 sm:flex-row sm:items-center"
+                          className="space-y-2.5 rounded-2xl border border-[#E4EAF3] bg-[#F8FAFD] p-3.5"
                         >
+                          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-mono text-sm font-extrabold text-[#0A192F]">
@@ -7239,6 +7402,83 @@ export function AdminPage({
                               <p className="font-mono text-xs font-extrabold text-amber-700 tabular-nums">
                                 {formatTsh(row.currentBalance)}
                               </p>
+                            </div>
+                          </div>
+                          </div>
+
+                          {/* Level 1 / Level 2 / Level 3 Exact Earnings Breakdown */}
+                          <div className="rounded-xl border border-[#DCE5F4] bg-white p-2.5">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                              {(
+                                [
+                                  { label: 'Level 1 (Moja kwa moja)', data: row.l1 },
+                                  { label: 'Level 2 (Timu ya 2)', data: row.l2 },
+                                  { label: 'Level 3 (Timu ya 3)', data: row.l3 },
+                                ] as const
+                              ).map(({ label, data }) => {
+                                const pkgParts = [
+                                  data.starterActive > 0 ? `S:${data.starterActive}` : '',
+                                  data.proActive > 0 ? `P:${data.proActive}` : '',
+                                  data.vipActive > 0 ? `V:${data.vipActive}` : '',
+                                ].filter(Boolean);
+                                const diffLv = data.ledgerTsh - data.expectedTsh;
+                                return (
+                                  <div
+                                    key={label}
+                                    className="rounded-lg border border-slate-200/80 bg-[#F8FAFD] px-2.5 py-2"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10px] font-bold text-slate-600">
+                                        {label}
+                                      </span>
+                                      <span className="text-[10px] font-semibold text-slate-500">
+                                        {data.active}/{data.total} Active
+                                      </span>
+                                    </div>
+                                    <p className="mt-0.5 font-mono text-xs font-extrabold text-[#0A192F] tabular-nums">
+                                      {formatTsh(data.expectedTsh)}
+                                    </p>
+                                    {pkgParts.length > 0 && (
+                                      <p className="text-[10px] text-slate-500">
+                                        {pkgParts.join(' · ')}
+                                      </p>
+                                    )}
+                                    {(data.ledgerCount > 0 || (commissions.length > 0 && diffLv !== 0)) && (
+                                      <p
+                                        className={`mt-0.5 font-mono text-[10px] ${
+                                          diffLv === 0
+                                            ? 'text-emerald-700'
+                                            : 'font-semibold text-amber-800'
+                                        }`}
+                                      >
+                                        Ledger: {formatTsh(data.ledgerTsh)} ({data.ledgerCount})
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-1.5 text-[10px]">
+                              <span className="font-mono font-bold text-[#0A192F]">
+                                Jumla ya Timu (L1+L2+L3): {formatTsh(row.expectedTeamTotal)}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2 font-mono">
+                                {row.totalReferralEarned !== row.expectedTeamTotal && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-900">
+                                    Akaunti vs Timu:{' '}
+                                    {row.totalReferralEarned - row.expectedTeamTotal > 0 ? '+' : ''}
+                                    {formatTsh(row.totalReferralEarned - row.expectedTeamTotal)}
+                                  </span>
+                                )}
+                                {commissions.length > 0 &&
+                                  row.ledgerSum !== row.expectedTeamTotal && (
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700">
+                                      Ledger vs Timu:{' '}
+                                      {row.ledgerSum - row.expectedTeamTotal > 0 ? '+' : ''}
+                                      {formatTsh(row.ledgerSum - row.expectedTeamTotal)}
+                                    </span>
+                                  )}
+                              </div>
                             </div>
                           </div>
                         </div>
