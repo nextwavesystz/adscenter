@@ -407,8 +407,25 @@ export default function App() {
         .reduce((sum, w) => sum + w.amount, 0),
     [withdrawHistory],
   );
+  const verifiedTeamReferralEarned = useMemo(() => {
+    let sum = 0;
+    for (const m of teamMembers) {
+      if (m.activationStatus !== 'active') continue;
+      const pkg = getPackageById(m.packageId);
+      if (m.level === 1) sum += pkg.commissions.level1;
+      else if (m.level === 2) sum += pkg.commissions.level2;
+      else sum += pkg.commissions.level3;
+    }
+    return sum;
+  }, [teamMembers]);
+  const strictReferralEarned = profile
+    ? teamMembers.length > 0
+      ? Math.min(profile.commissionEarned, verifiedTeamReferralEarned)
+      : profile.commissionEarned
+    : 0;
+  const strictTotalIncome = isTierActive ? videoProfit + strictReferralEarned : profit;
   const withdrawableCommission = profile
-    ? Math.max(0, profile.commissionEarned - reservedReferralWithdrawalsSum)
+    ? Math.max(0, strictReferralEarned - reservedReferralWithdrawalsSum)
     : 0;
 
   const directTodayNotifications = useMemo(
@@ -1029,7 +1046,7 @@ export default function App() {
                                 <p
                                   className={`mt-0.5 font-mono text-lg font-bold tracking-tight tabular-nums sm:text-xl ${memberPassTheme.memberAccentText}`}
                                 >
-                                  <AnimatedTsh value={profit} />
+                                  <AnimatedTsh value={strictTotalIncome} />
                                 </p>
                               </div>
                             </div>

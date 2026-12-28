@@ -7,6 +7,7 @@ import {
   handleDbAdminDeleteMember,
   handleDbAdminOverview,
   handleDbAdminReassignSponsor,
+  handleDbAdminReconcileCommission,
   handleDbAdminRepairBalance,
   handleDbAdminSetMode,
   handleDbAdminWithdrawalDecision,
@@ -114,6 +115,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await handleDbAdminDeleteMember(req, res);
       case 'admin/repair-balance':
         return await handleDbAdminRepairBalance(req, res);
+      case 'admin/reconcile-commission':
+        return await handleDbAdminReconcileCommission(req, res);
       case 'admin/withdrawal-decision':
         return await handleDbAdminWithdrawalDecision(req, res);
       case 'admin/reassign-sponsor':

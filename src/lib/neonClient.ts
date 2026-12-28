@@ -482,3 +482,52 @@ export async function neonAdminActivate(
     error: data.error,
   };
 }
+
+export async function neonAdminReconcileCommission(
+  adminToken: string,
+  uid: string,
+  source: 'team' | 'ledger' = 'team',
+): Promise<{
+  ok: boolean;
+  member?: MemberProfile;
+  reconciliation?: {
+    source: 'team' | 'ledger';
+    beforeCommission: number;
+    afterCommission: number;
+    delta: number;
+    teamExpectedTotal: number;
+    ledgerClaimedTotal: number;
+    reservedWithdrawals: number;
+  };
+  error?: string;
+}> {
+  const res = await fetch('/api/db/admin/reconcile-commission', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ uid, source }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    member?: MemberProfile;
+    reconciliation?: {
+      source: 'team' | 'ledger';
+      beforeCommission: number;
+      afterCommission: number;
+      delta: number;
+      teamExpectedTotal: number;
+      ledgerClaimedTotal: number;
+      reservedWithdrawals: number;
+    };
+    error?: string;
+  };
+  return {
+    ok: Boolean(res.ok && data.ok),
+    member: data.member,
+    reconciliation: data.reconciliation,
+    error: data.error || (!res.ok ? `Hitilafu ya seva (HTTP ${res.status}).` : undefined),
+  };
+}
+

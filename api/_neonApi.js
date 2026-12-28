@@ -195,25 +195,37 @@ async function issueUplineCommissions(sql, buyer, targetPkg, orderId) {
 
     if (recipientUid && !seen.has(recipientUid)) {
       seen.add(recipientUid);
-      const commId = `${buyer.uid}_${targetPkg}_L${level}`;
-      const inserted = await sql.query(
-        `INSERT INTO commissions (
-           id, recipient_uid, buyer_uid, buyer_username, package_id, level, amount, order_id, status, created_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'earned',NOW())
-         ON CONFLICT (id) DO NOTHING
-         RETURNING *`,
-        [
-          commId,
-          recipientUid,
-          buyer.uid,
-          buyer.username,
-          targetPkg,
-          level,
-          amounts[idx],
-          orderId,
-        ],
+      // Strict anti-double-pay & upgrade-delta rule: total commissions for (recipient, buyer, level)
+      // can NEVER exceed the target package schedule amount (nothing more, nothing less).
+      const prevRows = await sql.query(
+        `SELECT COALESCE(SUM(amount), 0)::bigint AS already_issued
+         FROM commissions
+         WHERE recipient_uid = $1 AND buyer_uid = $2 AND level = $3`,
+        [recipientUid, buyer.uid, level],
       );
-      if (inserted[0]) created.push(sanitizeCommissionRow(inserted[0]));
+      const alreadyIssued = Math.max(0, Number(prevRows[0]?.already_issued ?? 0));
+      const deltaAmount = Math.max(0, Number(amounts[idx]) - alreadyIssued);
+      if (deltaAmount > 0) {
+        const commId = `${buyer.uid}_${targetPkg}_L${level}`;
+        const inserted = await sql.query(
+          `INSERT INTO commissions (
+             id, recipient_uid, buyer_uid, buyer_username, package_id, level, amount, order_id, status, created_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'earned',NOW())
+           ON CONFLICT (id) DO NOTHING
+           RETURNING *`,
+          [
+            commId,
+            recipientUid,
+            buyer.uid,
+            buyer.username,
+            targetPkg,
+            level,
+            deltaAmount,
+            orderId,
+          ],
+        );
+        if (inserted[0]) created.push(sanitizeCommissionRow(inserted[0]));
+      }
     }
     nextCode = ref.parent_code ? String(ref.parent_code) : null;
   }
@@ -1190,16 +1202,33 @@ export async function handleDbMemberWithdraw(req, res) {
              SELECT COALESCE(SUM(w.amount), 0) AS reserved
              FROM withdrawals w
              WHERE w.user_id = $1
-               AND w.payout_source = 'referral'
+               AND COALESCE(w.payout_source, 'referral') <> 'video_special'
                AND w.status IN ('approved', 'pending')
+           ),
+           team_totals AS (
+             SELECT COALESCE(SUM(
+               CASE
+                 WHEN tm.upline1_uid = $1 THEN
+                   CASE tm.package_id WHEN 'vip' THEN 35000 WHEN 'pro' THEN 19000 ELSE 12000 END
+                 WHEN tm.upline2_uid = $1 THEN
+                   CASE tm.package_id WHEN 'vip' THEN 5000 WHEN 'pro' THEN 4000 ELSE 3000 END
+                 WHEN tm.upline3_uid = $1 THEN
+                   CASE tm.package_id WHEN 'vip' THEN 4000 WHEN 'pro' THEN 3000 ELSE 2000 END
+                 ELSE 0
+               END
+             ), 0)::bigint AS verified_team_total
+             FROM team_members tm
+             WHERE tm.activation_status = 'active'
+               AND (tm.upline1_uid = $1 OR tm.upline2_uid = $1 OR tm.upline3_uid = $1)
            ),
            eligible AS (
              SELECT u.uid, u.phone
              FROM locked_user u
              CROSS JOIN wd_totals wt
+             CROSS JOIN team_totals tt
              WHERE u.activation_status = 'active'
                AND u.balance >= $3
-               AND (u.commission_earned - wt.reserved) >= $3
+               AND (LEAST(u.commission_earned, tt.verified_team_total) - wt.reserved) >= $3
            ),
            ins AS (
              INSERT INTO withdrawals (
@@ -1682,6 +1711,138 @@ export async function handleDbAdminRepairBalance(req, res) {
   }
 }
 
+export async function handleDbAdminReconcileCommission(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ ok: false, error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+  const sql = ensureDb(res);
+  if (!sql) return;
+  try {
+    const body = await readJsonBody(req);
+    const uid = String(body?.uid || '').trim();
+    const source = body?.source === 'ledger' ? 'ledger' : 'team';
+    if (!uid) {
+      res.status(400).json({ ok: false, error: 'uid ya mwanachama inahitajika.' });
+      return;
+    }
+
+    const txResults = await sql.transaction(
+      (txn) => [
+        txn.query(
+          `WITH target_user AS (
+             SELECT uid, username, commission_earned, profit, balance
+             FROM users
+             WHERE uid = $1
+             FOR UPDATE
+           ),
+           team_agg AS (
+             SELECT COALESCE(SUM(
+               CASE
+                 WHEN tm.upline1_uid = $1 THEN
+                   CASE tm.package_id WHEN 'vip' THEN 35000 WHEN 'pro' THEN 19000 ELSE 12000 END
+                 WHEN tm.upline2_uid = $1 THEN
+                   CASE tm.package_id WHEN 'vip' THEN 5000 WHEN 'pro' THEN 4000 ELSE 3000 END
+                 WHEN tm.upline3_uid = $1 THEN
+                   CASE tm.package_id WHEN 'vip' THEN 4000 WHEN 'pro' THEN 3000 ELSE 2000 END
+                 ELSE 0
+               END
+             ), 0)::bigint AS team_total
+             FROM team_members tm
+             WHERE tm.activation_status = 'active'
+               AND (tm.upline1_uid = $1 OR tm.upline2_uid = $1 OR tm.upline3_uid = $1)
+           ),
+           ledger_agg AS (
+             SELECT COALESCE(SUM(amount), 0)::bigint AS ledger_total
+             FROM commissions
+             WHERE recipient_uid = $1 AND status = 'claimed'
+           ),
+           wd_agg AS (
+             SELECT COALESCE(SUM(amount), 0)::bigint AS reserved_wd
+             FROM withdrawals
+             WHERE user_id = $1
+               AND COALESCE(payout_source, 'referral') <> 'video_special'
+               AND status IN ('approved', 'pending')
+           ),
+           calc AS (
+             SELECT
+               u.uid,
+               u.commission_earned AS before_comm,
+               u.profit AS before_profit,
+               u.balance AS before_balance,
+               t.team_total,
+               l.ledger_total,
+               w.reserved_wd,
+               CASE WHEN $2 = 'ledger' THEN l.ledger_total ELSE t.team_total END AS target_total
+             FROM target_user u
+             CROSS JOIN team_agg t
+             CROSS JOIN ledger_agg l
+             CROSS JOIN wd_agg w
+           ),
+           upd AS (
+             UPDATE users u
+             SET commission_earned = c.target_total,
+                 profit = GREATEST(c.target_total, c.before_profit + (c.target_total - c.before_comm)),
+                 balance = LEAST(
+                   GREATEST(0, c.before_balance + (c.target_total - c.before_comm)),
+                   GREATEST(c.target_total, c.before_profit + (c.target_total - c.before_comm))
+                 ),
+                 updated_at = NOW()
+             FROM calc c
+             WHERE u.uid = c.uid
+               AND c.target_total >= c.reserved_wd
+             RETURNING u.*
+           )
+           SELECT
+             (SELECT row_to_json(calc) FROM calc) AS calc_row,
+             (SELECT row_to_json(upd) FROM upd) AS user_row`,
+          [uid, source],
+        ),
+      ],
+      { isolationLevel: 'Serializable' },
+    );
+
+    const outcome = txResults?.[0]?.[0];
+    const calc = outcome?.calc_row;
+    if (!calc) {
+      res.status(404).json({ ok: false, error: 'Mwanachama hakupatikana.' });
+      return;
+    }
+    if (!outcome?.user_row) {
+      res.status(409).json({
+        ok: false,
+        error: `Imeshindwa kusawazisha: Jumla halisi (${Number(calc.target_total).toLocaleString('en-US')}) ni ndogo kuliko pesa ambazo tayari zimetolewa/pending (${Number(calc.reserved_wd).toLocaleString('en-US')}). Kagua maombi ya kutoa kwanza.`,
+      });
+      return;
+    }
+
+    res.status(200).json({
+      ok: true,
+      member: sanitizeUserRow(outcome.user_row),
+      reconciliation: {
+        source,
+        beforeCommission: Number(calc.before_comm ?? 0),
+        afterCommission: Number(calc.target_total ?? 0),
+        delta: Number(calc.target_total ?? 0) - Number(calc.before_comm ?? 0),
+        teamExpectedTotal: Number(calc.team_total ?? 0),
+        ledgerClaimedTotal: Number(calc.ledger_total ?? 0),
+        reservedWithdrawals: Number(calc.reserved_wd ?? 0),
+      },
+    });
+  } catch (err) {
+    if (String(err?.code || '') === '40001') {
+      res.status(409).json({ ok: false, error: 'Muamala mwingine unaendelea. Tafadhali jaribu tena.' });
+      return;
+    }
+    res.status(500).json({ ok: false, error: sanitizeErr(err) });
+  }
+}
+
 export async function handleDbAdminWithdrawalDecision(req, res) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
@@ -1721,7 +1882,25 @@ export async function handleDbAdminWithdrawalDecision(req, res) {
                SELECT COALESCE(SUM(w2.amount), 0) AS approved_sum
                FROM withdrawals w2
                JOIN target_wd tw ON tw.user_id = w2.user_id
-               WHERE w2.payout_source = 'referral' AND w2.status = 'approved'
+               WHERE COALESCE(w2.payout_source, 'referral') <> 'video_special'
+                 AND w2.status = 'approved'
+             ),
+             team_totals AS (
+               SELECT COALESCE(SUM(
+                 CASE
+                   WHEN tm.upline1_uid = tw.user_id THEN
+                     CASE tm.package_id WHEN 'vip' THEN 35000 WHEN 'pro' THEN 19000 ELSE 12000 END
+                   WHEN tm.upline2_uid = tw.user_id THEN
+                     CASE tm.package_id WHEN 'vip' THEN 5000 WHEN 'pro' THEN 4000 ELSE 3000 END
+                   WHEN tm.upline3_uid = tw.user_id THEN
+                     CASE tm.package_id WHEN 'vip' THEN 4000 WHEN 'pro' THEN 3000 ELSE 2000 END
+                   ELSE 0
+                 END
+               ), 0)::bigint AS verified_team_total
+               FROM target_wd tw
+               LEFT JOIN team_members tm
+                 ON tm.activation_status = 'active'
+                AND (tm.upline1_uid = tw.user_id OR tm.upline2_uid = tw.user_id OR tm.upline3_uid = tw.user_id)
              ),
              upd AS (
                UPDATE withdrawals w
@@ -1729,10 +1908,11 @@ export async function handleDbAdminWithdrawalDecision(req, res) {
                FROM target_wd tw
                JOIN locked_user lu ON lu.uid = tw.user_id
                CROSS JOIN approved_totals atot
+               CROSS JOIN team_totals tt
                WHERE w.id = tw.id
                  AND (
                    tw.payout_source = 'video_special'
-                   OR (lu.commission_earned - atot.approved_sum) >= tw.amount
+                   OR (LEAST(lu.commission_earned, tt.verified_team_total) - atot.approved_sum) >= tw.amount
                  )
                RETURNING w.*
              )

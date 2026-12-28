@@ -100,6 +100,7 @@ import {
   getLastConfirmedDbBackendMode,
   neonAdminActivate,
   neonAdminGetOverview,
+  neonAdminReconcileCommission,
   neonAdminWithdrawalDecision,
   type DbBackendMode,
 } from '../lib/neonClient';
@@ -184,6 +185,13 @@ type AdminConfirmAction =
   | {
       kind: 'clawback_commissions';
       member: MemberProfile;
+    }
+  | {
+      kind: 'reconcile_commission';
+      member: MemberProfile;
+      beforeAmount: number;
+      targetAmount: number;
+      source: 'team' | 'ledger';
     };
 
 interface SelcomCheckoutDiagnostic {
@@ -3642,6 +3650,52 @@ export function AdminPage({
     }
   };
 
+  const handleReconcileMemberCommission = async (
+    member: MemberProfile,
+    source: 'team' | 'ledger' = 'team',
+  ) => {
+    const busyKey = `reconcile-${member.uid}`;
+    setActionBusyKey(busyKey);
+    try {
+      const mode = await fetchDbBackendMode();
+      if (mode !== 'neon') {
+        pushToast(
+          'err',
+          'Sawazisho la salama linahitaji Neon Live (ON). Washa Neon Live kwanza kwenye jopo la Neon.',
+        );
+        return;
+      }
+      if (!adminToken) {
+        pushToast('err', 'Session ya Admin imeisha. Tafadhali ingia tena.');
+        return;
+      }
+      const res = await neonAdminReconcileCommission(adminToken, member.uid, source);
+      if (!res.ok || !res.member || !res.reconciliation) {
+        pushToast('err', res.error || 'Imeshindwa kusawazisha kamisheni kwenye Neon.');
+        return;
+      }
+      const updatedMember = res.member;
+      const rec = res.reconciliation;
+      setMembers((prev) =>
+        prev.map((item) => (item.uid === updatedMember.uid ? updatedMember : item)),
+      );
+      patchAdminSnapshotCache(firebaseUser?.uid ?? 'owner', (cached) => ({
+        members: cached.members.map((item) =>
+          item.uid === updatedMember.uid ? updatedMember : item,
+        ),
+      }));
+      pushToast(
+        'ok',
+        `Kamisheni ya @${member.username} imesawazishwa: ${formatTsh(rec.beforeCommission)} → ${formatTsh(rec.afterCommission)} (Tofauti: ${rec.delta >= 0 ? '+' : ''}${formatTsh(rec.delta)}).`,
+      );
+    } catch (error) {
+      console.error('Admin commission reconcile error:', error);
+      pushToast('err', 'Imeshindwa kusawazisha kamisheni. Tafadhali jaribu tena.');
+    } finally {
+      setActionBusyKey(null);
+    }
+  };
+
   const handleDeleteMember = async (member: MemberProfile, includeSubtree = false) => {
     const busyKey = includeSubtree ? `delete-tree-${member.uid}` : `delete-${member.uid}`;
     setActionBusyKey(busyKey);
@@ -6334,6 +6388,25 @@ export function AdminPage({
                                           {formatTsh(row.ledgerSum - row.expectedTeamTotal)}
                                         </span>
                                       )}
+                                    {row.totalReferralEarned !== row.expectedTeamTotal &&
+                                      activeBackendMode === 'neon' && (
+                                        <button
+                                          type="button"
+                                          disabled={actionBusyKey === `reconcile-${row.member.uid}`}
+                                          onClick={() =>
+                                            setPendingConfirm({
+                                              kind: 'reconcile_commission',
+                                              member: row.member,
+                                              beforeAmount: row.totalReferralEarned,
+                                              targetAmount: row.expectedTeamTotal,
+                                              source: 'team',
+                                            })
+                                          }
+                                          className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-sans text-[10px] font-bold text-emerald-800 transition hover:bg-emerald-600 hover:text-white disabled:opacity-60"
+                                        >
+                                          Sawazisha → {formatTsh(row.expectedTeamTotal)}
+                                        </button>
+                                      )}
                                   </div>
                                 </div>
                               </div>
@@ -7772,9 +7845,11 @@ export function AdminPage({
                   ? actionBusyKey === `video-access-${pendingConfirm.member.uid}`
                   : pendingConfirm.kind === 'clawback_commissions'
                     ? actionBusyKey === `clawback-${pendingConfirm.member.uid}`
-                    : pendingConfirm.kind === 'cancel_withdrawal'
-                      ? actionBusyKey === `wd-cancel-${pendingConfirm.row.id}`
-                      : actionBusyKey === `wd-${pendingConfirm.row.id}`;
+                    : pendingConfirm.kind === 'reconcile_commission'
+                      ? actionBusyKey === `reconcile-${pendingConfirm.member.uid}`
+                      : pendingConfirm.kind === 'cancel_withdrawal'
+                        ? actionBusyKey === `wd-cancel-${pendingConfirm.row.id}`
+                        : actionBusyKey === `wd-${pendingConfirm.row.id}`;
 
           let title = '';
           let subtitle = '';
@@ -7822,6 +7897,15 @@ export function AdminPage({
             title = `Kata Kamisheni Zote za @${member.username}?`;
             subtitle = `Kamisheni ${buyerComm?.count ?? 0} (${formatTsh(buyerComm?.total ?? 0)}) zilizolipwa kwa viongozi wa Level 1, 2 na 3 kutokana na akaunti ya @${member.username} zitafutwa na kukatwa moja kwa moja kwenye balance, profit na commissionEarned zao.`;
             confirmLabel = 'Ndiyo, Kata Kamisheni Zote';
+          } else if (pendingConfirm.kind === 'reconcile_commission') {
+            const { member, beforeAmount, targetAmount, source } = pendingConfirm;
+            const delta = targetAmount - beforeAmount;
+            isWarningTone = delta < 0;
+            title = `Sawazisha Kamisheni ya @${member.username}?`;
+            subtitle = `Kamisheni ya akaunti itabadilishwa kutoka ${formatTsh(beforeAmount)} kwenda ${formatTsh(targetAmount)} (${delta >= 0 ? '+' : ''}${formatTsh(delta)}) kulingana na ${
+              source === 'ledger' ? 'jumla ya miamala halisi ya ledger' : 'jumla ya timu iliyo active (L1–L3)'
+            }. Historia ya withdrawals na mapato ya video haitaguswa.`;
+            confirmLabel = `Ndiyo, Sawazisha → ${formatTsh(targetAmount)}`;
           } else if (pendingConfirm.kind === 'video_access') {
             const { member, allow } = pendingConfirm;
             isWarningTone = !allow;
@@ -7859,6 +7943,8 @@ export function AdminPage({
               await handleAdminDeactivate(pendingConfirm.member);
             } else if (pendingConfirm.kind === 'clawback_commissions') {
               await handleClawbackMemberCommissions(pendingConfirm.member);
+            } else if (pendingConfirm.kind === 'reconcile_commission') {
+              await handleReconcileMemberCommission(pendingConfirm.member, pendingConfirm.source);
             } else if (pendingConfirm.kind === 'video_access') {
               await handleAdminToggleVideoAccess(pendingConfirm.member, pendingConfirm.allow);
             } else if (pendingConfirm.kind === 'cancel_withdrawal') {

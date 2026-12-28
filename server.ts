@@ -50,6 +50,7 @@ import {
   handleDbAdminDeleteMember,
   handleDbAdminOverview,
   handleDbAdminReassignSponsor,
+  handleDbAdminReconcileCommission,
   handleDbAdminRepairBalance,
   handleDbAdminSetMode,
   handleDbAdminWithdrawalDecision,
@@ -1256,6 +1257,9 @@ async function startServer() {
   });
   app.post('/api/db/admin/repair-balance', (req: Request, res: Response) => {
     void handleDbAdminRepairBalance(req, res);
+  });
+  app.post('/api/db/admin/reconcile-commission', (req: Request, res: Response) => {
+    void handleDbAdminReconcileCommission(req, res);
   });
   app.post('/api/db/admin/withdrawal-decision', (req: Request, res: Response) => {
     void handleDbAdminWithdrawalDecision(req, res);
