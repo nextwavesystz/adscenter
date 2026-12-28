@@ -97,9 +97,11 @@ import { LiveSpringCard } from './LiveSpringCard';
 import { OneUITabButton } from './OneUITabButton';
 import {
   fetchDbBackendMode,
+  getLastConfirmedDbBackendMode,
   neonAdminActivate,
   neonAdminGetOverview,
   neonAdminWithdrawalDecision,
+  type DbBackendMode,
 } from '../lib/neonClient';
 
 const OWNER_ADMIN_EMAIL = 'nextwavestore322@gmail.com';
@@ -789,7 +791,10 @@ export function AdminPage({
   const [withdrawals, setWithdrawals] = useState<AdminWithdrawalRow[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
   const [adminDataLoading, setAdminDataLoading] = useState(false);
-  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(false);
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
+  const [activeBackendMode, setActiveBackendMode] = useState<DbBackendMode>(
+    () => getLastConfirmedDbBackendMode() ?? 'firestore',
+  );
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
@@ -1037,7 +1042,10 @@ export function AdminPage({
       }
 
       const activeMode = await fetchDbBackendMode(bypassCache);
+      setActiveBackendMode(activeMode);
       if (activeMode === 'neon') {
+        if (isFetchingAdminDataRef.current) return;
+        isFetchingAdminDataRef.current = true;
         setAdminDataLoading(true);
         try {
           const overview = await neonAdminGetOverview(adminToken);
@@ -1080,6 +1088,7 @@ export function AdminPage({
           );
           return;
         } finally {
+          isFetchingAdminDataRef.current = false;
           setAdminDataLoading(false);
         }
       }
@@ -1532,16 +1541,20 @@ export function AdminPage({
     [adminToken, fetchOverview, loadAdminFirestoreData],
   );
 
-  // Visibility-aware quota-safe Auto-Refresh (every 3m when manually enabled and under quota)
+  // Visibility-aware Auto-Refresh: fast 20s live polling on Neon, safe 10m safeguard on Firestore
   useEffect(() => {
+    const isNeonLive = activeBackendMode === 'neon';
     if (
       !autoRefreshEnabled ||
       !adminToken ||
       !isOwnerGoogleVerified ||
-      firestoreQuotaExceeded
+      (!isNeonLive && firestoreQuotaExceeded)
     ) {
       return;
     }
+
+    const intervalMs = isNeonLive ? 20_000 : 600_000;
+    const minResumeMs = isNeonLive ? 15_000 : 585_000;
 
     const tick = () => {
       if (
@@ -1554,11 +1567,11 @@ export function AdminPage({
       void loadAdminFirestoreData(false, true);
     };
 
-    const intervalId = window.setInterval(tick, 600_000);
+    const intervalId = window.setInterval(tick, intervalMs);
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         const lastMs = lastSyncedAtRef.current ? new Date(lastSyncedAtRef.current).getTime() : 0;
-        if (Date.now() - lastMs >= 585_000) {
+        if (Date.now() - lastMs >= minResumeMs) {
           tick();
         }
       }
@@ -1570,6 +1583,7 @@ export function AdminPage({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [
+    activeBackendMode,
     autoRefreshEnabled,
     adminToken,
     isOwnerGoogleVerified,
@@ -4683,8 +4697,10 @@ export function AdminPage({
                     aria-hidden="true"
                   />
                   <span>
-                    {autoRefreshEnabled && !firestoreQuotaExceeded
-                      ? 'Auto-Refresh: Kila 10m'
+                    {autoRefreshEnabled && (activeBackendMode === 'neon' || !firestoreQuotaExceeded)
+                      ? activeBackendMode === 'neon'
+                        ? 'Auto-Refresh: Live (20s)'
+                        : 'Auto-Refresh: Kila 10m'
                       : 'Auto-Refresh: Imezimwa'}
                   </span>
                 </span>
@@ -6617,7 +6633,8 @@ export function AdminPage({
           preloadedMembers={members}
           preloadedCommissions={commissions}
           preloadedWithdrawals={withdrawals}
-          onModeChanged={() => {
+          onModeChanged={(nextMode) => {
+            setActiveBackendMode(nextMode);
             void loadAdminFirestoreData(true, true, true);
           }}
           onNotify={pushToast}

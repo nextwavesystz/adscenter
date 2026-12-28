@@ -10,6 +10,14 @@
   },
   "rewrites": [
     {
+      "source": "/api/db/(.*)",
+      "destination": "/api/db/index?route=$1"
+    },
+    {
+      "source": "/api/admin/(.*)",
+      "destination": "/api/admin/index?route=$1"
+    },
+    {
       "source": "/((?!api/|assets/|audio/|.*\\..*).*)",
       "destination": "/index.html"
     }

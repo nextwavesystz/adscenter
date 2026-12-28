@@ -37,14 +37,32 @@ type VercelResponse = ServerResponse & {
   send: (body: Buffer | string) => void;
 };
 
+function cleanRouteSegment(raw: string): string {
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    decoded = raw;
+  }
+  return decoded.replace(/^\/+|\/+$/g, '').trim();
+}
+
 function getDbRoute(req: VercelRequest): string {
   const q = req.query?.route;
-  if (typeof q === 'string' && q.trim()) return q.trim();
-  if (Array.isArray(q) && q.length > 0) return q.join('/').trim();
+  if (typeof q === 'string' && q.trim()) {
+    return cleanRouteSegment(q);
+  }
+  if (Array.isArray(q) && q.length > 0) {
+    return cleanRouteSegment(q.join('/'));
+  }
 
   try {
-    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
-    return pathname.replace(/^\/api\/db\/?/, '').replace(/\/+$/, '');
+    const u = new URL(req.url || '/', 'http://localhost');
+    const qRoute = u.searchParams.get('route');
+    if (qRoute && qRoute.trim()) {
+      return cleanRouteSegment(qRoute);
+    }
+    return cleanRouteSegment(u.pathname.replace(/^\/api\/db\/?/, '').replace(/^index\/?/, ''));
   } catch {
     return '';
   }
@@ -101,7 +119,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       case 'admin/reassign-sponsor':
         return await handleDbAdminReassignSponsor(req, res);
       default:
-        res.status(404).json({ ok: false, error: 'Database endpoint haijapatikana.' });
+        res.status(404).json({ ok: false, error: `Database endpoint haijapatikana (${route || 'empty'}).` });
     }
   } catch (err) {
     const raw = err instanceof Error ? err.message : '';
