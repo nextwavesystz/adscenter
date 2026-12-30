@@ -8,7 +8,6 @@ import {
   Clock3,
   Copy,
   CreditCard,
-  ExternalLink,
   Eye,
   EyeOff,
   Link2,
@@ -276,7 +275,6 @@ export function RegisterAccountModal({
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [paymentMode, setPaymentMode] = useState<'till' | 'push'>('push');
   const [pushPhoneInput, setPushPhoneInput] = useState('');
-  const [gatewayCheckoutUrl, setGatewayCheckoutUrl] = useState<string | null>(null);
   const [autoPollingSelcom, setAutoPollingSelcom] = useState(false);
   const [tillNetwork, setTillNetwork] = useState<TillNetworkId>('vodacom');
   const [tillReference, setTillReference] = useState('');
@@ -320,7 +318,6 @@ export function RegisterAccountModal({
       setLastKnownUsername(readLastKnownUsername());
       setPayMessage(null);
       setPayError(null);
-      setGatewayCheckoutUrl(null);
       setTillReference('');
       setPaymentMode(profile?.lastOrderId?.startsWith('TILL_') ? 'till' : 'push');
       setShowPassword(false);
@@ -671,16 +668,6 @@ export function RegisterAccountModal({
     }
   };
 
-  const sanitizeHttpsGatewayUrl = (raw?: string | null): string | null => {
-    if (!raw || typeof raw !== 'string') return null;
-    try {
-      const parsed = new URL(raw.trim());
-      return parsed.protocol === 'https:' ? parsed.toString() : null;
-    } catch {
-      return null;
-    }
-  };
-
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -725,7 +712,6 @@ export function RegisterAccountModal({
     setPayLoading(true);
     setPayError(null);
     setPayMessage(null);
-    setGatewayCheckoutUrl(null);
 
     try {
       const res = await fetch('/api/selcom/checkout', {
@@ -750,10 +736,6 @@ export function RegisterAccountModal({
         data = {};
       }
 
-      const safeGatewayUrl = sanitizeHttpsGatewayUrl(data.paymentGatewayUrl);
-      if (safeGatewayUrl) {
-        setGatewayCheckoutUrl(safeGatewayUrl);
-      }
       if (data.orderId) {
         await onPaymentPending(data.orderId, checkoutTargetPkg);
       }
@@ -887,7 +869,6 @@ export function RegisterAccountModal({
         }
         await onActivated(profile.lastOrderId, targetPkg);
         setUpgradeTargetPkg(null);
-        setGatewayCheckoutUrl(null);
         setPayMessage('Malipo yamethibitishwa! Akaunti yako imewashwa.');
       } else {
         setPayMessage(`Hali ya malipo: ${data.status || 'PENDING'} — kamilisha kwenye simu yako.`);
@@ -956,7 +937,6 @@ export function RegisterAccountModal({
           }
           setAutoPollingSelcom(false);
           setPayError(null);
-          setGatewayCheckoutUrl(null);
           try {
             await onActivatedRef.current(orderId, targetPkg);
             setUpgradeTargetPkg(null);
@@ -1617,18 +1597,6 @@ export function RegisterAccountModal({
                               </div>
                             )}
 
-                            {gatewayCheckoutUrl && (
-                              <a
-                                href={gatewayCheckoutUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-[#155EEF]/25 bg-[#EEF3FC] px-3 text-xs font-bold text-[#155EEF] transition hover:bg-[#E1EBFA]"
-                              >
-                                <span>Au Fungua Selcom Checkout</span>
-                                <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
-                              </a>
-                            )}
-
                             <p className="text-center text-xs text-slate-500">
                               PIN haikufika?{' '}
                               <button
@@ -1966,17 +1934,6 @@ export function RegisterAccountModal({
                                 </div>
                               )}
 
-                              {gatewayCheckoutUrl && (
-                                <a
-                                  href={gatewayCheckoutUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-[#155EEF]/25 bg-[#EEF3FC] px-3 text-xs font-bold text-[#155EEF] transition hover:bg-[#E1EBFA]"
-                                >
-                                  <span>Au Fungua Selcom Checkout</span>
-                                  <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
-                                </a>
-                              )}
                             </div>
                           )}
 
