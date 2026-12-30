@@ -650,8 +650,10 @@ function toLocalCopyPhone(msisdn: string): string {
 function matchesMemberQuery(m: MemberProfile, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return true;
-  const cleanHandle = q.replace(/^@+/, '');
-  const qDigits = q.replace(/\D/g, '');
+  const cleanHandle = q.replace(/^@+/, '').trim();
+  const isPhoneLikeQuery =
+    Boolean(cleanHandle) && /^[+\d\s()-]+$/.test(cleanHandle);
+  const qDigits = isPhoneLikeQuery ? cleanHandle.replace(/\D/g, '') : '';
   const normalizedPhoneDigits =
     qDigits.startsWith('0') && qDigits.length >= 2 ? `255${qDigits.slice(1)}` : qDigits;
   const memberDigits = m.phone.replace(/\D/g, '');
@@ -663,13 +665,12 @@ function matchesMemberQuery(m: MemberProfile, rawQuery: string): boolean {
     m.username.toLowerCase().includes(cleanHandle) ||
     m.fullName.toLowerCase().includes(q) ||
     m.phone.toLowerCase().includes(q) ||
-    (qDigits.length > 0 &&
+    (qDigits.length >= 4 &&
       (memberDigits.includes(qDigits) ||
         memberDigits.includes(normalizedPhoneDigits) ||
         memberLocalDigits.includes(qDigits))) ||
     (m.email ?? '').toLowerCase().includes(q) ||
-    (m.lastOrderId ?? '').toLowerCase().includes(q) ||
-    m.activationStatus.toLowerCase().includes(q)
+    (m.lastOrderId ?? '').toLowerCase().includes(q)
   );
 }
 

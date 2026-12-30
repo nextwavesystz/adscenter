@@ -106,59 +106,6 @@ function isPushSmsRecord(rec: AdminTillSmsRecord): boolean {
   );
 }
 
-interface SelcomLookupResult {
-  ok: boolean;
-  query: string;
-  dbAvailable?: boolean;
-  liveSelcom?: {
-    orderId: string;
-    ok: boolean;
-    paymentStatus: string | null;
-    amount?: number | null;
-    reference?: string | null;
-    transId?: string | null;
-    channel?: string | null;
-    msisdn?: string | null;
-    creationDate?: string | null;
-    message?: string | null;
-  } | null;
-  orders?: Array<{
-    orderId: string;
-    transId: string | null;
-    reference: string | null;
-    username: string | null;
-    fullName: string | null;
-    msisdn: string | null;
-    packageId: string | null;
-    amount: number | null;
-    channel: string | null;
-    paymentStatus: string;
-    activatedByUsername: string | null;
-    createdAt: string;
-  }>;
-  usedLocks?: Array<{
-    orderId: string;
-    ownerUid: string;
-    packageId: string;
-    usedAt: string;
-    username: string | null;
-    fullName: string | null;
-    phone: string | null;
-    activationStatus: string | null;
-  }>;
-  users?: Array<{
-    uid: string;
-    username: string;
-    fullName: string;
-    phone: string;
-    packageId: string;
-    activationStatus: string;
-    lastOrderId: string | null;
-    activatedAt: string | null;
-  }>;
-  error?: string;
-}
-
 function findBestMemberMatch(
   rec: AdminTillSmsRecord,
   members: MemberProfile[],
@@ -259,9 +206,6 @@ export function AdminTillSmsPanel({
   const [activatingId, setActivatingId] = useState<string | null>(null);
   const [smsQuery, setSmsQuery] = useState('');
   const [smsStatusFilter, setSmsStatusFilter] = useState<'all' | 'unmatched' | 'stuck' | 'claimed' | 'ignored'>('all');
-  const [selcomLookupLoading, setSelcomLookupLoading] = useState(false);
-  const [selcomLookupResult, setSelcomLookupResult] = useState<SelcomLookupResult | null>(null);
-  const [selcomLookupError, setSelcomLookupError] = useState<string | null>(null);
   const handledShareRef = useRef<string>('');
 
   const publicOrigin =
@@ -532,44 +476,6 @@ export function AdminTillSmsPanel({
       setActivatingId(null);
     }
   };
-
-  const runSelcomLookup = useCallback(
-    async (explicitQuery?: string) => {
-      const target = (explicitQuery ?? smsQuery).trim();
-      if (target.length < 3) {
-        onNotify('err', 'Andika angalau herufi/namba 3 (Order AC..., Ref, @username, au simu).');
-        return;
-      }
-      if (explicitQuery !== undefined) {
-        setSmsQuery(target);
-      }
-      setSelcomLookupLoading(true);
-      setSelcomLookupError(null);
-      try {
-        const res = await fetch('/api/admin/selcom-lookup', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${adminToken}`,
-          },
-          body: JSON.stringify({ query: target }),
-        });
-        const data = (await res.json().catch(() => ({}))) as SelcomLookupResult;
-        if (!res.ok || !data.ok) {
-          setSelcomLookupResult(null);
-          setSelcomLookupError(data.error || 'Imeshindwa kukagua muamala kwenye seva.');
-          return;
-        }
-        setSelcomLookupResult(data);
-      } catch {
-        setSelcomLookupResult(null);
-        setSelcomLookupError('Tatizo la mtandao wakati wa kukagua Selcom/Neon.');
-      } finally {
-        setSelcomLookupLoading(false);
-      }
-    },
-    [adminToken, onNotify, smsQuery],
-  );
 
   const membersByUsername = useMemo(() => {
     const map = new Map<string, MemberProfile>();
@@ -1190,60 +1096,28 @@ export function AdminTillSmsPanel({
 
                 {/* Anti-Fraud Search & Filter Bar */}
                 <div className="space-y-2 rounded-xl border border-[#DCE5F4] bg-white p-2.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="relative min-w-[180px] flex-1">
-                      <Search
-                        className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400"
-                        aria-hidden="true"
-                      />
-                      <input
-                        type="text"
-                        value={smsQuery}
-                        onChange={(e) => {
-                          setSmsQuery(e.target.value);
-                          if (!e.target.value.trim()) {
-                            setSelcomLookupResult(null);
-                            setSelcomLookupError(null);
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && smsQuery.trim().length >= 3) {
-                            void runSelcomLookup();
-                          }
-                        }}
-                        placeholder="Kagua fake: tafuta Ref, AC..., TILL_AUTO_..., Jina, Simu, @username..."
-                        className="w-full rounded-lg border border-[#D5E0F0] bg-[#F8FAFD] py-2 pr-8 pl-8 text-[11px] font-medium text-[#0A192F] outline-none focus:border-[#155EEF] focus:bg-white"
-                      />
-                      {smsQuery && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSmsQuery('');
-                            setSelcomLookupResult(null);
-                            setSelcomLookupError(null);
-                          }}
-                          aria-label="Futa utafutaji"
-                          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                        >
-                          <X className="size-3.5" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                    <OneUITabButton
-                      pressScale={0.935}
-                      swellScale={1.045}
-                      type="button"
-                      disabled={selcomLookupLoading || trimmedQuery.length < 3}
-                      onClick={() => void runSelcomLookup()}
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-purple-700 px-2.5 text-[10px] font-extrabold text-white transition-colors hover:bg-purple-800 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {selcomLookupLoading ? (
-                        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Search className="size-3" aria-hidden="true" />
-                      )}
-                      <span>Kagua Seva / AC</span>
-                    </OneUITabButton>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={smsQuery}
+                      onChange={(e) => setSmsQuery(e.target.value)}
+                      placeholder="Kagua fake: tafuta Ref, Order ID (TILL_AUTO_...), Jina, Simu, au @username..."
+                      className="w-full rounded-lg border border-[#D5E0F0] bg-[#F8FAFD] py-2 pr-8 pl-8 text-[11px] font-medium text-[#0A192F] outline-none focus:border-[#155EEF] focus:bg-white"
+                    />
+                    {smsQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSmsQuery('')}
+                        aria-label="Futa utafutaji"
+                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1354,7 +1228,7 @@ export function AdminTillSmsPanel({
                               USSD PIN PUSH (DREAMNET STORE 1 · Till 61234721) — UMETENGWA!
                             </p>
                             <p className="text-[10px]">
-                              Muamala huu ulipitia malipo ya moja kwa moja (PIN Push), hivyo HAUWEZI kutumika kwenye Lipa Namba {SELCOM_LIPA_NAMBA}. Bonyeza <strong>Kagua Seva / AC</strong> hapo juu kuona akaunti iliyolipiwa.
+                              Muamala huu ulipitia malipo ya moja kwa moja (PIN Push), hivyo HAUWEZI kutumika kwenye Lipa Namba {SELCOM_LIPA_NAMBA}. Ukague chini kwenye kadi ya bluu (<strong>Kagua Automatic</strong>).
                             </p>
                           </>
                         ) : searchVerdict.kind === 'unmatched' ? (
@@ -1372,148 +1246,11 @@ export function AdminTillSmsPanel({
                               HAIJAPATIKANA KWENYE RELAY YA {SELCOM_LIPA_NAMBA}
                             </p>
                             <p className="text-[10px]">
-                              Hakuna SMS wala akaunti inayolingana na "{trimmedQuery}". Bonyeza <strong>Kagua Seva / AC</strong> kama ni muamala wa automatic (AC... / Till 61234721).
+                              Hakuna SMS wala akaunti inayolingana na "{trimmedQuery}". Kama ni muamala wa automatic (AC... / Till 61234721), ukague kwenye kadi ya bluu chini.
                             </p>
                           </>
                         )}
                       </div>
-                    </div>
-                  )}
-
-                  {selcomLookupError && (
-                    <div className="rounded-lg bg-rose-50 px-2.5 py-2 text-[11px] font-semibold text-rose-900 ring-1 ring-rose-200">
-                      {selcomLookupError}
-                    </div>
-                  )}
-
-                  {selcomLookupResult && (
-                    <div className="space-y-2 rounded-lg border border-purple-200 bg-purple-50/70 p-2.5 text-[11px] text-purple-950">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="font-extrabold text-purple-900">
-                          Majibu ya Seva / Automatic (AC... · &ldquo;{selcomLookupResult.query}&rdquo;)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setSelcomLookupResult(null)}
-                          className="rounded p-0.5 text-purple-600 hover:bg-purple-100"
-                          aria-label="Funga majibu ya seva"
-                        >
-                          <X className="size-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-
-                      {selcomLookupResult.liveSelcom && (
-                        <div className="rounded-lg bg-white p-2 font-mono text-[10px] ring-1 ring-purple-200/80">
-                          <p className="font-bold text-[#0A192F]">
-                            Selcom Live: {selcomLookupResult.liveSelcom.orderId} ·{' '}
-                            <span
-                              className={
-                                ['COMPLETED', 'PAID', 'SUCCESS'].includes(
-                                  String(selcomLookupResult.liveSelcom.paymentStatus || '').toUpperCase(),
-                                )
-                                  ? 'text-emerald-700'
-                                  : 'text-amber-700'
-                              }
-                            >
-                              {selcomLookupResult.liveSelcom.paymentStatus ||
-                                selcomLookupResult.liveSelcom.message ||
-                                'HAIPATIKANI'}
-                            </span>
-                          </p>
-                          <p className="mt-0.5 text-slate-600">
-                            {selcomLookupResult.liveSelcom.amount
-                              ? `${formatTsh(selcomLookupResult.liveSelcom.amount)} · `
-                              : ''}
-                            {selcomLookupResult.liveSelcom.reference
-                              ? `Ref: ${selcomLookupResult.liveSelcom.reference} · `
-                              : ''}
-                            {selcomLookupResult.liveSelcom.transId
-                              ? `TID: ${selcomLookupResult.liveSelcom.transId} · `
-                              : ''}
-                            {selcomLookupResult.liveSelcom.channel || ''}
-                          </p>
-                        </div>
-                      )}
-
-                      {(selcomLookupResult.usedLocks?.length ?? 0) > 0 && (
-                        <div className="space-y-1">
-                          <p className="text-[10px] font-extrabold text-emerald-900">
-                            Imefungwa kwenye akaunti (used_orders):
-                          </p>
-                          {selcomLookupResult.usedLocks?.map((lock) => (
-                            <div
-                              key={lock.orderId}
-                              className="rounded-md bg-emerald-50 px-2 py-1 font-mono text-[10px] text-emerald-950 ring-1 ring-emerald-200"
-                            >
-                              <strong>{lock.orderId}</strong> &rarr;{' '}
-                              <strong>@{lock.username || lock.ownerUid.slice(0, 8)}</strong>{' '}
-                              {lock.fullName ? `(${lock.fullName})` : ''} · {lock.packageId.toUpperCase()} ·{' '}
-                              {lock.activationStatus || 'unknown'}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {(selcomLookupResult.orders?.length ?? 0) > 0 && (
-                        <div className="space-y-1">
-                          <p className="text-[10px] font-extrabold text-purple-900">
-                            Oda za Automatic (selcom_orders):
-                          </p>
-                          {selcomLookupResult.orders?.slice(0, 6).map((ord) => (
-                            <div
-                              key={ord.orderId}
-                              className="rounded-md bg-white px-2 py-1 font-mono text-[10px] text-slate-800 ring-1 ring-purple-200/70"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-1">
-                                <strong>{ord.orderId}</strong>
-                                <span className="font-bold text-purple-800">{ord.paymentStatus}</span>
-                              </div>
-                              <p className="text-slate-600">
-                                @{ord.activatedByUsername || ord.username || '-'} ·{' '}
-                                {ord.amount ? formatTsh(ord.amount) : '-'} ·{' '}
-                                {ord.reference ? `Ref: ${ord.reference} · ` : ''}
-                                {ord.msisdn || ''}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {(selcomLookupResult.users?.length ?? 0) > 0 && (
-                        <div className="space-y-1">
-                          <p className="text-[10px] font-extrabold text-sky-900">
-                            Akaunti kwenye Database (Neon):
-                          </p>
-                          {selcomLookupResult.users?.slice(0, 6).map((u) => (
-                            <div
-                              key={u.uid}
-                              className="rounded-md bg-white px-2 py-1 font-mono text-[10px] text-slate-800 ring-1 ring-sky-200"
-                            >
-                              <strong>@{u.username}</strong> ({u.fullName}) ·{' '}
-                              <span
-                                className={
-                                  u.activationStatus === 'active'
-                                    ? 'font-bold text-emerald-700'
-                                    : 'font-bold text-amber-700'
-                                }
-                              >
-                                {u.activationStatus.toUpperCase()}
-                              </span>{' '}
-                              · {u.packageId.toUpperCase()}
-                              {u.lastOrderId ? ` · Order: ${u.lastOrderId}` : ''}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {!selcomLookupResult.liveSelcom &&
-                        (selcomLookupResult.usedLocks?.length ?? 0) === 0 &&
-                        (selcomLookupResult.orders?.length ?? 0) === 0 &&
-                        (selcomLookupResult.users?.length ?? 0) === 0 && (
-                          <p className="text-[10px] text-purple-900">
-                            Hakuna rekodi ya AC/order/akaunti iliyopatikana kwenye seva kwa &ldquo;{selcomLookupResult.query}&rdquo;. (Oda za zamani kabla ya leo hazikuwahi kuhifadhiwa kwenye jedwali jipya la selcom_orders; unaweza kutafuta kwa <strong>AC... Order ID</strong> moja kwa moja.)
-                          </p>
-                        )}
                     </div>
                   )}
                 </div>
@@ -1675,20 +1412,9 @@ export function AdminTillSmsPanel({
                                       Rudisha
                                     </button>
                                   ) : isPushSmsRecord(rec) ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void runSelcomLookup(
-                                          rec.parsed.receiptCode ||
-                                            rec.parsed.transId ||
-                                            rec.parsed.payerName ||
-                                            '',
-                                        )
-                                      }
-                                      className="text-[10px] font-bold text-purple-700 hover:underline"
-                                    >
-                                      Kagua Seva
-                                    </button>
+                                    <span className="text-[10px] font-semibold text-purple-700">
+                                      Imetengwa
+                                    </span>
                                   ) : (
                                     <span className="text-[10px] font-semibold text-slate-500">
                                       {rec.isSimulation ? 'Jaribio' : 'Chini ya 20,000/='}

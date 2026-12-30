@@ -2189,7 +2189,8 @@ export async function handleDbAdminAudit(req, res) {
     let matches = [];
     if (searchClean.length >= 2) {
       const pattern = `%${searchClean.replace(/[%_\\]/g, '\\$&')}%`;
-      const phoneDigits = searchClean.replace(/\D/g, '');
+      const isPhoneLikeSearch = /^[+\d\s()-]+$/.test(searchClean);
+      const phoneDigits = isPhoneLikeSearch ? searchClean.replace(/\D/g, '') : '';
       const phonePattern = phoneDigits.length >= 4 ? `%${phoneDigits.slice(-9)}%` : pattern;
       const userMatches = await sql.query(
         `SELECT uid, username, full_name, phone, package_id, activation_status, last_order_id,
