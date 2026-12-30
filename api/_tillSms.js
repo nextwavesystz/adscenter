@@ -311,6 +311,10 @@ const CODE_STOPWORDS = new Set([
 ]);
 
 function extractEarliestAmount(segment) {
+  const cleanedSegment = String(segment || '').replace(
+    /\b(?:merchant#?|lipa\s*namba|till(?:\s*no)?)\s*[:.#-]?\s*\d{5,12}\b/gi,
+    ' ',
+  );
   const amountPatterns = [
     /(?:tzs|tshs?|shs?)\.?\s*([0-9][0-9,\s]{2,11})(?:\.\d{1,2})?/gi,
     /([0-9][0-9,]{2,10})(?:\.\d{1,2})?\s*(?:\/=|tzs|tshs?|shs?)\b/gi,
@@ -318,14 +322,15 @@ function extractEarliestAmount(segment) {
   ];
   let best = null;
   for (const pattern of amountPatterns) {
-    for (const m of segment.matchAll(pattern)) {
+    for (const m of cleanedSegment.matchAll(pattern)) {
       if (!m?.[1] || typeof m.index !== 'number') continue;
       const digits = m[1].replace(/[,\s]/g, '');
       const parsedInt = Number(digits);
       if (
         Number.isFinite(parsedInt) &&
         parsedInt >= 100 &&
-        String(parsedInt) !== SELCOM_TILL_NUMBER
+        String(parsedInt) !== SELCOM_TILL_NUMBER &&
+        String(parsedInt) !== '61234721'
       ) {
         if (!best || m.index < best.index) {
           best = { index: m.index, amount: Math.round(parsedInt) };
@@ -341,8 +346,9 @@ function normalizeGluedSelcomText(raw) {
     .replace(/\r\n/g, '\n')
     .replace(/(Selcom\s+Pay)(?=[A-Z0-9])/gi, '$1\n')
     .replace(/(NEXTWAVE\s+STORE)(?=[A-Z0-9])/gi, '$1\n')
+    .replace(/(DREAMNET\s+STORE(?:\s+\d+)?)(?=[A-Z0-9])/gi, '$1\n')
     .replace(/([^\s\n])(Merchant#)/gi, '$1\n$2')
-    .replace(/([^\s\n])((?:Lipa\s*Namba|Trans\s*ID|Ref(?:erence)?|Channel|Payer|Mlipaji|Amount|Kiasi)\b)/gi, '$1\n$2')
+    .replace(/([^\s\n])((?:Lipa\s*Namba|Trans\s*ID|Ref(?:erence)?|Channel|Payer|Mlipaji|Amount|Kiasi|Remarks)\b)/gi, '$1\n$2')
     .replace(/(\d)(TZS|TSHS?|SHS?)(?=\s|\d|\.)/gi, '$1\n$2')
     .replace(/(\))(\d{1,2}\/\d{1,2}\/\d{2,4}\b)/g, '$1\n$2')
     .replace(/\s+/g, ' ')
@@ -487,6 +493,7 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
   else if (/\bnbc\b/i.test(combinedSource)) network = 'NBC Bank';
   else if (/\babsa\b|\bstanbic\b|\bequity\b|\bexim\b|\bkcb\b|\bpbz\b|\bdtb\b|\bbank\b/i.test(combinedSource)) network = 'Bank';
 
+  const isPushChannelSms = /(?:dream\s*net|61234721|remarks\s*adscenter)/i.test(normalizedMsg);
   const hasPositiveKeyword =
     /(?:umepokea|imepokelewa|received|malipo|lipa\s*namba|61251618|nextwave|selcom\s*pay|merchant#|payer|transid|tanqr|thibitish|confirmed)/i.test(
       normalizedMsg,
@@ -504,12 +511,23 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
     !mentionsOurTill && tillMention?.[1] && tillMention[1] !== SELCOM_TILL_NUMBER,
   );
 
+  // Strict channel separation:
+  // - DREAMNET STORE 1 = Automatic Selcom USSD PIN Push (verified exclusively via /api/selcom/order-status AC...)
+  // - NEXTWAVE STORE / 61251618 = Manual Lipa Namba SMS Relay (verified via /api/till/verify-claim TILL_AUTO_...)
+  const channel = isPushChannelSms
+    ? 'selcom_push_auto'
+    : mentionsOurTill
+      ? 'lipa_namba_61251618'
+      : 'unknown';
+
   const isIncomingPayment = Boolean(
     amount !== null &&
       amount >= PACKAGE_PRICES.starter &&
       hasPositiveKeyword &&
       !hasFailureOrOutgoing &&
-      !isWrongTill,
+      !isWrongTill &&
+      !isPushChannelSms &&
+      mentionsOurTill,
   );
 
   return {
@@ -523,6 +541,7 @@ export function parseTillPaymentSms(rawMessage, sender = '') {
     maskedAccount,
     network,
     packageId,
+    channel,
     isIncomingPayment,
   };
 }
@@ -713,13 +732,26 @@ function hasNameWordOverlap(inputName, recordName) {
   );
 }
 
-function getEffectiveParsed(record) {
+export function isPushChannelSmsText(rawMessage) {
+  return /(?:dream\s*net|61234721|remarks\s*adscenter)/i.test(String(rawMessage || ''));
+}
+
+export function getEffectiveParsed(record) {
   const existing = record?.parsed || {};
   // Self-heal records previously stored by the older parser with glued "61251618TZS" receiptCode
+  // or missing channel classification (especially DREAMNET STORE 1 / Till 61234721 USSD Push SMS)
   const brokenReceipt =
     typeof existing.receiptCode === 'string' &&
     (existing.receiptCode.includes(SELCOM_TILL_NUMBER) || /TZS|TSH/i.test(existing.receiptCode));
-  if (record?.rawMessage && (brokenReceipt || (!existing.transId && /Trans\s*ID/i.test(record.rawMessage)))) {
+  const missingChannel = !existing.channel;
+  const rawIsPush = isPushChannelSmsText(record?.rawMessage);
+  if (
+    record?.rawMessage &&
+    (brokenReceipt ||
+      missingChannel ||
+      rawIsPush ||
+      (!existing.transId && /Trans\s*ID/i.test(record.rawMessage)))
+  ) {
     return parseTillPaymentSms(record.rawMessage, record.sender || '');
   }
   return existing;
@@ -728,7 +760,9 @@ function getEffectiveParsed(record) {
 function evaluateTillMatch(record, params, expectedAmount) {
   if (record.isSimulation) return { kind: 'none' };
   const parsed = getEffectiveParsed(record);
-  if (!parsed.isIncomingPayment) return { kind: 'none' };
+  const isPushChannel =
+    isPushChannelSmsText(record.rawMessage) || parsed.channel === 'selcom_push_auto';
+  if (!parsed.isIncomingPayment && !isPushChannel) return { kind: 'none' };
 
   const rawInput = params.reference.trim();
   const cleanRef = normalizeRefToken(rawInput);
@@ -824,6 +858,12 @@ function evaluateTillMatch(record, params, expectedAmount) {
     return { kind: needsNameForSecurity ? 'need_name' : 'none', parsed };
   }
 
+  // Hard cross-channel block: DREAMNET STORE 1 SMS belongs exclusively to automatic USSD PIN Push
+  // and can NEVER be reused to activate an account via Lipa Namba 61251618 SMS Relay.
+  if (isPushChannel) {
+    return { kind: 'push_channel_blocked', parsed };
+  }
+
   if (record.status === 'claimed') {
     const claimedUser = String(record.claimedByUsername || '').trim().toLowerCase();
     const requestUser = String(params.username || '').trim().toLowerCase();
@@ -859,6 +899,7 @@ function findMatchCandidate(records, params) {
 
   let sawAmountInsufficient = false;
   let sawAlreadyClaimed = false;
+  let sawPushChannelBlocked = false;
   let sawNeedName = false;
   let firstReclaim = null;
 
@@ -869,6 +910,8 @@ function findMatchCandidate(records, params) {
     }
     if (outcome.kind === 'reclaim_same_owner' && !firstReclaim) {
       firstReclaim = { index: i, record: records[i], parsed: outcome.parsed, expectedAmount };
+    } else if (outcome.kind === 'push_channel_blocked') {
+      sawPushChannelBlocked = true;
     } else if (outcome.kind === 'amount_insufficient') {
       sawAmountInsufficient = true;
     } else if (outcome.kind === 'already_claimed') {
@@ -883,6 +926,7 @@ function findMatchCandidate(records, params) {
   }
   if (sawAmountInsufficient) return { outcome: 'amount_insufficient' };
   if (sawAlreadyClaimed) return { outcome: 'already_claimed' };
+  if (sawPushChannelBlocked) return { outcome: 'push_channel_blocked' };
   if (sawNeedName) return { outcome: 'need_name' };
   return { outcome: 'no_match' };
 }
@@ -941,6 +985,12 @@ export function setTillSmsRecordStatus(id, status) {
   const idx = store.records.findIndex((r) => r.id === id);
   if (idx === -1) return { ok: false, reason: 'not_found' };
   const target = store.records[idx];
+  if (
+    status === 'unmatched' &&
+    (isPushChannelSmsText(target.rawMessage) || target.parsed?.channel === 'selcom_push_auto')
+  ) {
+    return { ok: false, reason: 'push_channel_only' };
+  }
   if (
     status === 'unmatched' &&
     (!target.parsed?.isIncomingPayment ||
@@ -1127,6 +1177,12 @@ export async function setTillSmsRecordStatusAsync(id, status) {
   const merged = neonRecords ? mergeTillRecords(neonRecords, store.records) : store.records;
   const target = merged.find((r) => r.id === id);
   if (!target) return { ok: false, reason: 'not_found' };
+  if (
+    status === 'unmatched' &&
+    (isPushChannelSmsText(target.rawMessage) || target.parsed?.channel === 'selcom_push_auto')
+  ) {
+    return { ok: false, reason: 'push_channel_only' };
+  }
   if (
     status === 'unmatched' &&
     (!target.parsed?.isIncomingPayment ||

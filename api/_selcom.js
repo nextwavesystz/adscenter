@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import net from 'net';
 import { kvGetJson, kvSetJson } from './_kv.js';
+import { getSqlClient, isNeonConfigured } from './_neonDb.js';
 
 export const DEFAULT_SELCOM_BASE_URL = 'https://apigw.selcommobile.com/v1';
 const SELCOM_LAST_CHECKOUT_KV_KEY = 'adscenter:selcom_last_checkout';
@@ -262,6 +263,222 @@ export async function getLastSelcomCheckoutAsync() {
   return lastSelcomCheckoutMem;
 }
 
+let selcomOrdersTableReady = false;
+
+async function ensureSelcomOrdersTable(sql) {
+  if (selcomOrdersTableReady) return;
+  await sql.query(
+    `CREATE TABLE IF NOT EXISTS selcom_orders (
+      order_id TEXT PRIMARY KEY,
+      trans_id TEXT,
+      selcom_reference TEXT,
+      uid TEXT,
+      username TEXT,
+      full_name TEXT,
+      msisdn TEXT,
+      package_id TEXT,
+      amount INT,
+      channel TEXT,
+      payment_status TEXT NOT NULL DEFAULT 'PENDING',
+      activated_by_username TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+  );
+  await sql.query(
+    `CREATE INDEX IF NOT EXISTS idx_selcom_orders_created ON selcom_orders (created_at DESC)`,
+  );
+  await sql.query(
+    `CREATE INDEX IF NOT EXISTS idx_selcom_orders_ref ON selcom_orders (selcom_reference)`,
+  );
+  selcomOrdersTableReady = true;
+}
+
+export async function recordSelcomOrderAsync({
+  orderId,
+  transId = null,
+  uid = null,
+  username = null,
+  fullName = null,
+  msisdn = null,
+  packageId = null,
+  amount = null,
+  paymentStatus = 'PENDING',
+}) {
+  if (!isNeonConfigured() || !orderId) return false;
+  try {
+    const sql = getSqlClient();
+    await ensureSelcomOrdersTable(sql);
+    await sql.query(
+      `INSERT INTO selcom_orders (
+         order_id, trans_id, uid, username, full_name, msisdn, package_id, amount, payment_status, created_at, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW(),NOW())
+       ON CONFLICT (order_id) DO NOTHING`,
+      [
+        String(orderId).slice(0, 64),
+        transId ? String(transId).slice(0, 64) : null,
+        uid ? String(uid).slice(0, 128) : null,
+        username ? String(username).trim().toLowerCase().slice(0, 32) : null,
+        fullName ? String(fullName).trim().slice(0, 80) : null,
+        msisdn ? String(msisdn).slice(0, 20) : null,
+        packageId ? String(packageId).slice(0, 16) : null,
+        Number.isFinite(Number(amount)) ? Math.round(Number(amount)) : null,
+        String(paymentStatus || 'PENDING').toUpperCase().slice(0, 32),
+      ],
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateSelcomOrderStatusAsync({
+  orderId,
+  paymentStatus = null,
+  reference = null,
+  transId = null,
+  channel = null,
+  amount = null,
+  activatedByUsername = null,
+}) {
+  if (!isNeonConfigured() || !orderId) return false;
+  try {
+    const sql = getSqlClient();
+    await ensureSelcomOrdersTable(sql);
+    await sql.query(
+      `INSERT INTO selcom_orders (
+         order_id, trans_id, selcom_reference, channel, amount, payment_status, activated_by_username, created_at, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,COALESCE($6, 'PENDING'),$7,NOW(),NOW())
+       ON CONFLICT (order_id) DO UPDATE SET
+         trans_id = COALESCE(EXCLUDED.trans_id, selcom_orders.trans_id),
+         selcom_reference = COALESCE(EXCLUDED.selcom_reference, selcom_orders.selcom_reference),
+         channel = COALESCE(EXCLUDED.channel, selcom_orders.channel),
+         amount = COALESCE(EXCLUDED.amount, selcom_orders.amount),
+         payment_status = COALESCE($6, selcom_orders.payment_status),
+         activated_by_username = COALESCE(EXCLUDED.activated_by_username, selcom_orders.activated_by_username),
+         updated_at = NOW()`,
+      [
+        String(orderId).slice(0, 64),
+        transId ? String(transId).slice(0, 64) : null,
+        reference ? String(reference).slice(0, 64) : null,
+        channel ? String(channel).slice(0, 40) : null,
+        Number.isFinite(Number(amount)) && Number(amount) > 0 ? Math.round(Number(amount)) : null,
+        paymentStatus ? String(paymentStatus).toUpperCase().slice(0, 32) : null,
+        activatedByUsername ? String(activatedByUsername).trim().toLowerCase().slice(0, 32) : null,
+      ],
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function searchSelcomOrdersAsync(rawQuery) {
+  if (!isNeonConfigured()) return { orders: [], usedLocks: [], users: [], dbAvailable: false };
+  const q = String(rawQuery || '').trim().slice(0, 80);
+  if (q.length < 3) return { orders: [], usedLocks: [], users: [], dbAvailable: true };
+
+  try {
+    const sql = getSqlClient();
+    await ensureSelcomOrdersTable(sql);
+    const esc = q.replace(/[%_\\]/g, '\\$&');
+    const pattern = `%${esc}%`;
+    const cleanQ = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const cleanPattern = cleanQ.length >= 4 ? `%${cleanQ}%` : pattern;
+    const digits = q.replace(/\D/g, '');
+    const phonePattern = digits.length >= 6 ? `%${digits.slice(-9)}%` : pattern;
+
+    const [orders, usedLocks, users] = await Promise.all([
+      sql.query(
+        `SELECT order_id, trans_id, selcom_reference, uid, username, full_name, msisdn,
+                package_id, amount, channel, payment_status, activated_by_username, created_at, updated_at
+         FROM selcom_orders
+         WHERE order_id ILIKE $1 ESCAPE '\\'
+            OR COALESCE(trans_id, '') ILIKE $1 ESCAPE '\\'
+            OR COALESCE(selcom_reference, '') ILIKE $1 ESCAPE '\\'
+            OR COALESCE(username, '') ILIKE $1 ESCAPE '\\'
+            OR COALESCE(full_name, '') ILIKE $1 ESCAPE '\\'
+            OR COALESCE(msisdn, '') LIKE $2
+            OR REPLACE(UPPER(COALESCE(trans_id, '')), '-', '') LIKE $3
+         ORDER BY updated_at DESC
+         LIMIT 20`,
+        [pattern, phonePattern, cleanPattern],
+      ),
+      sql.query(
+        `SELECT o.id AS order_id, o.owner_uid, o.package_id, o.used_at,
+                u.username, u.full_name, u.phone, u.activation_status
+         FROM used_orders o
+         LEFT JOIN users u ON u.uid = o.owner_uid
+         WHERE o.id ILIKE $1 ESCAPE '\\'
+            OR REPLACE(UPPER(o.id), '-', '') LIKE $2
+            OR COALESCE(u.username, '') ILIKE $1 ESCAPE '\\'
+         ORDER BY o.used_at DESC
+         LIMIT 20`,
+        [pattern, cleanPattern],
+      ),
+      sql.query(
+        `SELECT uid, username, full_name, phone, package_id, activation_status, last_order_id, activated_at, created_at
+         FROM users
+         WHERE COALESCE(last_order_id, '') ILIKE $1 ESCAPE '\\'
+            OR REPLACE(UPPER(COALESCE(last_order_id, '')), '-', '') LIKE $2
+            OR username ILIKE $1 ESCAPE '\\'
+            OR full_name ILIKE $1 ESCAPE '\\'
+            OR phone LIKE $3
+         ORDER BY activated_at DESC NULLS LAST, created_at DESC
+         LIMIT 20`,
+        [pattern, cleanPattern, phonePattern],
+      ),
+    ]);
+
+    return {
+      dbAvailable: true,
+      orders: orders.map((r) => ({
+        orderId: String(r.order_id),
+        transId: r.trans_id ? String(r.trans_id) : null,
+        reference: r.selcom_reference ? String(r.selcom_reference) : null,
+        uid: r.uid ? String(r.uid) : null,
+        username: r.username ? String(r.username) : null,
+        fullName: r.full_name ? String(r.full_name) : null,
+        msisdn: r.msisdn ? String(r.msisdn) : null,
+        packageId: r.package_id ? String(r.package_id) : null,
+        amount: r.amount !== null && r.amount !== undefined ? Number(r.amount) : null,
+        channel: r.channel ? String(r.channel) : null,
+        paymentStatus: String(r.payment_status || 'PENDING'),
+        activatedByUsername: r.activated_by_username ? String(r.activated_by_username) : null,
+        createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at || ''),
+        updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at || ''),
+      })),
+      usedLocks: usedLocks.map((r) => ({
+        orderId: String(r.order_id),
+        ownerUid: String(r.owner_uid),
+        packageId: String(r.package_id || ''),
+        usedAt: r.used_at instanceof Date ? r.used_at.toISOString() : String(r.used_at || ''),
+        username: r.username ? String(r.username) : null,
+        fullName: r.full_name ? String(r.full_name) : null,
+        phone: r.phone ? String(r.phone) : null,
+        activationStatus: r.activation_status ? String(r.activation_status) : null,
+      })),
+      users: users.map((r) => ({
+        uid: String(r.uid),
+        username: String(r.username),
+        fullName: String(r.full_name),
+        phone: String(r.phone),
+        packageId: String(r.package_id),
+        activationStatus: String(r.activation_status),
+        lastOrderId: r.last_order_id ? String(r.last_order_id) : null,
+        activatedAt: r.activated_at
+          ? r.activated_at instanceof Date
+            ? r.activated_at.toISOString()
+            : String(r.activated_at)
+          : null,
+        createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at || ''),
+      })),
+    };
+  } catch {
+    return { orders: [], usedLocks: [], users: [], dbAvailable: false };
+  }
+}
+
 export async function parseSelcomResponse(res) {
   const rawText = await res.text().catch(() => '');
   let json = {};
@@ -288,6 +505,9 @@ export async function executeSelcomCheckoutPush({
   amount,
   publicOrigin,
   orderPrefix = 'AC',
+  uid = null,
+  username = null,
+  packageId = null,
 }) {
   const viaRelay = isSelcomRelayEnabled();
   const phoneMasked = maskSelcomMsisdn(msisdn);
@@ -500,6 +720,17 @@ export async function executeSelcomCheckoutPush({
     message: typeof walletPushJson?.message === 'string' ? walletPushJson.message : 'Wallet push accepted',
     paymentGatewayUrl: gatewayUrl || null,
   });
+  await recordSelcomOrderAsync({
+    orderId,
+    transId,
+    uid,
+    username,
+    fullName: safeBuyerName,
+    msisdn,
+    packageId,
+    amount,
+    paymentStatus: 'PENDING',
+  });
 
   return {
     ok: true,
@@ -546,13 +777,19 @@ export async function fetchSelcomOrderStatus(creds, orderId) {
     extractGatewayErrorText(statusJson) ||
     (!statusRes.ok ? `HTTP ${statusRes.status}${textSnippet ? ` — ${textSnippet}` : ''}` : undefined);
 
-  const rawAmt = Number(statusJson.data?.[0]?.amount);
+  const firstRow = statusJson.data?.[0] || {};
+  const rawAmt = Number(firstRow.amount);
   const amount = Number.isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt) : null;
 
   return {
     ok: statusRes.ok && statusJson.result !== 'FAIL',
-    paymentStatus: statusJson.data?.[0]?.payment_status || null,
+    paymentStatus: firstRow.payment_status || null,
     amount,
+    reference: firstRow.reference ? String(firstRow.reference).trim() : null,
+    transId: firstRow.transid ? String(firstRow.transid).trim() : null,
+    channel: firstRow.channel ? String(firstRow.channel).trim() : null,
+    msisdn: firstRow.msisdn ? String(firstRow.msisdn).trim() : null,
+    creationDate: firstRow.creation_date ? String(firstRow.creation_date).trim() : null,
     message: extractedMsg,
     resultcode: statusJson.resultcode,
     httpStatus: statusRes.status,

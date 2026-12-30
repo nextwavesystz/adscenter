@@ -5107,11 +5107,32 @@ export function AdminPage({
                       </p>
                     )}
 
-                    {filteredMembers.length === 0 ? (
-                      <p className="py-10 text-center text-xs text-slate-500">
-                        Hakuna mwanachama aliyepatikana.
-                      </p>
-                    ) : (() => {
+                    {filteredMembers.length === 0 ? (() => {
+                      const hiddenByFilter =
+                        memberFilter !== 'all' && searchQuery.trim().length > 0
+                          ? members.filter((m) => matchesMemberQuery(m, searchQuery))
+                          : [];
+                      return (
+                        <div className="space-y-2 py-8 text-center">
+                          <p className="text-xs text-slate-500">
+                            {hiddenByFilter.length > 0
+                              ? `Hakuna kwenye "${memberFilter === 'active' ? 'Active' : 'Hawajalipia'}", lakini wamepatikana ${hiddenByFilter.length} (${hiddenByFilter.slice(0, 3).map((m) => `@${m.username}`).join(', ')}) kwenye kichujio kingine.`
+                              : 'Hakuna mwanachama aliyepatikana.'}
+                          </p>
+                          {hiddenByFilter.length > 0 && (
+                            <OneUITabButton
+                              pressScale={0.935}
+                              swellScale={1.045}
+                              type="button"
+                              onClick={() => setMemberFilter('all')}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#155EEF] px-3 py-1.5 text-[11px] font-bold text-white"
+                            >
+                              Onyesha Wote ({members.length})
+                            </OneUITabButton>
+                          )}
+                        </div>
+                      );
+                    })() : (() => {
                       const visibleMembers = filteredMembers.slice(0, memberVisibleCount);
                       const remainingMembersCount = Math.max(
                         0,

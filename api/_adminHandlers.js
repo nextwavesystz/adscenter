@@ -21,6 +21,8 @@ import {
   normalizeTzMsisdn,
   readJsonBody,
   resolvePublicHttpsOrigin,
+  searchSelcomOrdersAsync,
+  updateSelcomOrderStatusAsync,
 } from './_selcom.js';
 import {
   getTillWebhookSecretAsync,
@@ -634,6 +636,12 @@ export async function handleAdminTillSmsStatusUpdate(req, res) {
 
     const result = await setTillSmsRecordStatusAsync(id, status);
     if (!result.ok) {
+      if (result.reason === 'push_channel_only') {
+        res.status(403).json({
+          error: 'SMS ya USSD PIN Push (DREAMNET STORE 1 · Till 61234721) imetengwa na haiwezi kurudishwa kwenye Lipa Namba 61251618.',
+        });
+        return;
+      }
       if (result.reason === 'invalid_amount') {
         res.status(400).json({
           error: 'SMS hii haiwezi kurudishwa kwa kuwa kiasi ni chini ya TSh 20,000/= au ni ya jaribio.',
@@ -647,6 +655,87 @@ export async function handleAdminTillSmsStatusUpdate(req, res) {
     res.status(200).json({ ok: true, records });
   } catch {
     res.status(500).json({ error: 'Imeshindwa kubadili hali ya SMS.' });
+  }
+}
+
+export async function handleAdminSelcomLookup(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const adminSession = await requireAdminAuthAsync(req);
+  if (!adminSession) {
+    res.status(401).json({ error: 'Ruhusa ya Admin inahitajika.' });
+    return;
+  }
+
+  try {
+    const body = await readJsonBody(req);
+    const query = typeof body?.query === 'string' ? body.query.trim().slice(0, 80) : '';
+    if (query.length < 3) {
+      res.status(400).json({
+        ok: false,
+        error: 'Andika angalau herufi/tarakimu 3 (Order ID AC..., Ref, TransID, @username, au simu).',
+      });
+      return;
+    }
+
+    const dbResult = await searchSelcomOrdersAsync(query);
+    let liveSelcom = null;
+    const directOrderCandidate = /^AC[0-9]{10,16}[A-F0-9]{4,8}$/i.test(query)
+      ? query.toUpperCase()
+      : dbResult.orders.find((o) => /^AC[0-9]{10,16}[A-F0-9]{4,8}$/i.test(o.orderId))?.orderId || null;
+
+    if (directOrderCandidate) {
+      const creds = getSelcomCredentials();
+      if (creds) {
+        try {
+          const check = await fetchSelcomOrderStatus(creds, directOrderCandidate);
+          liveSelcom = {
+            orderId: directOrderCandidate,
+            ok: Boolean(check.ok),
+            paymentStatus: check.paymentStatus || null,
+            amount: check.amount ?? null,
+            reference: check.reference || null,
+            transId: check.transId || null,
+            channel: check.channel || null,
+            msisdn: check.msisdn || null,
+            creationDate: check.creationDate || null,
+            message: check.message || null,
+          };
+          if (check.ok && (check.paymentStatus || check.reference || check.transId)) {
+            await updateSelcomOrderStatusAsync({
+              orderId: directOrderCandidate,
+              paymentStatus: check.paymentStatus,
+              reference: check.reference,
+              transId: check.transId,
+              channel: check.channel,
+              amount: check.amount,
+            });
+          }
+        } catch (err) {
+          liveSelcom = {
+            orderId: directOrderCandidate,
+            ok: false,
+            paymentStatus: null,
+            message: err instanceof Error ? err.message : 'Imeshindwa kuwasiliana na Selcom.',
+          };
+        }
+      }
+    }
+
+    res.status(200).json({
+      ok: true,
+      query,
+      dbAvailable: dbResult.dbAvailable,
+      liveSelcom,
+      orders: dbResult.orders,
+      usedLocks: dbResult.usedLocks,
+      users: dbResult.users,
+    });
+  } catch {
+    res.status(500).json({ ok: false, error: 'Imeshindwa kukagua muamala kwenye seva.' });
   }
 }
 

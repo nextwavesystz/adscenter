@@ -276,6 +276,7 @@ export function RegisterAccountModal({
   const [paymentMode, setPaymentMode] = useState<'till' | 'push'>('push');
   const [pushPhoneInput, setPushPhoneInput] = useState('');
   const [autoPollingSelcom, setAutoPollingSelcom] = useState(false);
+  const [stoppedOrderId, setStoppedOrderId] = useState<string | null>(null);
   const [tillNetwork, setTillNetwork] = useState<TillNetworkId>('vodacom');
   const [tillReference, setTillReference] = useState('');
   const [resolvingSlow, setResolvingSlow] = useState(false);
@@ -318,6 +319,7 @@ export function RegisterAccountModal({
       setLastKnownUsername(readLastKnownUsername());
       setPayMessage(null);
       setPayError(null);
+      setStoppedOrderId(null);
       setTillReference('');
       setPaymentMode(profile?.lastOrderId?.startsWith('TILL_') ? 'till' : 'push');
       setShowPassword(false);
@@ -613,7 +615,24 @@ export function RegisterAccountModal({
           );
           return;
         }
-        await onActivated(data.orderId, checkoutTargetPkg);
+        let activated = false;
+        let lastActivateErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            await onActivated(data.orderId, checkoutTargetPkg);
+            activated = true;
+            break;
+          } catch (err) {
+            lastActivateErr = err;
+            if (attempt === 0) {
+              await new Promise((resolve) => window.setTimeout(resolve, 1500));
+            }
+          }
+        }
+        if (!activated) {
+          await onPaymentPending(data.orderId, checkoutTargetPkg).catch(() => undefined);
+          throw lastActivateErr;
+        }
         setUpgradeTargetPkg(null);
         setTillReference('');
         if (typeof window !== 'undefined') {
@@ -638,6 +657,12 @@ export function RegisterAccountModal({
       if (data.reason === 'amount_insufficient') {
         setPayError(
           `Malipo yaliyopokelewa hayatoshi kuwasha kifurushi cha ${checkoutTargetPackage.name} (TSh ${checkoutTargetPackage.priceTsh.toLocaleString('en-US')}/=). Wasiliana na Admin kama ni kosa.`,
+        );
+        return;
+      }
+      if (data.reason === 'push_channel_blocked') {
+        setPayError(
+          'Muamala huu ni wa malipo ya moja kwa moja (PIN Push) na hauwezi kutumika kwenye Lipa Namba 61251618. Tumia kichupo cha Malipo ya Automatic au lipa upya kwenye 61251618.',
         );
         return;
       }
@@ -712,6 +737,7 @@ export function RegisterAccountModal({
     setPayLoading(true);
     setPayError(null);
     setPayMessage(null);
+    setStoppedOrderId(null);
 
     try {
       const res = await fetch('/api/selcom/checkout', {
@@ -721,6 +747,8 @@ export function RegisterAccountModal({
           fullName: profile.fullName,
           phone: targetMsisdn,
           packageId: checkoutTargetPkg,
+          uid: profile.uid,
+          username: profile.username,
         }),
       });
       const rawText = await res.text().catch(() => '');
@@ -832,7 +860,13 @@ export function RegisterAccountModal({
           setPayError(
             `Malipo yaliyopokelewa hayatoshi kuwasha kifurushi cha ${expectedPkg.name} (TSh ${expectedPkg.priceTsh.toLocaleString('en-US')}/=).`,
           );
+        } else if (data.reason === 'push_channel_blocked') {
+          setPayMessage(null);
+          setPayError(
+            'Muamala huu ni wa malipo ya moja kwa moja (PIN Push) na hauwezi kutumika kwenye Lipa Namba 61251618.',
+          );
         } else if (data.reason === 'already_claimed') {
+          setPayMessage(null);
           setPayError(
             'Malipo haya tayari yalishatumika kuwasha akaunti nyingine. Wasiliana na Admin kama ni kosa.',
           );
@@ -860,20 +894,58 @@ export function RegisterAccountModal({
         return;
       }
 
-      if (data.status === 'COMPLETED') {
+      const statusUpper = String(data.status || '').trim().toUpperCase();
+      if (statusUpper === 'COMPLETED' || statusUpper === 'PAID' || statusUpper === 'SUCCESS') {
         if (typeof data.amount === 'number' && data.amount < expectedPkg.priceTsh) {
+          setStoppedOrderId(profile.lastOrderId);
+          setPayMessage(null);
           setPayError(
             `Kiasi cha oda (TSh ${data.amount.toLocaleString('en-US')}/=) ni chini ya bei ya kifurushi (${expectedPkg.priceTsh.toLocaleString('en-US')}/=).`,
           );
           return;
         }
+        setStoppedOrderId(profile.lastOrderId);
+        setPayError(null);
         await onActivated(profile.lastOrderId, targetPkg);
         setUpgradeTargetPkg(null);
-        setPayMessage('Malipo yamethibitishwa! Akaunti yako imewashwa.');
+        setPayMessage('Malipo yamepokelewa! Akaunti yako imewashwa.');
+      } else if (
+        statusUpper === 'CANCELLED' ||
+        statusUpper === 'USERCANCELLED' ||
+        statusUpper === 'ABORTED'
+      ) {
+        setStoppedOrderId(profile.lastOrderId);
+        setAutoPollingSelcom(false);
+        setPayMessage(null);
+        setPayError(
+          'Umeghairi malipo kwenye simu yako. Hakuna pesa iliyokatwa — bonyeza "Lipia Sasa" kutuma PIN tena au tumia Lipa Namba 61251618.',
+        );
+      } else if (statusUpper === 'EXPIRED' || statusUpper === 'TIMEOUT') {
+        setStoppedOrderId(profile.lastOrderId);
+        setAutoPollingSelcom(false);
+        setPayMessage(null);
+        setPayError(
+          'Muda wa kuweka PIN umeisha. Bonyeza "Lipia Sasa" kutuma PIN tena au tumia Lipa Namba 61251618.',
+        );
+      } else if (
+        statusUpper === 'REJECTED' ||
+        statusUpper === 'FAILED' ||
+        statusUpper === 'DECLINED'
+      ) {
+        setStoppedOrderId(profile.lastOrderId);
+        setAutoPollingSelcom(false);
+        setPayMessage(null);
+        setPayError(
+          'Malipo hayakukamilika. Hakikisha salio linatosha kisha jaribu tena au tumia Lipa Namba 61251618.',
+        );
       } else {
-        setPayMessage(`Hali ya malipo: ${data.status || 'PENDING'} — kamilisha kwenye simu yako.`);
+        setPayError(null);
+        setPayMessage(
+          'Malipo bado yanasubiriwa — angalia simu yako na uweke PIN kukamilisha.',
+        );
       }
     } catch (error) {
+      setPayMessage(null);
       setPayError(
         formatMutationError(
           error,
@@ -888,37 +960,52 @@ export function RegisterAccountModal({
   const onActivatedRef = useRef(onActivated);
   onActivatedRef.current = onActivated;
 
-  // Automatic Selcom API polling every 4s (0 Firestore reads) while waiting for PIN confirmation
-  useEffect(() => {
-    const orderId = profile?.lastOrderId?.trim() ?? '';
-    const isSelcomOrder = Boolean(orderId) && !orderId.startsWith('TILL_');
-    const needsConfirmation =
-      Boolean(open && profile && isSelcomOrder) &&
-      (profile?.activationStatus !== 'active' || Boolean(upgradeTargetPkg));
+  const profileOrderId = profile?.lastOrderId?.trim() ?? '';
+  const profileActivationStatus = profile?.activationStatus;
+  const profilePackageId = profile?.packageId;
+  const hasProfile = Boolean(profile);
 
-    if (!needsConfirmation) {
+  // Automatic payment status polling every 4s (stops immediately on complete, cancel, fail, or timeout)
+  useEffect(() => {
+    const isAutoOrder = Boolean(profileOrderId) && !profileOrderId.startsWith('TILL_');
+    const isStopped = Boolean(stoppedOrderId && stoppedOrderId === profileOrderId);
+    const needsConfirmation =
+      Boolean(open && hasProfile && isAutoOrder && !isStopped) &&
+      (profileActivationStatus !== 'active' || Boolean(upgradeTargetPkg));
+
+    if (!needsConfirmation || !profilePackageId) {
       setAutoPollingSelcom(false);
       return;
     }
 
     let cancelled = false;
     let pollCount = 0;
-    const maxPolls = 45; // ~3 minutes of automatic checking
+    const maxPolls = 45; // ~3 minutes max, never infinite
     let timerId: number | undefined;
-    const targetPkg = checkoutTargetPkg ?? profile!.packageId;
+    const targetPkg = checkoutTargetPkg ?? profilePackageId;
 
     setAutoPollingSelcom(true);
 
+    const stopWithFailure = (message: string) => {
+      setAutoPollingSelcom(false);
+      setStoppedOrderId(profileOrderId);
+      setPayMessage(null);
+      setPayError(message);
+    };
+
     const pollOnce = async () => {
-      if (cancelled || pollCount >= maxPolls) {
-        if (!cancelled) setAutoPollingSelcom(false);
+      if (cancelled) return;
+      if (pollCount >= maxPolls) {
+        stopWithFailure(
+          'Muda wa kusubiri PIN umeisha. Bonyeza "Lipia Sasa" kutuma PIN tena, "Kagua Hali ya Malipo", au tumia Lipa Namba 61251618.',
+        );
         return;
       }
       pollCount += 1;
 
       try {
         const res = await fetch(
-          `/api/selcom/order-status?orderId=${encodeURIComponent(orderId)}`,
+          `/api/selcom/order-status?orderId=${encodeURIComponent(profileOrderId)}`,
         );
         const data = (await res.json().catch(() => ({}))) as {
           status?: string;
@@ -926,26 +1013,29 @@ export function RegisterAccountModal({
         };
         if (cancelled) return;
 
-        if (res.ok && data.status === 'COMPLETED') {
+        const statusUpper = String(data.status || '').trim().toUpperCase();
+
+        if (res.ok && (statusUpper === 'COMPLETED' || statusUpper === 'PAID' || statusUpper === 'SUCCESS')) {
           const expectedPkg = getPackageById(targetPkg);
           if (typeof data.amount === 'number' && data.amount < expectedPkg.priceTsh) {
-            setAutoPollingSelcom(false);
-            setPayError(
+            stopWithFailure(
               `Kiasi cha malipo (TSh ${data.amount.toLocaleString('en-US')}/=) hakitoshi kuwasha kifurushi cha ${expectedPkg.name} (TSh ${expectedPkg.priceTsh.toLocaleString('en-US')}/=).`,
             );
             return;
           }
           setAutoPollingSelcom(false);
+          setStoppedOrderId(profileOrderId);
           setPayError(null);
           try {
-            await onActivatedRef.current(orderId, targetPkg);
+            await onActivatedRef.current(profileOrderId, targetPkg);
             setUpgradeTargetPkg(null);
-            setPayMessage('Malipo yamethibitishwa moja kwa moja! Akaunti yako imewashwa.');
+            setPayMessage('Malipo yamepokelewa! Akaunti yako imewashwa.');
           } catch (activationErr) {
+            setPayMessage(null);
             setPayError(
               formatMutationError(
                 activationErr,
-                'Malipo yamekamilika lakini imeshindwa kuwasha akaunti kwa muda. Bonyeza Kagua Malipo kujaribu tena.',
+                'Malipo yamekamilika lakini imeshindwa kuwasha akaunti kwa muda. Bonyeza Kagua Hali ya Malipo kujaribu tena.',
               ),
             );
           }
@@ -954,13 +1044,31 @@ export function RegisterAccountModal({
 
         if (
           res.ok &&
-          (data.status === 'CANCELLED' ||
-            data.status === 'REJECTED' ||
-            data.status === 'FAILED')
+          (statusUpper === 'CANCELLED' ||
+            statusUpper === 'USERCANCELLED' ||
+            statusUpper === 'ABORTED')
         ) {
-          setAutoPollingSelcom(false);
-          setPayError(
-            `Ombi la malipo halikukamilika (${data.status}). Jaribu kutuma PIN tena au tumia Lipa Namba 61251618.`,
+          stopWithFailure(
+            'Umeghairi malipo kwenye simu yako. Hakuna pesa iliyokatwa — bonyeza "Lipia Sasa" kutuma PIN tena au tumia Lipa Namba 61251618.',
+          );
+          return;
+        }
+
+        if (res.ok && (statusUpper === 'EXPIRED' || statusUpper === 'TIMEOUT')) {
+          stopWithFailure(
+            'Muda wa kuweka PIN umeisha. Bonyeza "Lipia Sasa" kutuma PIN tena au tumia Lipa Namba 61251618.',
+          );
+          return;
+        }
+
+        if (
+          res.ok &&
+          (statusUpper === 'REJECTED' ||
+            statusUpper === 'FAILED' ||
+            statusUpper === 'DECLINED')
+        ) {
+          stopWithFailure(
+            'Malipo hayakukamilika. Hakikisha salio linatosha kisha jaribu tena au tumia Lipa Namba 61251618.',
           );
           return;
         }
@@ -973,7 +1081,9 @@ export function RegisterAccountModal({
           void pollOnce();
         }, 4000);
       } else if (!cancelled) {
-        setAutoPollingSelcom(false);
+        stopWithFailure(
+          'Muda wa kusubiri PIN umeisha. Bonyeza "Lipia Sasa" kutuma PIN tena, "Kagua Hali ya Malipo", au tumia Lipa Namba 61251618.',
+        );
       }
     };
 
@@ -988,7 +1098,16 @@ export function RegisterAccountModal({
         window.clearTimeout(timerId);
       }
     };
-  }, [open, profile, upgradeTargetPkg, checkoutTargetPkg]);
+  }, [
+    open,
+    hasProfile,
+    profileOrderId,
+    profileActivationStatus,
+    profilePackageId,
+    stoppedOrderId,
+    upgradeTargetPkg,
+    checkoutTargetPkg,
+  ]);
 
   const formatDisplayPhone = (msisdn: string) => {
     if (msisdn.startsWith('255') && msisdn.length === 12) {

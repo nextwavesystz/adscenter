@@ -42,6 +42,7 @@ import {
   importNeonBatchAsync,
   initNeonSchemaAsync,
 } from './api/_neonDb.js';
+import { handleAdminSelcomLookup } from './api/_adminHandlers.js';
 import {
   handleDbAdminActivate,
   handleDbAdminAudit,
@@ -981,6 +982,10 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/selcom-lookup', async (req: Request, res: Response) => {
+    await handleAdminSelcomLookup(req, res);
+  });
+
   app.post('/api/admin/selcom-test-push', async (req: Request, res: Response) => {
     const adminSession = requireAdminAuth(req);
     if (!adminSession) {
@@ -1150,6 +1155,12 @@ async function startServer() {
     }
     const result = setTillSmsRecordStatus(id, status);
     if (!result.ok) {
+      if (result.reason === 'push_channel_only') {
+        res.status(403).json({
+          error: 'SMS ya USSD PIN Push (DREAMNET STORE 1 · Till 61234721) imetengwa na haiwezi kurudishwa kwenye Lipa Namba 61251618.',
+        });
+        return;
+      }
       if (result.reason === 'invalid_amount') {
         res.status(400).json({
           error: 'SMS hii haiwezi kurudishwa kwa kuwa kiasi ni chini ya TSh 20,000/= au ni ya jaribio.',

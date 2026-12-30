@@ -1,8 +1,13 @@
 import crypto from 'crypto';
 import { getSqlClient, isNeonConfigured } from './_neonDb.js';
 import { requireAdminAuthAsync } from './_adminAuth.js';
-import { fetchSelcomOrderStatus, readJsonBody } from './_selcom.js';
-import { listTillSmsRecordsAsync } from './_tillSms.js';
+import {
+  fetchSelcomOrderStatus,
+  getSelcomCredentials,
+  readJsonBody,
+  updateSelcomOrderStatusAsync,
+} from './_selcom.js';
+import { getEffectiveParsed, isPushChannelSmsText, listTillSmsRecordsAsync } from './_tillSms.js';
 import {
   checkAuthRateLimit,
   hashMemberPassword,
@@ -1322,7 +1327,12 @@ export async function handleDbMemberActivate(req, res) {
 
     // Server-side payment verification for BOTH Selcom AC... and Lipa Namba TILL_AUTO_...
     if (orderId.startsWith('AC')) {
-      const selcomCheck = await fetchSelcomOrderStatus(orderId);
+      const creds = getSelcomCredentials();
+      if (!creds) {
+        res.status(503).json({ ok: false, error: 'Mfumo wa malipo ya moja kwa moja haujasanidiwa kwenye seva.' });
+        return;
+      }
+      const selcomCheck = await fetchSelcomOrderStatus(creds, orderId);
       const statusText = String(selcomCheck?.paymentStatus || selcomCheck?.status || '').toUpperCase();
       if (!selcomCheck?.ok || !['COMPLETED', 'PAID', 'SUCCESS'].includes(statusText)) {
         res.status(402).json({ ok: false, error: 'Malipo ya Selcom bado hayajakamilika.' });
@@ -1335,14 +1345,14 @@ export async function handleDbMemberActivate(req, res) {
       }
     } else {
       const tillRecords = await listTillSmsRecordsAsync();
-      const matchedTill = tillRecords.find(
-        (r) =>
-          !r?.isSimulation &&
-          r?.parsed?.isIncomingPayment === true &&
-          r?.status === 'claimed' &&
-          String(r?.claimedOrderId || '').toUpperCase() === orderId.toUpperCase() &&
-          String(r?.claimedByUsername || '').toLowerCase() === String(current.username).toLowerCase(),
-      );
+      const matchedTill = tillRecords.find((r) => {
+        if (r?.isSimulation || r?.status !== 'claimed') return false;
+        if (String(r?.claimedOrderId || '').toUpperCase() !== orderId.toUpperCase()) return false;
+        if (String(r?.claimedByUsername || '').toLowerCase() !== String(current.username).toLowerCase()) {
+          return false;
+        }
+        return true;
+      });
       if (!matchedTill) {
         res.status(402).json({
           ok: false,
@@ -1350,7 +1360,25 @@ export async function handleDbMemberActivate(req, res) {
         });
         return;
       }
-      const tillAmount = Number(matchedTill?.parsed?.amount ?? 0);
+      const effectiveParsed = getEffectiveParsed(matchedTill);
+      if (
+        isPushChannelSmsText(matchedTill?.rawMessage) ||
+        effectiveParsed?.channel === 'selcom_push_auto'
+      ) {
+        res.status(403).json({
+          ok: false,
+          error: 'Muamala huu ni wa USSD PIN Push (DREAMNET STORE 1 · Till 61234721) na hauwezi kutumika tena kwenye Lipa Namba 61251618.',
+        });
+        return;
+      }
+      if (effectiveParsed?.isIncomingPayment !== true) {
+        res.status(402).json({
+          ok: false,
+          error: 'SMS hii haikuthibitishwa kama malipo halali ya Lipa Namba 61251618.',
+        });
+        return;
+      }
+      const tillAmount = Number(effectiveParsed?.amount ?? 0);
       if (!Number.isFinite(tillAmount) || tillAmount < PACKAGE_PRICES[targetPkg]) {
         res.status(402).json({
           ok: false,
@@ -1414,6 +1442,13 @@ export async function handleDbMemberActivate(req, res) {
     }
 
     const createdCommissions = await issueUplineCommissions(sql, updated[0], targetPkg, orderId);
+    if (orderId.startsWith('AC')) {
+      await updateSelcomOrderStatusAsync({
+        orderId,
+        paymentStatus: 'COMPLETED',
+        activatedByUsername: String(updated[0]?.username || current.username),
+      });
+    }
     res.status(200).json({
       ok: true,
       profile: sanitizeUserRow(updated[0]),

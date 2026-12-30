@@ -10,6 +10,7 @@ import {
   PACKAGE_PRICES,
   readJsonBody,
   resolvePublicHttpsOrigin,
+  updateSelcomOrderStatusAsync,
 } from './_selcom.js';
 
 export async function handleSelcomStatus(req, res) {
@@ -88,6 +89,10 @@ export async function handleSelcomCheckout(req, res) {
       return;
     }
 
+    const uid = typeof body?.uid === 'string' ? body.uid.trim().slice(0, 128) : null;
+    const username =
+      typeof body?.username === 'string' ? body.username.trim().toLowerCase().slice(0, 32) : null;
+
     const checkoutResult = await executeSelcomCheckoutPush({
       creds,
       fullName,
@@ -95,6 +100,9 @@ export async function handleSelcomCheckout(req, res) {
       amount,
       publicOrigin: resolvePublicHttpsOrigin(req),
       orderPrefix: 'AC',
+      uid,
+      username,
+      packageId,
     });
 
     if (!checkoutResult.ok) {
@@ -164,6 +172,17 @@ export async function handleSelcomOrderStatus(req, res) {
       return;
     }
 
+    if (orderId.startsWith('AC') && (statusCheck.paymentStatus || statusCheck.reference || statusCheck.transId)) {
+      await updateSelcomOrderStatusAsync({
+        orderId,
+        paymentStatus: statusCheck.paymentStatus,
+        reference: statusCheck.reference,
+        transId: statusCheck.transId,
+        channel: statusCheck.channel,
+        amount: statusCheck.amount,
+      });
+    }
+
     res.status(200).json({
       orderId,
       status: statusCheck.paymentStatus || 'PENDING',
@@ -185,7 +204,17 @@ export async function handleSelcomWebhook(req, res) {
     const orderId = typeof body?.order_id === 'string' ? body.order_id.trim() : '';
     const creds = getSelcomCredentials();
     if (orderId && /^[A-Za-z0-9_-]{6,64}$/.test(orderId) && creds) {
-      await fetchSelcomOrderStatus(creds, orderId);
+      const checked = await fetchSelcomOrderStatus(creds, orderId);
+      if (checked?.ok && orderId.startsWith('AC')) {
+        await updateSelcomOrderStatusAsync({
+          orderId,
+          paymentStatus: checked.paymentStatus,
+          reference: checked.reference,
+          transId: checked.transId,
+          channel: checked.channel,
+          amount: checked.amount,
+        });
+      }
     }
   } catch {
     // Acknowledge receipt safely

@@ -9,6 +9,7 @@ import {
   handleAdminNuntioTest,
   handleAdminOverview,
   handleAdminSelcomCheck,
+  handleAdminSelcomLookup,
   handleAdminSelcomTestPush,
   handleAdminSetup,
   handleAdminStatus,
@@ -83,6 +84,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await handleAdminNuntioTest(req, res);
       case 'selcom-check':
         return await handleAdminSelcomCheck(req, res);
+      case 'selcom-lookup':
+        return await handleAdminSelcomLookup(req, res);
       case 'selcom-test-push':
         return await handleAdminSelcomTestPush(req, res);
       case 'till-sms':
