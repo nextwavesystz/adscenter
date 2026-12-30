@@ -805,6 +805,59 @@ export function AdminPage({
   const [selcomTestPhone, setSelcomTestPhone] = useState('');
   const [selcomTestLoading, setSelcomTestLoading] = useState(false);
   const [selcomTestResult, setSelcomTestResult] = useState<SelcomCheckoutDiagnostic | null>(null);
+  const [autoLookupQuery, setAutoLookupQuery] = useState('');
+  const [autoLookupLoading, setAutoLookupLoading] = useState(false);
+  const [autoLookupError, setAutoLookupError] = useState<string | null>(null);
+  const [autoLookupResult, setAutoLookupResult] = useState<{
+    ok: boolean;
+    query: string;
+    liveSelcom?: {
+      orderId: string;
+      ok: boolean;
+      paymentStatus: string | null;
+      amount?: number | null;
+      reference?: string | null;
+      transId?: string | null;
+      channel?: string | null;
+      msisdn?: string | null;
+      creationDate?: string | null;
+      message?: string | null;
+    } | null;
+    orders?: Array<{
+      orderId: string;
+      transId: string | null;
+      reference: string | null;
+      username: string | null;
+      fullName: string | null;
+      msisdn: string | null;
+      packageId: string | null;
+      amount: number | null;
+      channel: string | null;
+      paymentStatus: string;
+      activatedByUsername: string | null;
+      createdAt: string;
+    }>;
+    usedLocks?: Array<{
+      orderId: string;
+      ownerUid: string;
+      packageId: string;
+      usedAt: string;
+      username: string | null;
+      fullName: string | null;
+      phone: string | null;
+      activationStatus: string | null;
+    }>;
+    users?: Array<{
+      uid: string;
+      username: string;
+      fullName: string;
+      phone: string;
+      packageId: string;
+      activationStatus: string;
+      lastOrderId: string | null;
+      activatedAt: string | null;
+    }>;
+  } | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
   const [diagResult, setDiagResult] = useState<SelcomDiagnosticResult | null>(null);
 
@@ -2511,6 +2564,42 @@ export function AdminPage({
       pushToast('err', 'Hitilafu ya mtandao wakati wa kujaribu Selcom PIN Push.');
     } finally {
       setSelcomTestLoading(false);
+    }
+  };
+
+  const handleRunAutoOrderLookup = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!adminToken) return;
+    const q = autoLookupQuery.trim();
+    if (q.length < 3) {
+      setAutoLookupError('Andika angalau herufi/namba 3 (Order AC..., Ref, TransID, @username, au simu).');
+      return;
+    }
+    setAutoLookupLoading(true);
+    setAutoLookupError(null);
+    try {
+      const res = await fetch('/api/admin/selcom-lookup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ query: q }),
+      });
+      const data = (await res.json().catch(() => ({}))) as NonNullable<typeof autoLookupResult> & {
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setAutoLookupResult(null);
+        setAutoLookupError(data.error || 'Imeshindwa kukagua muamala wa automatic.');
+        return;
+      }
+      setAutoLookupResult(data);
+    } catch {
+      setAutoLookupResult(null);
+      setAutoLookupError('Hitilafu ya mtandao wakati wa kukagua oda ya automatic.');
+    } finally {
+      setAutoLookupLoading(false);
     }
   };
 
@@ -7087,6 +7176,202 @@ export function AdminPage({
                 </div>
               );
             })()}
+
+            {/* Dedicated Automatic USSD Push (DREAMNET STORE 1 · Till 61234721) Transaction Checker */}
+            <div className="mt-4 space-y-2.5 rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5">
+              <div>
+                <p className="text-xs font-bold text-white">
+                  Kagua Miamala ya Automatic (DREAMNET STORE 1 · Till 61234721)
+                </p>
+                <p className="mt-0.5 text-[11px] text-sky-200/85">
+                  Tafuta <span className="font-mono">Order AC...</span>, <span className="font-mono">Ref</span>,{' '}
+                  <span className="font-mono">TransID</span>, simu, au <span className="font-mono">@username</span> kuona
+                  kama muamala umelipwa na umewasha akaunti ipi.
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => void handleRunAutoOrderLookup(e)}
+                className="flex flex-col gap-2 sm:flex-row"
+              >
+                <div className="relative min-w-0 flex-1">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-sky-300/60"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={autoLookupQuery}
+                    onChange={(e) => {
+                      setAutoLookupQuery(e.target.value);
+                      if (!e.target.value.trim()) {
+                        setAutoLookupResult(null);
+                        setAutoLookupError(null);
+                      }
+                    }}
+                    placeholder="Mfano: AC1767..., Ref 2041870810, DLUAW49IVA, @username, 07..."
+                    className="min-h-10 w-full rounded-xl border border-[#2A539B] bg-[#050E1F] py-2 pr-8 pl-9 font-mono text-xs text-white outline-none placeholder:text-sky-200/45 focus:border-[#3B82F6] focus:ring-2 focus:ring-blue-500/25"
+                  />
+                  {autoLookupQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoLookupQuery('');
+                        setAutoLookupResult(null);
+                        setAutoLookupError(null);
+                      }}
+                      aria-label="Futa utafutaji wa automatic"
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-sky-300/70 hover:bg-white/10 hover:text-white"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <OneUITabButton
+                  pressScale={0.935}
+                  swellScale={1.045}
+                  type="submit"
+                  disabled={autoLookupLoading || autoLookupQuery.trim().length < 3}
+                  className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-purple-600 px-4 text-xs font-extrabold text-white shadow-md shadow-purple-900/40 transition-colors hover:bg-purple-500 disabled:opacity-50"
+                >
+                  {autoLookupLoading ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Search className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>Kagua Automatic</span>
+                </OneUITabButton>
+              </form>
+
+              {autoLookupError && (
+                <div className="rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-[11px] font-semibold text-rose-100">
+                  {autoLookupError}
+                </div>
+              )}
+
+              {autoLookupResult && (
+                <div className="space-y-2 rounded-xl border border-purple-400/30 bg-[#050E1F]/90 p-3 text-[11px] text-sky-100">
+                  {autoLookupResult.liveSelcom && (
+                    <div className="rounded-lg border border-white/10 bg-white/5 p-2.5 font-mono text-[10px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-white">
+                          Selcom Live: {autoLookupResult.liveSelcom.orderId}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-extrabold ${
+                            ['COMPLETED', 'PAID', 'SUCCESS'].includes(
+                              String(autoLookupResult.liveSelcom.paymentStatus || '').toUpperCase(),
+                            )
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {autoLookupResult.liveSelcom.paymentStatus ||
+                            autoLookupResult.liveSelcom.message ||
+                            'HAIPATIKANI'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sky-200/80">
+                        {autoLookupResult.liveSelcom.amount
+                          ? `${formatTsh(autoLookupResult.liveSelcom.amount)} · `
+                          : ''}
+                        {autoLookupResult.liveSelcom.reference
+                          ? `Ref: ${autoLookupResult.liveSelcom.reference} · `
+                          : ''}
+                        {autoLookupResult.liveSelcom.transId
+                          ? `TID: ${autoLookupResult.liveSelcom.transId} · `
+                          : ''}
+                        {autoLookupResult.liveSelcom.channel || ''}
+                      </p>
+                    </div>
+                  )}
+
+                  {(autoLookupResult.usedLocks?.length ?? 0) > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-extrabold text-emerald-300">
+                        Imefungwa kwenye akaunti (used_orders):
+                      </p>
+                      {autoLookupResult.usedLocks?.map((lock) => (
+                        <div
+                          key={lock.orderId}
+                          className="rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1.5 font-mono text-[10px] text-emerald-100"
+                        >
+                          <strong className="text-white">{lock.orderId}</strong> &rarr;{' '}
+                          <strong className="text-emerald-300">
+                            @{lock.username || lock.ownerUid.slice(0, 8)}
+                          </strong>{' '}
+                          {lock.fullName ? `(${lock.fullName})` : ''} · {lock.packageId.toUpperCase()} ·{' '}
+                          {lock.activationStatus || 'unknown'}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {(autoLookupResult.orders?.length ?? 0) > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-extrabold text-purple-300">
+                        Historia ya oda za Automatic:
+                      </p>
+                      {autoLookupResult.orders?.slice(0, 6).map((ord) => (
+                        <div
+                          key={ord.orderId}
+                          className="rounded-lg border border-purple-400/20 bg-purple-500/10 px-2.5 py-1.5 font-mono text-[10px]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <strong className="text-white">{ord.orderId}</strong>
+                            <span className="font-bold text-purple-200">{ord.paymentStatus}</span>
+                          </div>
+                          <p className="mt-0.5 text-sky-200/80">
+                            @{ord.activatedByUsername || ord.username || '-'} ·{' '}
+                            {ord.amount ? formatTsh(ord.amount) : '-'} ·{' '}
+                            {ord.reference ? `Ref: ${ord.reference} · ` : ''}
+                            {ord.msisdn || ''}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {(autoLookupResult.users?.length ?? 0) > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-extrabold text-sky-300">
+                        Akaunti zilizopatikana:
+                      </p>
+                      {autoLookupResult.users?.slice(0, 6).map((u) => (
+                        <div
+                          key={u.uid}
+                          className="rounded-lg border border-sky-400/20 bg-sky-500/10 px-2.5 py-1.5 font-mono text-[10px]"
+                        >
+                          <strong className="text-white">@{u.username}</strong> ({u.fullName}) ·{' '}
+                          <span
+                            className={
+                              u.activationStatus === 'active'
+                                ? 'font-bold text-emerald-300'
+                                : 'font-bold text-amber-300'
+                            }
+                          >
+                            {u.activationStatus.toUpperCase()}
+                          </span>{' '}
+                          · {u.packageId.toUpperCase()}
+                          {u.lastOrderId ? ` · Order: ${u.lastOrderId}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {!autoLookupResult.liveSelcom &&
+                    (autoLookupResult.usedLocks?.length ?? 0) === 0 &&
+                    (autoLookupResult.orders?.length ?? 0) === 0 &&
+                    (autoLookupResult.users?.length ?? 0) === 0 && (
+                      <p className="text-[10px] text-amber-200">
+                        Hakuna muamala wa automatic uliopatikana kwa &ldquo;{autoLookupResult.query}&rdquo;.
+                        Kwa miamala ya zamani kabla ya leo, tafuta kwa <strong>Order ID (AC...)</strong> au{' '}
+                        <strong>@username</strong>.
+                      </p>
+                    )}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs lg:col-span-5">
