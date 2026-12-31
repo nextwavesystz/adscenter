@@ -383,7 +383,14 @@ export async function listRecentSelcomOrdersAsync(limit = 40) {
       `SELECT order_id, trans_id, selcom_reference, uid, username, full_name, msisdn,
               package_id, amount, channel, payment_status, activated_by_username, created_at, updated_at
        FROM selcom_orders
-       ORDER BY updated_at DESC
+       WHERE order_id LIKE 'AC%'
+       ORDER BY
+         CASE
+           WHEN UPPER(payment_status) IN ('COMPLETED','PAID','SUCCESS') THEN 0
+           WHEN UPPER(payment_status) = 'PENDING' THEN 1
+           ELSE 2
+         END,
+         updated_at DESC
        LIMIT $1`,
       [safeLimit],
     );
@@ -430,15 +437,24 @@ export async function searchSelcomOrdersAsync(rawQuery) {
       `SELECT order_id, trans_id, selcom_reference, uid, username, full_name, msisdn,
               package_id, amount, channel, payment_status, activated_by_username, created_at, updated_at
        FROM selcom_orders
-       WHERE order_id ILIKE $1 ESCAPE '\\'
-          OR COALESCE(trans_id, '') ILIKE $1 ESCAPE '\\'
-          OR COALESCE(selcom_reference, '') ILIKE $1 ESCAPE '\\'
-          OR COALESCE(username, '') ILIKE $1 ESCAPE '\\'
-          OR COALESCE(activated_by_username, '') ILIKE $1 ESCAPE '\\'
-          OR COALESCE(full_name, '') ILIKE $1 ESCAPE '\\'
-          OR ($2::text IS NOT NULL AND COALESCE(msisdn, '') LIKE $2)
-          OR REPLACE(UPPER(COALESCE(trans_id, '')), '-', '') LIKE $3
-       ORDER BY updated_at DESC
+       WHERE order_id NOT LIKE 'ADMINTST%'
+         AND (
+           order_id ILIKE $1 ESCAPE '\\'
+           OR COALESCE(trans_id, '') ILIKE $1 ESCAPE '\\'
+           OR COALESCE(selcom_reference, '') ILIKE $1 ESCAPE '\\'
+           OR COALESCE(username, '') ILIKE $1 ESCAPE '\\'
+           OR COALESCE(activated_by_username, '') ILIKE $1 ESCAPE '\\'
+           OR COALESCE(full_name, '') ILIKE $1 ESCAPE '\\'
+           OR ($2::text IS NOT NULL AND COALESCE(msisdn, '') LIKE $2)
+           OR REPLACE(UPPER(COALESCE(trans_id, '')), '-', '') LIKE $3
+         )
+       ORDER BY
+         CASE
+           WHEN UPPER(payment_status) IN ('COMPLETED','PAID','SUCCESS') THEN 0
+           WHEN UPPER(payment_status) = 'PENDING' THEN 1
+           ELSE 2
+         END,
+         updated_at DESC
        LIMIT 20`,
       [pattern, phonePattern, cleanPattern],
     );

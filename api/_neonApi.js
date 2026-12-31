@@ -788,10 +788,72 @@ export async function handleDbMemberProfile(req, res) {
 
   if (req.method === 'GET') {
     try {
-      const userRows = await sql.query(`SELECT * FROM users WHERE uid = $1 LIMIT 1`, [session.uid]);
+      let userRows = await sql.query(`SELECT * FROM users WHERE uid = $1 LIMIT 1`, [session.uid]);
       if (!userRows[0]) {
         res.status(404).json({ ok: false, error: 'Akaunti haikupatikana.' });
         return;
+      }
+
+      // Auto-reconcile if member paid an AC... USSD Push order and closed the tab before activation completed
+      if (userRows[0].activation_status !== 'active') {
+        const creds = getSelcomCredentials();
+        if (creds) {
+          const candidateRows = await sql
+            .query(
+              `SELECT order_id, payment_status
+               FROM selcom_orders
+               WHERE order_id LIKE 'AC%'
+                 AND (uid = $1 OR LOWER(COALESCE(username, '')) = LOWER($2))
+               ORDER BY
+                 CASE
+                   WHEN UPPER(payment_status) IN ('COMPLETED','PAID','SUCCESS') THEN 0
+                   WHEN UPPER(payment_status) = 'PENDING' THEN 1
+                   ELSE 2
+                 END,
+                 updated_at DESC
+               LIMIT 3`,
+              [session.uid, String(userRows[0].username || '')],
+            )
+            .catch(() => []);
+          const lastOrd = String(userRows[0].last_order_id || '').trim().toUpperCase();
+          const idsToCheck = Array.from(
+            new Set([
+              ...candidateRows.map((r) => String(r.order_id || '').trim().toUpperCase()),
+              ...(/^AC[0-9]{10,16}[A-F0-9]{4,8}$/.test(lastOrd) ? [lastOrd] : []),
+            ]),
+          ).slice(0, 3);
+          for (const checkId of idsToCheck) {
+            try {
+              const sc = await fetchSelcomOrderStatus(creds, checkId);
+              const scSt = String(sc?.paymentStatus || '').toUpperCase();
+              if (sc?.ok) {
+                await updateSelcomOrderStatusAsync({
+                  orderId: checkId,
+                  paymentStatus: sc.paymentStatus,
+                  reference: sc.reference,
+                  transId: sc.transId,
+                  channel: sc.channel,
+                  amount: sc.amount,
+                });
+              }
+              if (sc?.ok && ['COMPLETED', 'PAID', 'SUCCESS'].includes(scSt)) {
+                const act = await autoActivateSelcomOrderInNeonAsync({
+                  orderId: checkId,
+                  paidAmount: sc.amount ?? null,
+                  reference: sc.reference,
+                  transId: sc.transId,
+                  channel: sc.channel,
+                });
+                if (act?.activated) {
+                  userRows = await sql.query(`SELECT * FROM users WHERE uid = $1 LIMIT 1`, [session.uid]);
+                  break;
+                }
+              }
+            } catch {
+              // Non-fatal background check
+            }
+          }
+        }
       }
       const [commRows, wdRows, teamRows] = await Promise.all([
         sql.query(
@@ -1676,6 +1738,31 @@ export async function handleDbAdminActivate(req, res) {
       (isAlreadyActive && !isDowngrade
         ? `ADMIN_UPG_${Date.now().toString().slice(-8)}`
         : current.last_order_id || `ADMIN_${Date.now().toString().slice(-8)}`);
+
+    if (overrideOrderId && /^AC[0-9]{10,16}[A-F0-9]{4,8}$/i.test(overrideOrderId)) {
+      const creds = getSelcomCredentials();
+      if (!creds) {
+        res.status(503).json({ ok: false, error: 'Imeshindwa kuthibitisha oda ya automatic kwa sasa.' });
+        return;
+      }
+      const check = await fetchSelcomOrderStatus(creds, overrideOrderId.toUpperCase());
+      const st = String(check?.paymentStatus || '').toUpperCase();
+      if (!check?.ok || !['COMPLETED', 'PAID', 'SUCCESS'].includes(st)) {
+        res.status(402).json({
+          ok: false,
+          error: `Oda "${overrideOrderId}" haijathibitishwa kama IMELIPWA kwenye mtandao (${st || 'PENDING'}). Haiwezi kuwashwa kwa mkono.`,
+        });
+        return;
+      }
+      const paidAmt = Number(check?.amount ?? 0);
+      if (paidAmt > 0 && paidAmt < PACKAGE_PRICES[targetPkg]) {
+        res.status(402).json({
+          ok: false,
+          error: `Kiasi kilicholipwa (${paidAmt}) hakitoshi kifurushi cha ${targetPkg.toUpperCase()}.`,
+        });
+        return;
+      }
+    }
 
     if (!isDowngrade) {
       const existingOrder = await sql.query(

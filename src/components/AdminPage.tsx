@@ -808,7 +808,7 @@ export function AdminPage({
   const [nuntioTestLoading, setNuntioTestLoading] = useState(false);
   const [nuntioTestResult, setNuntioTestResult] = useState<NuntioStatusEntry | null>(null);
   const [serverOrders, setServerOrders] = useState<AdminOrderRow[]>([]);
-  const [serverOrderFilter, setServerOrderFilter] = useState<'all' | 'completed' | 'pending' | 'failed'>('all');
+  const [serverOrderFilter, setServerOrderFilter] = useState<'all' | 'completed' | 'pending'>('all');
   const [lastSelcomStatus, setLastSelcomStatus] = useState<SelcomCheckoutDiagnostic | null>(null);
   const [selcomTestPhone, setSelcomTestPhone] = useState('');
   const [selcomTestLoading, setSelcomTestLoading] = useState(false);
@@ -826,6 +826,15 @@ export function AdminPage({
       packageId: string | null;
       amount: number | null;
       status: string | null;
+      reference?: string | null;
+      transId?: string | null;
+      channel?: string | null;
+      autoActivatedNow?: boolean;
+      cancelledAttempts?: number;
+      sharedPhoneAccounts?: Array<{
+        username: string;
+        activationStatus: string;
+      }>;
     } | null;
     liveSelcom?: {
       orderId: string;
@@ -2613,6 +2622,13 @@ export function AdminPage({
         return;
       }
       setAutoLookupResult(data);
+      if (data.verdict?.autoActivatedNow) {
+        pushToast(
+          'ok',
+          `Akaunti ya @${data.verdict.ownerUsername || 'mteja'} imewashwa moja kwa moja baada ya uthibitisho wa malipo.`,
+        );
+        void fetchOverview(adminToken);
+      }
     } catch {
       setAutoLookupResult(null);
       setAutoLookupError('Hitilafu ya mtandao wakati wa kukagua oda ya automatic.');
@@ -7199,12 +7215,11 @@ export function AdminPage({
             <div className="mt-4 min-w-0 max-w-full space-y-2.5 overflow-hidden rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5">
               <div className="min-w-0">
                 <p className="break-words text-xs font-bold leading-snug text-white">
-                  Kagua Miamala ya Automatic (DREAMNET STORE 1 · Till 61234721)
+                  Kagua Automatic (DREAMNET STORE 1 · Till 61234721)
                 </p>
                 <p className="mt-0.5 break-words text-[11px] leading-snug text-sky-200/85">
-                  Tafuta <span className="font-mono">Order AC...</span>, <span className="font-mono">Ref</span>,{' '}
-                  <span className="font-mono">TransID</span>, simu, au <span className="font-mono">@username</span> kuona
-                  kama muamala umelipwa na umewasha akaunti ipi.
+                  Ingiza <span className="font-mono">@username</span>, simu, <span className="font-mono">Ref</span>, au{' '}
+                  <span className="font-mono">Order AC...</span> kuona hali halisi ya malipo.
                 </p>
               </div>
 
@@ -7227,7 +7242,7 @@ export function AdminPage({
                         setAutoLookupError(null);
                       }
                     }}
-                    placeholder="Mfano: AC1767..., Ref 2041870810, DLUAW49IVA, @username, 07..."
+                    placeholder="@username, simu, Ref, au Order AC..."
                     className="min-h-10 w-full rounded-xl border border-[#2A539B] bg-[#050E1F] py-2 pr-8 pl-9 font-mono text-xs text-white outline-none placeholder:text-sky-200/45 focus:border-[#3B82F6] focus:ring-2 focus:ring-blue-500/25"
                   />
                   {autoLookupQuery && (
@@ -7257,7 +7272,7 @@ export function AdminPage({
                   ) : (
                     <Search className="size-3.5" aria-hidden="true" />
                   )}
-                  <span>Kagua Automatic</span>
+                  <span>Kagua</span>
                 </OneUITabButton>
               </form>
 
@@ -7268,242 +7283,132 @@ export function AdminPage({
               )}
 
               {autoLookupResult && (() => {
-                const v = autoLookupResult.verdict;
-                const ownerUsers = (autoLookupResult.users ?? []).filter(
-                  (u) => u.matchSource === 'order_owner',
-                );
-                const phoneUsers = (autoLookupResult.users ?? []).filter(
-                  (u) => u.matchSource !== 'order_owner',
-                );
-                const stuckTargetMember = (() => {
-                  if (v?.kind !== 'paid_stuck' || !v.ownerUsername) return null;
-                  const targetLower = v.ownerUsername.toLowerCase();
-                  return (
-                    members.find((m) => m.username.toLowerCase() === targetLower) ?? null
-                  );
-                })();
-                const stuckPkg: PackageId =
-                  v?.packageId === 'vip'
-                    ? 'vip'
-                    : v?.packageId === 'pro'
-                      ? 'pro'
-                      : stuckTargetMember?.packageId ?? 'starter';
+                const v = autoLookupResult.verdict ?? {
+                  kind: 'not_found' as const,
+                  orderId: null,
+                  ownerUsername: null,
+                  packageId: null,
+                  amount: null,
+                  status: null,
+                };
+                const details = [
+                  v.orderId ? `Order: ${v.orderId}` : null,
+                  v.amount ? formatTsh(v.amount) : null,
+                  v.packageId ? v.packageId.toUpperCase() : null,
+                  v.reference ? `Ref: ${v.reference}` : null,
+                  v.transId ? `TID: ${v.transId}` : null,
+                  v.channel || null,
+                ].filter(Boolean);
+                const sharedAccounts = v.sharedPhoneAccounts ?? [];
+                const cancelledAttempts = v.cancelledAttempts ?? 0;
 
                 return (
-                  <div className="space-y-2.5 rounded-xl border border-purple-400/30 bg-[#050E1F]/90 p-3 text-[11px] text-sky-100">
-                    {/* Crystal-clear Verdict Banner (mirrors Lipa Namba SMS checker) */}
-                    {v && (
-                      <div
-                        className={`rounded-xl border p-2.5 text-[11px] leading-relaxed ${
-                          v.kind === 'activated'
-                            ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
-                            : v.kind === 'paid_stuck'
-                              ? 'border-amber-400/50 bg-amber-500/20 text-amber-100'
-                              : v.kind === 'pending'
-                                ? 'border-sky-400/35 bg-sky-500/15 text-sky-100'
-                                : 'border-rose-400/40 bg-rose-500/15 text-rose-100'
-                        }`}
-                      >
-                        {v.kind === 'activated' ? (
-                          <>
-                            <p className="font-extrabold text-emerald-200">
-                              IMETUMIKA: @{v.ownerUsername || '-'} (Active)
-                            </p>
-                            <p className="mt-0.5 font-mono text-[10px] text-emerald-100/90">
-                              {v.orderId ? `Order: ${v.orderId}` : ''}
-                              {v.amount ? ` · ${formatTsh(v.amount)}` : ''}
-                              {v.packageId ? ` · ${v.packageId.toUpperCase()}` : ''}
-                            </p>
-                            <p className="mt-1 text-[10px] font-semibold text-emerald-200/90">
-                              Muamala huu tayari ulishatumika — USII-ACTIVATE tena kwenye akaunti nyingine!
-                            </p>
-                          </>
-                        ) : v.kind === 'paid_stuck' ? (
-                          <>
-                            <p className="font-extrabold text-amber-200">
-                              IMELIPWA LAKINI HAIJAWASHA — IMENASA!
-                            </p>
-                            <p className="mt-0.5 font-mono text-[10px] text-amber-100/90">
-                              {v.orderId ? `Order: ${v.orderId}` : ''}
-                              {v.ownerUsername ? ` · @${v.ownerUsername}` : ''}
-                              {v.amount ? ` · ${formatTsh(v.amount)}` : ''}
-                            </p>
-                            <p className="mt-1 text-[10px] text-amber-100/95">
-                              Pesa imethibitishwa imeingia lakini akaunti ya{' '}
-                              <strong>@{v.ownerUsername || 'mteja'}</strong> haijafunguka bado.
-                            </p>
-                            {stuckTargetMember && v.orderId && (
-                              <button
-                                type="button"
-                                disabled={actionBusyKey === `member-${stuckTargetMember.uid}-${stuckPkg}`}
-                                onClick={() => {
-                                  void (async () => {
-                                    const ok = await handleAdminActivateOrUpgrade(
-                                      stuckTargetMember,
-                                      stuckPkg,
-                                      v.orderId || undefined,
-                                    );
-                                    if (ok) {
-                                      void handleRunAutoOrderLookup(undefined, v.orderId || autoLookupQuery);
-                                    }
-                                  })();
-                                }}
-                                className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-[#0A192F] shadow-sm transition hover:bg-amber-400 disabled:opacity-60"
-                              >
-                                <CheckCircle2 className="size-3.5" aria-hidden="true" />
-                                <span>
-                                  {actionBusyKey === `member-${stuckTargetMember.uid}-${stuckPkg}`
-                                    ? 'Inamwasha...'
-                                    : `Washa @${stuckTargetMember.username} (${stuckPkg.toUpperCase()}) Sasa`}
-                                </span>
-                              </button>
-                            )}
-                          </>
-                        ) : v.kind === 'pending' ? (
-                          <>
-                            <p className="font-extrabold text-sky-200">
-                              INASUBIRI PIN ({v.status || 'PENDING'})
-                            </p>
-                            <p className="mt-0.5 text-[10px] text-sky-100/90">
-                              Oda hii bado haijalipwa kwenye mtandao. Mteja hajakamilisha kuweka PIN.
-                            </p>
-                          </>
-                        ) : v.kind === 'failed' ? (
-                          <>
-                            <p className="font-extrabold text-rose-200">
-                              HAIJALIPWA / IMEGHAIRIWA ({v.status || 'FAILED'})
-                            </p>
-                            <p className="mt-0.5 text-[10px] text-rose-100/90">
-                              Muamala huu haukukamilika — hakuna pesa iliyokatwa kwa oda hii.
-                            </p>
-                          </>
-                        ) : (
-                          <>
-                            <p className="font-extrabold text-rose-200">
-                              HAIJAPATIKANA KWENYE AUTOMATIC
-                            </p>
-                            <p className="mt-0.5 text-[10px] text-rose-100/90">
-                              Hakuna oda ya automatic inayolingana na &ldquo;{autoLookupResult.query}&rdquo;.
-                              Kwa miamala ya zamani, tafuta kwa <strong>Order ID (AC...)</strong> au{' '}
-                              <strong>@username</strong>.
-                            </p>
-                          </>
+                  <div
+                    className={`min-w-0 max-w-full rounded-xl border p-3 text-[11px] leading-relaxed ${
+                      v.kind === 'activated'
+                        ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
+                        : v.kind === 'paid_stuck'
+                          ? 'border-amber-400/45 bg-amber-500/15 text-amber-100'
+                          : v.kind === 'pending'
+                            ? 'border-sky-400/35 bg-sky-500/15 text-sky-100'
+                            : 'border-rose-400/40 bg-rose-500/15 text-rose-100'
+                    }`}
+                  >
+                    {v.kind === 'activated' ? (
+                      <>
+                        <p className="break-words text-xs font-extrabold text-emerald-200">
+                          IMELIPWA &amp; IMEWASHA: @{v.ownerUsername || '-'}
+                        </p>
+                        {v.autoActivatedNow && (
+                          <p className="mt-0.5 text-[10px] font-bold text-emerald-300">
+                            Imewashwa moja kwa moja sasa hivi!
+                          </p>
                         )}
-                      </div>
+                        {details.length > 0 && (
+                          <p className="mt-1 break-words font-mono text-[10px] text-emerald-100/90">
+                            {details.join(' · ')}
+                          </p>
+                        )}
+                        <p className="mt-1 text-[10px] font-semibold text-emerald-200/90">
+                          Tayari imetumika — usiiwashe tena!
+                        </p>
+                      </>
+                    ) : v.kind === 'paid_stuck' ? (
+                      <>
+                        <p className="break-words text-xs font-extrabold text-amber-200">
+                          IMELIPWA — INASUBIRI KUFUNGUKA
+                        </p>
+                        {(v.ownerUsername || details.length > 0) && (
+                          <p className="mt-1 break-words font-mono text-[10px] text-amber-100/90">
+                            {[v.ownerUsername ? `@${v.ownerUsername}` : null, ...details]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                        <p className="mt-1 text-[10px] text-amber-100/95">
+                          Mfumo unathibitisha na kufungua moja kwa moja; hakikisha akaunti ya mteja inalingana na oda hii.
+                        </p>
+                      </>
+                    ) : v.kind === 'pending' ? (
+                      <>
+                        <p className="break-words text-xs font-extrabold text-sky-200">
+                          INASUBIRI PIN
+                        </p>
+                        {(v.ownerUsername || details.length > 0) && (
+                          <p className="mt-1 break-words font-mono text-[10px] text-sky-100/85">
+                            {[v.ownerUsername ? `@${v.ownerUsername}` : null, ...details]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                        <p className="mt-1 text-[10px] text-sky-100/90">
+                          Mteja hajakamilisha kuweka PIN kwenye simu.
+                        </p>
+                      </>
+                    ) : v.kind === 'failed' ? (
+                      <>
+                        <p className="break-words text-xs font-extrabold text-rose-200">
+                          HAIJALIPWA / IMEGHAIRIWA
+                        </p>
+                        {(v.ownerUsername || details.length > 0) && (
+                          <p className="mt-1 break-words font-mono text-[10px] text-rose-100/85">
+                            {[v.ownerUsername ? `@${v.ownerUsername}` : null, ...details]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                        <p className="mt-1 text-[10px] text-rose-100/90">
+                          Hakuna malipo yaliyokamilika kwa utafutaji huu.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="break-words text-xs font-extrabold text-rose-200">
+                          HAIJAPATIKANA
+                        </p>
+                        <p className="mt-1 break-words text-[10px] text-rose-100/90">
+                          Hakuna oda ya automatic inayolingana na &ldquo;{autoLookupResult.query}&rdquo;.
+                        </p>
+                      </>
                     )}
 
-                    {autoLookupResult.liveSelcom && (
-                      <div className="rounded-lg border border-white/10 bg-white/5 p-2.5 font-mono text-[10px]">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-bold text-white">
-                            Uthibitisho wa Mtandao (Live): {autoLookupResult.liveSelcom.orderId}
-                          </span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 font-extrabold ${
-                              ['COMPLETED', 'PAID', 'SUCCESS'].includes(
-                                String(autoLookupResult.liveSelcom.paymentStatus || '').toUpperCase(),
-                              )
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : 'bg-amber-500/20 text-amber-300'
-                            }`}
-                          >
-                            {autoLookupResult.liveSelcom.paymentStatus ||
-                              autoLookupResult.liveSelcom.message ||
-                              'HAIPATIKANI'}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-sky-200/80">
-                          {autoLookupResult.liveSelcom.amount
-                            ? `${formatTsh(autoLookupResult.liveSelcom.amount)} · `
-                            : ''}
-                          {autoLookupResult.liveSelcom.reference
-                            ? `Ref: ${autoLookupResult.liveSelcom.reference} · `
-                            : ''}
-                          {autoLookupResult.liveSelcom.transId
-                            ? `TID: ${autoLookupResult.liveSelcom.transId} · `
-                            : ''}
-                          {autoLookupResult.liveSelcom.channel || ''}
-                        </p>
-                      </div>
+                    {cancelledAttempts > 0 && (
+                      <p className="mt-1.5 border-t border-white/10 pt-1.5 text-[10px] text-white/80">
+                        Majaribio {cancelledAttempts} ya awali yalighairiwa, lakini malipo haya yalikamilika.
+                      </p>
                     )}
 
-                    {(autoLookupResult.orders?.length ?? 0) > 0 && (
-                      <div className="space-y-1">
-                        <p className="text-[10px] font-extrabold text-purple-300">
-                          Historia ya oda za Automatic:
-                        </p>
-                        {autoLookupResult.orders?.slice(0, 6).map((ord) => (
-                          <div
-                            key={ord.orderId}
-                            className="rounded-lg border border-purple-400/20 bg-purple-500/10 px-2.5 py-1.5 font-mono text-[10px]"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-1">
-                              <strong className="text-white">{ord.orderId}</strong>
-                              <span className="font-bold text-purple-200">{ord.paymentStatus}</span>
-                            </div>
-                            <p className="mt-0.5 text-sky-200/80">
-                              @{ord.activatedByUsername || ord.username || '-'} ·{' '}
-                              {ord.amount ? formatTsh(ord.amount) : '-'} ·{' '}
-                              {ord.reference ? `Ref: ${ord.reference} · ` : ''}
-                              {ord.msisdn || ''}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {ownerUsers.length > 0 && (
-                      <div className="space-y-1">
-                        <p className="text-[10px] font-extrabold text-emerald-300">
-                          Akaunti ya Mmiliki wa Oda:
-                        </p>
-                        {ownerUsers.slice(0, 6).map((u) => (
-                          <div
-                            key={u.uid}
-                            className="rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1.5 font-mono text-[10px]"
-                          >
-                            <strong className="text-white">@{u.username}</strong> ({u.fullName}) ·{' '}
-                            <span
-                              className={
-                                u.activationStatus === 'active'
-                                  ? 'font-bold text-emerald-300'
-                                  : 'font-bold text-amber-300'
-                              }
-                            >
-                              {u.activationStatus.toUpperCase()}
-                            </span>{' '}
-                            · {u.packageId.toUpperCase()}
-                            {u.lastOrderId ? ` · Order: ${u.lastOrderId}` : ''}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {phoneUsers.length > 0 && (
-                      <div className="space-y-1">
-                        <p className="text-[10px] font-extrabold text-sky-300">
-                          Akaunti Nyingine Inayotumia Namba Hii:
-                        </p>
-                        {phoneUsers.slice(0, 6).map((u) => (
-                          <div
-                            key={u.uid}
-                            className="rounded-lg border border-sky-400/20 bg-sky-500/10 px-2.5 py-1.5 font-mono text-[10px]"
-                          >
-                            <strong className="text-white">@{u.username}</strong> ({u.fullName}) ·{' '}
-                            <span
-                              className={
-                                u.activationStatus === 'active'
-                                  ? 'font-bold text-emerald-300'
-                                  : 'font-bold text-amber-300'
-                              }
-                            >
-                              {u.activationStatus.toUpperCase()}
-                            </span>{' '}
-                            · {u.packageId.toUpperCase()}
-                            {u.lastOrderId ? ` · Order: ${u.lastOrderId}` : ''}
-                          </div>
-                        ))}
-                      </div>
+                    {sharedAccounts.length > 0 && (
+                      <p className="mt-1.5 border-t border-white/10 pt-1.5 break-words text-[10px] text-white/80">
+                        Kumbuka: Namba hii pia ipo kwenye akaunti ya{' '}
+                        {sharedAccounts
+                          .map(
+                            (u) =>
+                              `@${u.username} (${u.activationStatus === 'active' ? 'ACTIVE' : 'BADO'})`,
+                          )
+                          .join(', ')}
+                        .
+                      </p>
                     )}
                   </div>
                 );
@@ -7538,17 +7443,13 @@ export function AdminPage({
                       id: 'pending',
                       label: `Zinasubiri (${serverOrders.filter((o) => String(o.status || '').toUpperCase() === 'PENDING').length})`,
                     },
-                    {
-                      id: 'failed',
-                      label: `Zimefeli (${serverOrders.filter((o) => !['COMPLETED', 'PAID', 'SUCCESS', 'PENDING'].includes(String(o.status || '').toUpperCase())).length})`,
-                    },
                   ] as const
                 ).map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setServerOrderFilter(tab.id)}
-                    className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
+                    className={`rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
                       serverOrderFilter === tab.id
                         ? 'bg-[#155EEF] text-white'
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -7571,7 +7472,6 @@ export function AdminPage({
                     const st = String(o.status || '').toUpperCase();
                     if (serverOrderFilter === 'completed') return ['COMPLETED', 'PAID', 'SUCCESS'].includes(st);
                     if (serverOrderFilter === 'pending') return st === 'PENDING';
-                    if (serverOrderFilter === 'failed') return !['COMPLETED', 'PAID', 'SUCCESS', 'PENDING'].includes(st);
                     return true;
                   })
                   .slice(0, 25)
@@ -7579,25 +7479,31 @@ export function AdminPage({
                     const st = String(ord.status || '').toUpperCase();
                     const isPaid = ['COMPLETED', 'PAID', 'SUCCESS'].includes(st);
                     const isPending = st === 'PENDING';
+                    const isCancelled = ['CANCELLED', 'USERCANCELLED', 'ABORTED'].includes(st);
+                    const statusLabel = isPaid
+                      ? 'IMELIPWA'
+                      : isPending
+                        ? 'INASUBIRI'
+                        : isCancelled
+                          ? 'IMEGHAIRIWA'
+                          : 'IMEFELI';
+                    const ownerHandle = ord.activatedByUsername || ord.username;
                     return (
                       <div
                         key={ord.orderId}
                         className="min-w-0 space-y-1.5 rounded-xl bg-[#F8FAFD] px-3 py-2.5 text-xs ring-1 ring-slate-200/70"
                       >
                         <div className="flex min-w-0 items-center justify-between gap-2">
-                          <p className="min-w-0 flex-1 truncate font-mono text-[11px] font-bold text-[#0A192F]">
-                            {ord.orderId}
+                          <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#0A192F]">
+                            {ownerHandle ? `@${ownerHandle}` : ord.orderId}
                           </p>
                           <p className="shrink-0 font-mono text-[11px] font-extrabold text-[#0A192F] tabular-nums">
                             {formatTsh(ord.amount)}
                           </p>
                         </div>
                         <div className="flex min-w-0 items-center justify-between gap-2">
-                          <p className="min-w-0 flex-1 truncate text-[10px] text-slate-500">
-                            {ord.activatedByUsername || ord.username
-                              ? `@${ord.activatedByUsername || ord.username} · `
-                              : ''}
-                            {formatPhone(ord.phone)} · {(ord.packageId || 'starter').toUpperCase()}
+                          <p className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-500">
+                            {ord.orderId} · {formatPhone(ord.phone)}
                           </p>
                           <div className="flex shrink-0 items-center gap-1.5">
                             <span
@@ -7609,7 +7515,7 @@ export function AdminPage({
                                     : 'bg-rose-100 text-rose-700'
                               }`}
                             >
-                              {st}
+                              {statusLabel}
                             </span>
                             <button
                               type="button"

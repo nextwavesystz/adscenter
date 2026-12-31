@@ -45,6 +45,7 @@ import {
   importNeonBatchAsync,
   initNeonSchemaAsync,
 } from './_neonDb.js';
+import { autoActivateSelcomOrderInNeonAsync } from './_neonApi.js';
 
 export async function handleAdminStatus(req, res) {
   if (req.method !== 'GET') {
@@ -684,31 +685,53 @@ export async function handleAdminSelcomLookup(req, res) {
     }
 
     const dbResult = await searchSelcomOrdersAsync(query);
-    let liveSelcom = null;
-    const directOrderCandidate = /^AC[0-9]{10,16}[A-F0-9]{4,8}$/i.test(query)
-      ? query.toUpperCase()
-      : dbResult.orders.find((o) => /^AC[0-9]{10,16}[A-F0-9]{4,8}$/i.test(o.orderId))?.orderId || null;
+    const paidStates = new Set(['COMPLETED', 'PAID', 'SUCCESS']);
+    const failedStates = new Set([
+      'CANCELLED',
+      'USERCANCELLED',
+      'ABORTED',
+      'FAILED',
+      'REJECTED',
+      'DECLINED',
+      'EXPIRED',
+      'TIMEOUT',
+    ]);
 
-    if (directOrderCandidate) {
-      const creds = getSelcomCredentials();
-      if (creds) {
+    // Always prefer a PAID/COMPLETED order over earlier CANCELLED/PENDING attempts
+    const isDirectOrderQuery = /^AC[0-9]{10,16}[A-F0-9]{4,8}$/i.test(query);
+    const paidOrderFromDb =
+      dbResult.orders.find((o) => paidStates.has(String(o.paymentStatus || '').toUpperCase())) ||
+      null;
+    const pendingOrdersFromDb = dbResult.orders.filter(
+      (o) => String(o.paymentStatus || '').toUpperCase() === 'PENDING',
+    );
+    const cancelledOrdersCount = dbResult.orders.filter((o) =>
+      failedStates.has(String(o.paymentStatus || '').toUpperCase()),
+    ).length;
+
+    const candidatesToVerify = isDirectOrderQuery
+      ? [query.toUpperCase()]
+      : paidOrderFromDb
+        ? [paidOrderFromDb.orderId]
+        : [
+            ...pendingOrdersFromDb.slice(0, 3).map((o) => o.orderId),
+            ...(!paidOrderFromDb && pendingOrdersFromDb.length === 0 && dbResult.orders[0]
+              ? [dbResult.orders[0].orderId]
+              : []),
+          ].filter((id) => /^AC[0-9]{10,16}[A-F0-9]{4,8}$/i.test(id));
+
+    let liveSelcom = null;
+    let autoActivatedNow = false;
+    const creds = getSelcomCredentials();
+
+    if (creds && candidatesToVerify.length > 0) {
+      for (const orderIdToCheck of candidatesToVerify) {
         try {
-          const check = await fetchSelcomOrderStatus(creds, directOrderCandidate);
-          liveSelcom = {
-            orderId: directOrderCandidate,
-            ok: Boolean(check.ok),
-            paymentStatus: check.paymentStatus || null,
-            amount: check.amount ?? null,
-            reference: check.reference || null,
-            transId: check.transId || null,
-            channel: check.channel || null,
-            msisdn: check.msisdn || null,
-            creationDate: check.creationDate || null,
-            message: check.message || null,
-          };
+          const check = await fetchSelcomOrderStatus(creds, orderIdToCheck);
+          const checkStatus = String(check.paymentStatus || '').toUpperCase();
           if (check.ok && (check.paymentStatus || check.reference || check.transId)) {
             await updateSelcomOrderStatusAsync({
-              orderId: directOrderCandidate,
+              orderId: orderIdToCheck,
               paymentStatus: check.paymentStatus,
               reference: check.reference,
               transId: check.transId,
@@ -716,56 +739,147 @@ export async function handleAdminSelcomLookup(req, res) {
               amount: check.amount,
             });
           }
+
+          const shouldReplaceLive =
+            !liveSelcom ||
+            paidStates.has(checkStatus) ||
+            (check.ok && !paidStates.has(String(liveSelcom.paymentStatus || '').toUpperCase()));
+          if (shouldReplaceLive) {
+            liveSelcom = {
+              orderId: orderIdToCheck,
+              ok: Boolean(check.ok),
+              paymentStatus: check.paymentStatus || null,
+              amount: check.amount ?? null,
+              reference: check.reference || null,
+              transId: check.transId || null,
+              channel: check.channel || null,
+              msisdn: check.msisdn || null,
+              creationDate: check.creationDate || null,
+              message: check.message || null,
+            };
+          }
+
+          // Server-verified automatic unlock: zero manual tampering, atomic single-use lock
+          if (check.ok && paidStates.has(checkStatus)) {
+            const act = await autoActivateSelcomOrderInNeonAsync({
+              orderId: orderIdToCheck,
+              paidAmount: check.amount ?? null,
+              reference: check.reference,
+              transId: check.transId,
+              channel: check.channel,
+            });
+            if (act?.activated) {
+              autoActivatedNow = !act.alreadyActivated;
+            }
+            break; // Stop checking once a COMPLETED payment is found!
+          }
         } catch (err) {
-          liveSelcom = {
-            orderId: directOrderCandidate,
-            ok: false,
-            paymentStatus: null,
-            message: err instanceof Error ? err.message : 'Imeshindwa kuwasiliana na Selcom.',
-          };
+          if (!liveSelcom) {
+            liveSelcom = {
+              orderId: orderIdToCheck,
+              ok: false,
+              paymentStatus: null,
+              message: err instanceof Error ? err.message : 'Imeshindwa kuwasiliana na mtandao.',
+            };
+          }
         }
       }
     }
 
-    const paidStates = new Set(['COMPLETED', 'PAID', 'SUCCESS']);
-    const failedStates = new Set(['CANCELLED', 'USERCANCELLED', 'ABORTED', 'FAILED', 'REJECTED', 'DECLINED', 'EXPIRED', 'TIMEOUT']);
     const liveStatus = String(liveSelcom?.paymentStatus || '').toUpperCase();
-    const matchedOrder = dbResult.orders[0] || null;
-    const ordStatus = liveStatus || String(matchedOrder?.paymentStatus || '').toUpperCase();
-    const lockForOrder =
-      (liveSelcom?.orderId && dbResult.usedLocks.find((l) => l.orderId.toUpperCase() === liveSelcom.orderId.toUpperCase())) ||
-      (matchedOrder && dbResult.usedLocks.find((l) => l.orderId.toUpperCase() === matchedOrder.orderId.toUpperCase())) ||
-      dbResult.usedLocks[0] ||
+    const matchedOrder =
+      (liveSelcom?.orderId &&
+        dbResult.orders.find(
+          (o) => o.orderId.toUpperCase() === liveSelcom.orderId.toUpperCase(),
+        )) ||
+      paidOrderFromDb ||
+      pendingOrdersFromDb[0] ||
+      dbResult.orders[0] ||
       null;
+    const ordStatus = paidStates.has(liveStatus)
+      ? liveStatus
+      : paidOrderFromDb
+        ? String(paidOrderFromDb.paymentStatus).toUpperCase()
+        : liveStatus || String(matchedOrder?.paymentStatus || '').toUpperCase();
+
+    const lockForOrder =
+      (liveSelcom?.orderId &&
+        dbResult.usedLocks.find(
+          (l) => l.orderId.toUpperCase() === liveSelcom.orderId.toUpperCase(),
+        )) ||
+      (matchedOrder &&
+        dbResult.usedLocks.find(
+          (l) => l.orderId.toUpperCase() === matchedOrder.orderId.toUpperCase(),
+        )) ||
+      null;
+
     const ownerUsername =
       lockForOrder?.username ||
       matchedOrder?.activatedByUsername ||
       matchedOrder?.username ||
       dbResult.users.find((u) => u.matchSource === 'order_owner')?.username ||
       null;
-    const ownerUser =
-      ownerUsername
-        ? dbResult.users.find((u) => u.username.toLowerCase() === ownerUsername.toLowerCase()) || null
-        : null;
 
-    let verdict = { kind: 'not_found', orderId: null, ownerUsername: null, packageId: null, amount: null, status: null };
-    if (lockForOrder && (!ownerUser || ownerUser.activationStatus === 'active')) {
+    const ownerUser = ownerUsername
+      ? dbResult.users.find((u) => u.username.toLowerCase() === ownerUsername.toLowerCase()) || null
+      : null;
+
+    const sharedPhoneAccounts = dbResult.users
+      .filter(
+        (u) =>
+          u.matchSource === 'phone' &&
+          (!ownerUsername || u.username.toLowerCase() !== ownerUsername.toLowerCase()),
+      )
+      .slice(0, 3)
+      .map((u) => ({
+        username: u.username,
+        activationStatus: u.activationStatus,
+      }));
+
+    let verdict = {
+      kind: 'not_found',
+      orderId: null,
+      ownerUsername: null,
+      packageId: null,
+      amount: null,
+      status: null,
+      reference: null,
+      transId: null,
+      channel: null,
+      autoActivatedNow: false,
+      cancelledAttempts: 0,
+      sharedPhoneAccounts: [],
+    };
+
+    const meta = {
+      reference: liveSelcom?.reference || matchedOrder?.reference || null,
+      transId: liveSelcom?.transId || matchedOrder?.transId || null,
+      channel: liveSelcom?.channel || matchedOrder?.channel || null,
+      cancelledAttempts: paidStates.has(ordStatus) ? cancelledOrdersCount : 0,
+      sharedPhoneAccounts,
+    };
+
+    if (lockForOrder || autoActivatedNow || (paidStates.has(ordStatus) && ownerUser?.activationStatus === 'active')) {
       verdict = {
         kind: 'activated',
-        orderId: lockForOrder.orderId,
-        ownerUsername: lockForOrder.username || ownerUsername,
-        packageId: lockForOrder.packageId || matchedOrder?.packageId || null,
+        orderId: lockForOrder?.orderId || liveSelcom?.orderId || matchedOrder?.orderId || null,
+        ownerUsername: lockForOrder?.username || ownerUsername,
+        packageId: lockForOrder?.packageId || matchedOrder?.packageId || ownerUser?.packageId || null,
         amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
-        status: ordStatus || 'COMPLETED',
+        status: 'COMPLETED',
+        autoActivatedNow,
+        ...meta,
       };
     } else if (paidStates.has(ordStatus)) {
       verdict = {
-        kind: ownerUser?.activationStatus === 'active' ? 'activated' : 'paid_stuck',
+        kind: 'paid_stuck',
         orderId: liveSelcom?.orderId || matchedOrder?.orderId || null,
         ownerUsername,
         packageId: matchedOrder?.packageId || ownerUser?.packageId || null,
         amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
-        status: ordStatus,
+        status: 'COMPLETED',
+        autoActivatedNow: false,
+        ...meta,
       };
     } else if (failedStates.has(ordStatus)) {
       verdict = {
@@ -775,6 +889,8 @@ export async function handleAdminSelcomLookup(req, res) {
         packageId: matchedOrder?.packageId || null,
         amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
         status: ordStatus,
+        autoActivatedNow: false,
+        ...meta,
       };
     } else if (ordStatus === 'PENDING' || matchedOrder) {
       verdict = {
@@ -784,6 +900,8 @@ export async function handleAdminSelcomLookup(req, res) {
         packageId: matchedOrder?.packageId || null,
         amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
         status: ordStatus || 'PENDING',
+        autoActivatedNow: false,
+        ...meta,
       };
     }
 

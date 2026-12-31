@@ -215,7 +215,13 @@ export async function handleSelcomWebhook(req, res) {
 
   try {
     const body = await readJsonBody(req);
-    const orderId = typeof body?.order_id === 'string' ? body.order_id.trim() : '';
+    const rawOrderId =
+      body?.order_id ??
+      body?.orderId ??
+      body?.data?.[0]?.order_id ??
+      req.query?.order_id ??
+      '';
+    const orderId = typeof rawOrderId === 'string' ? rawOrderId.trim() : '';
     const creds = getSelcomCredentials();
     if (orderId && /^[A-Za-z0-9_-]{6,64}$/.test(orderId) && creds) {
       const checked = await fetchSelcomOrderStatus(creds, orderId);
