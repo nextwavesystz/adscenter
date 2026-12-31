@@ -2622,6 +2622,7 @@ export function AdminPage({
         return;
       }
       setAutoLookupResult(data);
+      setServerOrderFilter('all');
       if (data.verdict?.autoActivatedNow) {
         pushToast(
           'ok',
@@ -7416,122 +7417,303 @@ export function AdminPage({
             </div>
           </div>
 
-          <div className="min-w-0 max-w-full overflow-hidden rounded-[26px] border border-[#DCE5F4] bg-white p-4 shadow-xs sm:p-5 lg:col-span-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="min-w-0 font-display text-base font-bold text-[#0A192F]">
-                Oda za Seva ({serverOrders.length})
-              </h2>
-              <button
-                type="button"
-                onClick={() => adminToken && void fetchOverview(adminToken)}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-bold text-[#155EEF] hover:underline"
-              >
-                <RefreshCw className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>Onyesha upya</span>
-              </button>
-            </div>
-            {serverOrders.length > 0 && (
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { id: 'all', label: `Zote (${serverOrders.length})` },
-                    {
-                      id: 'completed',
-                      label: `Zimelipwa (${serverOrders.filter((o) => ['COMPLETED', 'PAID', 'SUCCESS'].includes(String(o.status || '').toUpperCase())).length})`,
-                    },
-                    {
-                      id: 'pending',
-                      label: `Zinasubiri (${serverOrders.filter((o) => String(o.status || '').toUpperCase() === 'PENDING').length})`,
-                    },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setServerOrderFilter(tab.id)}
-                    className={`rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
-                      serverOrderFilter === tab.id
-                        ? 'bg-[#155EEF] text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            {serverOrders.length === 0 ? (
-              <p className="mt-3 text-xs leading-relaxed text-slate-500">
-                Hakuna oda mpya za automatic zilizopita kwenye seva tangu iwashwe. Miamala mipya ya
-                wateja itaonekana hapa papo hapo.
-              </p>
-            ) : (
-              <div className="mt-3 max-h-80 min-w-0 space-y-2 overflow-y-auto pr-0.5">
-                {serverOrders
-                  .filter((o) => {
-                    const st = String(o.status || '').toUpperCase();
-                    if (serverOrderFilter === 'completed') return ['COMPLETED', 'PAID', 'SUCCESS'].includes(st);
-                    if (serverOrderFilter === 'pending') return st === 'PENDING';
-                    return true;
-                  })
-                  .slice(0, 25)
-                  .map((ord) => {
-                    const st = String(ord.status || '').toUpperCase();
-                    const isPaid = ['COMPLETED', 'PAID', 'SUCCESS'].includes(st);
-                    const isPending = st === 'PENDING';
-                    const isCancelled = ['CANCELLED', 'USERCANCELLED', 'ABORTED'].includes(st);
-                    const statusLabel = isPaid
-                      ? 'IMELIPWA'
-                      : isPending
-                        ? 'INASUBIRI'
-                        : isCancelled
-                          ? 'IMEGHAIRIWA'
-                          : 'IMEFELI';
-                    const ownerHandle = ord.activatedByUsername || ord.username;
-                    return (
-                      <div
-                        key={ord.orderId}
-                        className="min-w-0 space-y-1.5 rounded-xl bg-[#F8FAFD] px-3 py-2.5 text-xs ring-1 ring-slate-200/70"
+          {(() => {
+            const isLookupFiltered = Boolean(autoLookupResult);
+            type UnifiedOrderCard = {
+              orderId: string;
+              username: string | null;
+              fullName: string | null;
+              phone: string | null;
+              packageId: string | null;
+              amount: number;
+              status: string;
+              reference: string | null;
+              transId: string | null;
+              channel: string | null;
+              createdAt: string | null;
+            };
+
+            const lookupOrders: UnifiedOrderCard[] = isLookupFiltered
+              ? (() => {
+                  const mapped: UnifiedOrderCard[] = (autoLookupResult?.orders ?? []).map((o) => {
+                    const liveMatch =
+                      autoLookupResult?.liveSelcom?.orderId &&
+                      autoLookupResult.liveSelcom.orderId.toUpperCase() === o.orderId.toUpperCase()
+                        ? autoLookupResult.liveSelcom
+                        : null;
+                    return {
+                      orderId: o.orderId,
+                      username: o.activatedByUsername || o.username || null,
+                      fullName: o.fullName || null,
+                      phone: liveMatch?.msisdn || o.msisdn || null,
+                      packageId: o.packageId || null,
+                      amount: liveMatch?.amount ?? o.amount ?? 0,
+                      status: String(liveMatch?.paymentStatus || o.paymentStatus || '').toUpperCase(),
+                      reference: liveMatch?.reference || o.reference || null,
+                      transId: liveMatch?.transId || o.transId || null,
+                      channel: liveMatch?.channel || o.channel || null,
+                      createdAt: o.createdAt || liveMatch?.creationDate || null,
+                    };
+                  });
+
+                  const liveOnly = autoLookupResult?.liveSelcom;
+                  if (
+                    liveOnly?.orderId &&
+                    !mapped.some((m) => m.orderId.toUpperCase() === liveOnly.orderId.toUpperCase()) &&
+                    (liveOnly.ok || liveOnly.paymentStatus)
+                  ) {
+                    mapped.unshift({
+                      orderId: liveOnly.orderId,
+                      username: autoLookupResult?.verdict?.ownerUsername || null,
+                      fullName: null,
+                      phone: liveOnly.msisdn || null,
+                      packageId: autoLookupResult?.verdict?.packageId || null,
+                      amount: liveOnly.amount ?? autoLookupResult?.verdict?.amount ?? 0,
+                      status: String(liveOnly.paymentStatus || '').toUpperCase(),
+                      reference: liveOnly.reference || null,
+                      transId: liveOnly.transId || null,
+                      channel: liveOnly.channel || null,
+                      createdAt: liveOnly.creationDate || null,
+                    });
+                  }
+
+                  return mapped;
+                })()
+              : [];
+
+            const activeOrders: UnifiedOrderCard[] = isLookupFiltered
+              ? lookupOrders
+              : serverOrders.map((o) => ({
+                  orderId: o.orderId,
+                  username: o.activatedByUsername || o.username || null,
+                  fullName: null,
+                  phone: o.phone || null,
+                  packageId: o.packageId || null,
+                  amount: o.amount,
+                  status: String(o.status || '').toUpperCase(),
+                  reference: o.reference || null,
+                  transId: o.transId || null,
+                  channel: o.channel || null,
+                  createdAt: o.updatedAt || null,
+                }));
+
+            const lookupOwnerUser = isLookupFiltered
+              ? (() => {
+                  const users = autoLookupResult?.users ?? [];
+                  const targetHandle = autoLookupResult?.verdict?.ownerUsername?.toLowerCase();
+                  if (targetHandle) {
+                    const exact = users.find((u) => u.username.toLowerCase() === targetHandle);
+                    if (exact) return exact;
+                  }
+                  return users.find((u) => u.matchSource === 'order_owner') || users[0] || null;
+                })()
+              : null;
+
+            const lookupHeadingLabel = autoLookupResult?.verdict?.ownerUsername
+              ? `@${autoLookupResult.verdict.ownerUsername}`
+              : autoLookupResult?.query || '';
+
+            const paidCount = activeOrders.filter((o) =>
+              ['COMPLETED', 'PAID', 'SUCCESS'].includes(o.status),
+            ).length;
+            const pendingCount = activeOrders.filter((o) => o.status === 'PENDING').length;
+
+            const visibleOrders = activeOrders
+              .filter((o) => {
+                if (serverOrderFilter === 'completed') {
+                  return ['COMPLETED', 'PAID', 'SUCCESS'].includes(o.status);
+                }
+                if (serverOrderFilter === 'pending') return o.status === 'PENDING';
+                return true;
+              })
+              .slice(0, 25);
+
+            return (
+              <div className="min-w-0 max-w-full overflow-hidden rounded-[26px] border border-[#DCE5F4] bg-white p-4 shadow-xs sm:p-5 lg:col-span-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="min-w-0 break-words font-display text-base font-bold text-[#0A192F]">
+                    {isLookupFiltered
+                      ? `Oda za ${lookupHeadingLabel} (${activeOrders.length})`
+                      : `Oda za Seva (${activeOrders.length})`}
+                  </h2>
+                  {isLookupFiltered ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoLookupResult(null);
+                        setAutoLookupError(null);
+                        setAutoLookupQuery('');
+                        setServerOrderFilter('all');
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-[#0A192F] transition hover:bg-slate-200"
+                    >
+                      <X className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Onyesha zote</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => adminToken && void fetchOverview(adminToken)}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-bold text-[#155EEF] hover:underline"
+                    >
+                      <RefreshCw className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Onyesha upya</span>
+                    </button>
+                  )}
+                </div>
+
+                {lookupOwnerUser && (
+                  <div className="mt-2.5 min-w-0 rounded-xl border border-[#DCE5F4] bg-[#F4F8FF] px-3 py-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <p className="min-w-0 break-words font-bold text-[#0A192F]">
+                        @{lookupOwnerUser.username}
+                        {lookupOwnerUser.fullName ? (
+                          <span className="font-normal text-slate-600">
+                            {' '}
+                            ({lookupOwnerUser.fullName})
+                          </span>
+                        ) : null}
+                      </p>
+                      <span
+                        className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
+                          lookupOwnerUser.activationStatus === 'active'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
                       >
-                        <div className="flex min-w-0 items-center justify-between gap-2">
-                          <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#0A192F]">
-                            {ownerHandle ? `@${ownerHandle}` : ord.orderId}
-                          </p>
-                          <p className="shrink-0 font-mono text-[11px] font-extrabold text-[#0A192F] tabular-nums">
-                            {formatTsh(ord.amount)}
-                          </p>
-                        </div>
-                        <div className="flex min-w-0 items-center justify-between gap-2">
-                          <p className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-500">
-                            {ord.orderId} · {formatPhone(ord.phone)}
-                          </p>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <span
-                              className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
-                                isPaid
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : isPending
-                                    ? 'bg-sky-100 text-[#155EEF]'
-                                    : 'bg-rose-100 text-rose-700'
-                              }`}
-                            >
-                              {statusLabel}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void handleRunAutoOrderLookup(undefined, ord.orderId)}
-                              className="rounded-lg bg-purple-100 px-2.5 py-1 text-[10px] font-bold text-purple-800 transition hover:bg-purple-200"
-                            >
-                              Kagua
-                            </button>
+                        {lookupOwnerUser.activationStatus === 'active' ? 'ACTIVE' : 'BADO'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 break-words font-mono text-[10px] text-slate-600">
+                      {lookupOwnerUser.phone ? `${formatPhone(lookupOwnerUser.phone)} · ` : ''}
+                      {(lookupOwnerUser.packageId || 'starter').toUpperCase()}
+                    </p>
+                  </div>
+                )}
+
+                {activeOrders.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `Zote (${activeOrders.length})` },
+                        { id: 'completed', label: `Zimelipwa (${paidCount})` },
+                        { id: 'pending', label: `Zinasubiri (${pendingCount})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setServerOrderFilter(tab.id)}
+                        className={`rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
+                          serverOrderFilter === tab.id
+                            ? 'bg-[#155EEF] text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {activeOrders.length === 0 ? (
+                  <p className="mt-3 break-words text-xs leading-relaxed text-slate-500">
+                    {isLookupFiltered
+                      ? `Hakuna oda ya automatic iliyopatikana kwa "${autoLookupResult?.query}".`
+                      : 'Hakuna oda mpya za automatic zilizopita kwenye seva tangu iwashwe. Miamala mipya ya wateja itaonekana hapa papo hapo.'}
+                  </p>
+                ) : visibleOrders.length === 0 ? (
+                  <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                    Hakuna oda katika kichujio hiki.
+                  </p>
+                ) : (
+                  <div className="mt-3 max-h-80 min-w-0 space-y-2 overflow-y-auto pr-0.5">
+                    {visibleOrders.map((ord) => {
+                      const st = ord.status;
+                      const isPaid = ['COMPLETED', 'PAID', 'SUCCESS'].includes(st);
+                      const isPending = st === 'PENDING';
+                      const isCancelled = ['CANCELLED', 'USERCANCELLED', 'ABORTED'].includes(st);
+                      const statusLabel = isPaid
+                        ? 'IMELIPWA'
+                        : isPending
+                          ? 'INASUBIRI'
+                          : isCancelled
+                            ? 'IMEGHAIRIWA'
+                            : 'IMEFELI';
+                      const formattedTime = (() => {
+                        if (!ord.createdAt) return null;
+                        const d = new Date(ord.createdAt);
+                        if (Number.isNaN(d.getTime())) return null;
+                        return d.toLocaleString('sw-TZ', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        });
+                      })();
+                      const extraDetails = [
+                        ord.packageId ? ord.packageId.toUpperCase() : null,
+                        ord.reference ? `Ref: ${ord.reference}` : null,
+                        ord.transId ? `TID: ${ord.transId}` : null,
+                        ord.channel || null,
+                        formattedTime,
+                      ].filter(Boolean);
+
+                      return (
+                        <div
+                          key={ord.orderId}
+                          className="min-w-0 space-y-1.5 rounded-xl bg-[#F8FAFD] px-3 py-2.5 text-xs ring-1 ring-slate-200/70"
+                        >
+                          <div className="flex min-w-0 items-center justify-between gap-2">
+                            <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#0A192F]">
+                              {ord.username ? `@${ord.username}` : ord.orderId}
+                              {ord.fullName ? (
+                                <span className="font-normal text-slate-500"> ({ord.fullName})</span>
+                              ) : null}
+                            </p>
+                            <p className="shrink-0 font-mono text-[11px] font-extrabold text-[#0A192F] tabular-nums">
+                              {formatTsh(ord.amount)}
+                            </p>
                           </div>
+                          <div className="flex min-w-0 items-center justify-between gap-2">
+                            <p className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-500">
+                              {ord.orderId}
+                              {ord.phone ? ` · ${formatPhone(ord.phone)}` : ''}
+                            </p>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
+                                  isPaid
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : isPending
+                                      ? 'bg-sky-100 text-[#155EEF]'
+                                      : 'bg-rose-100 text-rose-700'
+                                }`}
+                              >
+                                {statusLabel}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleRunAutoOrderLookup(undefined, ord.orderId)}
+                                className="rounded-lg bg-purple-100 px-2.5 py-1 text-[10px] font-bold text-purple-800 transition hover:bg-purple-200"
+                              >
+                                Kagua
+                              </button>
+                            </div>
+                          </div>
+                          {isLookupFiltered && extraDetails.length > 0 && (
+                            <p className="break-words border-t border-slate-200/70 pt-1 font-mono text-[10px] text-slate-500">
+                              {extraDetails.join(' · ')}
+                            </p>
+                          )}
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
         </section>
 
         {/* Nuntio Africa Bulk SMS Diagnostics & Test Panel (Sender: NEXTWAVETZ) */}
