@@ -1459,6 +1459,154 @@ export async function handleDbMemberActivate(req, res) {
   }
 }
 
+export async function autoActivateSelcomOrderInNeonAsync({
+  orderId,
+  paidAmount = null,
+  reference = null,
+  transId = null,
+  channel = null,
+}) {
+  const cleanOrderId = String(orderId || '').trim().toUpperCase().slice(0, 64);
+  if (!isNeonConfigured() || !/^AC[0-9]{10,16}[A-F0-9]{4,8}$/.test(cleanOrderId)) {
+    return { ok: false, activated: false, reason: 'invalid_or_unavailable' };
+  }
+
+  try {
+    const sql = getSqlClient();
+    const orderRows = await sql
+      .query(
+        `SELECT order_id, uid, username, package_id, amount
+         FROM selcom_orders
+         WHERE UPPER(order_id) = $1
+         LIMIT 1`,
+        [cleanOrderId],
+      )
+      .catch(() => []);
+    const ord = orderRows[0] || null;
+
+    let userRow = null;
+    if (ord?.uid) {
+      const r = await sql.query(`SELECT * FROM users WHERE uid = $1 LIMIT 1`, [String(ord.uid)]);
+      userRow = r[0] || null;
+    }
+    if (!userRow && ord?.username) {
+      const r = await sql.query(`SELECT * FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1`, [
+        String(ord.username),
+      ]);
+      userRow = r[0] || null;
+    }
+    if (!userRow) {
+      const r = await sql.query(
+        `SELECT * FROM users WHERE UPPER(COALESCE(last_order_id, '')) = $1 LIMIT 1`,
+        [cleanOrderId],
+      );
+      userRow = r[0] || null;
+    }
+
+    if (!userRow) {
+      return { ok: false, activated: false, reason: 'user_not_found' };
+    }
+
+    const effectivePaid = Number(paidAmount ?? ord?.amount ?? 0);
+    const targetPkg = normalizePkg(ord?.package_id || userRow.package_id);
+    if (effectivePaid > 0 && effectivePaid < PACKAGE_PRICES[targetPkg]) {
+      return { ok: false, activated: false, reason: 'amount_insufficient' };
+    }
+
+    // If user is already active on targetPkg or higher, ensure selcom_orders records owner and exit idempotently
+    if (
+      userRow.activation_status === 'active' &&
+      PACKAGE_RANKS[targetPkg] <= PACKAGE_RANKS[normalizePkg(userRow.package_id)]
+    ) {
+      await updateSelcomOrderStatusAsync({
+        orderId: cleanOrderId,
+        paymentStatus: 'COMPLETED',
+        reference,
+        transId,
+        channel,
+        amount: effectivePaid > 0 ? effectivePaid : null,
+        activatedByUsername: String(userRow.username),
+      });
+      return {
+        ok: true,
+        activated: true,
+        alreadyActivated: true,
+        username: String(userRow.username),
+      };
+    }
+
+    // Strict atomic single-use lock (1 payment = 1 account forever)
+    const lockRows = await sql.query(
+      `INSERT INTO used_orders (id, owner_uid, package_id, used_at)
+       VALUES ($1,$2,$3,NOW())
+       ON CONFLICT (id) DO NOTHING
+       RETURNING id`,
+      [cleanOrderId, userRow.uid, targetPkg],
+    );
+    const insertedLock = Boolean(lockRows[0]);
+    if (!insertedLock) {
+      const ownerRows = await sql.query(
+        `SELECT owner_uid FROM used_orders WHERE id = $1 LIMIT 1`,
+        [cleanOrderId],
+      );
+      if (String(ownerRows[0]?.owner_uid || '') !== String(userRow.uid)) {
+        return { ok: false, activated: false, reason: 'already_used_other_account' };
+      }
+    }
+
+    let updated;
+    try {
+      updated = await sql.query(
+        `UPDATE users
+         SET activation_status = 'active',
+             package_id = $2,
+             last_order_id = $3,
+             activated_at = COALESCE(activated_at, NOW()),
+             updated_at = NOW()
+         WHERE uid = $1
+         RETURNING *`,
+        [userRow.uid, targetPkg, cleanOrderId],
+      );
+      await sql.query(
+        `UPDATE team_members
+         SET activation_status = 'active', package_id = $2, updated_at = NOW()
+         WHERE uid = $1`,
+        [userRow.uid, targetPkg],
+      );
+    } catch (actErr) {
+      if (insertedLock) {
+        await sql
+          .query(`DELETE FROM used_orders WHERE id = $1 AND owner_uid = $2`, [
+            cleanOrderId,
+            userRow.uid,
+          ])
+          .catch(() => undefined);
+      }
+      throw actErr;
+    }
+
+    await issueUplineCommissions(sql, updated[0], targetPkg, cleanOrderId);
+    await updateSelcomOrderStatusAsync({
+      orderId: cleanOrderId,
+      paymentStatus: 'COMPLETED',
+      reference,
+      transId,
+      channel,
+      amount: effectivePaid > 0 ? effectivePaid : null,
+      activatedByUsername: String(updated[0]?.username || userRow.username),
+    });
+
+    return {
+      ok: true,
+      activated: true,
+      alreadyActivated: false,
+      username: String(updated[0]?.username || userRow.username),
+    };
+  } catch {
+    return { ok: false, activated: false, reason: 'server_error' };
+  }
+}
+
 // ============================================================
 // ADMIN ENDPOINTS (REQUIRES VERIFIED ADMIN TOKEN)
 // ============================================================
@@ -1570,6 +1718,14 @@ export async function handleDbAdminActivate(req, res) {
     const createdCommissions = isDowngrade
       ? []
       : await issueUplineCommissions(sql, updated[0], targetPkg, orderId);
+
+    if (String(orderId).toUpperCase().startsWith('AC')) {
+      await updateSelcomOrderStatusAsync({
+        orderId: String(orderId).toUpperCase(),
+        paymentStatus: 'COMPLETED',
+        activatedByUsername: String(updated[0]?.username || current.username),
+      });
+    }
 
     res.status(200).json({
       ok: true,

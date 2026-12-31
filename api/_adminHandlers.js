@@ -18,6 +18,7 @@ import {
   getSelcomCredentials,
   getSelcomUrlIssue,
   isSelcomRelayEnabled,
+  listRecentSelcomOrdersAsync,
   normalizeTzMsisdn,
   readJsonBody,
   resolvePublicHttpsOrigin,
@@ -227,9 +228,10 @@ export async function handleAdminOverview(req, res) {
   }
 
   const creds = getSelcomCredentials();
-  const [lastNuntioStatus, lastSelcomStatus] = await Promise.all([
+  const [lastNuntioStatus, lastSelcomStatus, recentOrders] = await Promise.all([
     getLastNuntioStatusAsync(),
     getLastSelcomCheckoutAsync(),
+    listRecentSelcomOrdersAsync(40),
   ]);
   res.status(200).json({
     username: adminSession.username,
@@ -241,7 +243,7 @@ export async function handleAdminOverview(req, res) {
     nuntioSenderId: getNuntioSenderId(),
     lastNuntioStatus,
     envLocked: Boolean(getEnvAdminConfig()),
-    orders: [],
+    orders: recentOrders,
     serverTime: new Date().toISOString(),
   });
 }
@@ -725,10 +727,71 @@ export async function handleAdminSelcomLookup(req, res) {
       }
     }
 
+    const paidStates = new Set(['COMPLETED', 'PAID', 'SUCCESS']);
+    const failedStates = new Set(['CANCELLED', 'USERCANCELLED', 'ABORTED', 'FAILED', 'REJECTED', 'DECLINED', 'EXPIRED', 'TIMEOUT']);
+    const liveStatus = String(liveSelcom?.paymentStatus || '').toUpperCase();
+    const matchedOrder = dbResult.orders[0] || null;
+    const ordStatus = liveStatus || String(matchedOrder?.paymentStatus || '').toUpperCase();
+    const lockForOrder =
+      (liveSelcom?.orderId && dbResult.usedLocks.find((l) => l.orderId.toUpperCase() === liveSelcom.orderId.toUpperCase())) ||
+      (matchedOrder && dbResult.usedLocks.find((l) => l.orderId.toUpperCase() === matchedOrder.orderId.toUpperCase())) ||
+      dbResult.usedLocks[0] ||
+      null;
+    const ownerUsername =
+      lockForOrder?.username ||
+      matchedOrder?.activatedByUsername ||
+      matchedOrder?.username ||
+      dbResult.users.find((u) => u.matchSource === 'order_owner')?.username ||
+      null;
+    const ownerUser =
+      ownerUsername
+        ? dbResult.users.find((u) => u.username.toLowerCase() === ownerUsername.toLowerCase()) || null
+        : null;
+
+    let verdict = { kind: 'not_found', orderId: null, ownerUsername: null, packageId: null, amount: null, status: null };
+    if (lockForOrder && (!ownerUser || ownerUser.activationStatus === 'active')) {
+      verdict = {
+        kind: 'activated',
+        orderId: lockForOrder.orderId,
+        ownerUsername: lockForOrder.username || ownerUsername,
+        packageId: lockForOrder.packageId || matchedOrder?.packageId || null,
+        amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
+        status: ordStatus || 'COMPLETED',
+      };
+    } else if (paidStates.has(ordStatus)) {
+      verdict = {
+        kind: ownerUser?.activationStatus === 'active' ? 'activated' : 'paid_stuck',
+        orderId: liveSelcom?.orderId || matchedOrder?.orderId || null,
+        ownerUsername,
+        packageId: matchedOrder?.packageId || ownerUser?.packageId || null,
+        amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
+        status: ordStatus,
+      };
+    } else if (failedStates.has(ordStatus)) {
+      verdict = {
+        kind: 'failed',
+        orderId: liveSelcom?.orderId || matchedOrder?.orderId || null,
+        ownerUsername,
+        packageId: matchedOrder?.packageId || null,
+        amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
+        status: ordStatus,
+      };
+    } else if (ordStatus === 'PENDING' || matchedOrder) {
+      verdict = {
+        kind: 'pending',
+        orderId: liveSelcom?.orderId || matchedOrder?.orderId || null,
+        ownerUsername,
+        packageId: matchedOrder?.packageId || null,
+        amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
+        status: ordStatus || 'PENDING',
+      };
+    }
+
     res.status(200).json({
       ok: true,
       query,
       dbAvailable: dbResult.dbAvailable,
+      verdict,
       liveSelcom,
       orders: dbResult.orders,
       usedLocks: dbResult.usedLocks,

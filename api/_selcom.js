@@ -373,6 +373,43 @@ export async function updateSelcomOrderStatusAsync({
   }
 }
 
+export async function listRecentSelcomOrdersAsync(limit = 40) {
+  if (!isNeonConfigured()) return [];
+  const safeLimit = Math.max(1, Math.min(100, Math.round(Number(limit) || 40)));
+  try {
+    const sql = getSqlClient();
+    await ensureSelcomOrdersTable(sql);
+    const rows = await sql.query(
+      `SELECT order_id, trans_id, selcom_reference, uid, username, full_name, msisdn,
+              package_id, amount, channel, payment_status, activated_by_username, created_at, updated_at
+       FROM selcom_orders
+       ORDER BY updated_at DESC
+       LIMIT $1`,
+      [safeLimit],
+    );
+    return rows.map((r) => ({
+      orderId: String(r.order_id),
+      transId: r.trans_id ? String(r.trans_id) : null,
+      reference: r.selcom_reference ? String(r.selcom_reference) : null,
+      uid: r.uid ? String(r.uid) : null,
+      username: r.username ? String(r.username) : null,
+      fullName: r.full_name ? String(r.full_name) : null,
+      msisdn: r.msisdn ? String(r.msisdn) : null,
+      phone: r.msisdn ? String(r.msisdn) : '',
+      packageId: r.package_id ? String(r.package_id) : 'starter',
+      amount: r.amount !== null && r.amount !== undefined ? Number(r.amount) : 0,
+      channel: r.channel ? String(r.channel) : null,
+      status: String(r.payment_status || 'PENDING'),
+      paymentStatus: String(r.payment_status || 'PENDING'),
+      activatedByUsername: r.activated_by_username ? String(r.activated_by_username) : null,
+      createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at || ''),
+      updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at || ''),
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export async function searchSelcomOrdersAsync(rawQuery) {
   if (!isNeonConfigured()) return { orders: [], usedLocks: [], users: [], dbAvailable: false };
   const q = String(rawQuery || '').trim().slice(0, 80);
@@ -385,25 +422,43 @@ export async function searchSelcomOrdersAsync(rawQuery) {
     const pattern = `%${esc}%`;
     const cleanQ = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const cleanPattern = cleanQ.length >= 4 ? `%${cleanQ}%` : pattern;
-    const digits = q.replace(/\D/g, '');
-    const phonePattern = digits.length >= 6 ? `%${digits.slice(-9)}%` : pattern;
+    const isPhoneLike = /^[+\d\s()-]+$/.test(q.replace(/^@/, ''));
+    const digits = isPhoneLike ? q.replace(/\D/g, '') : '';
+    const phonePattern = digits.length >= 6 ? `%${digits.slice(-9)}%` : null;
 
-    const [orders, usedLocks, users] = await Promise.all([
-      sql.query(
-        `SELECT order_id, trans_id, selcom_reference, uid, username, full_name, msisdn,
-                package_id, amount, channel, payment_status, activated_by_username, created_at, updated_at
-         FROM selcom_orders
-         WHERE order_id ILIKE $1 ESCAPE '\\'
-            OR COALESCE(trans_id, '') ILIKE $1 ESCAPE '\\'
-            OR COALESCE(selcom_reference, '') ILIKE $1 ESCAPE '\\'
-            OR COALESCE(username, '') ILIKE $1 ESCAPE '\\'
-            OR COALESCE(full_name, '') ILIKE $1 ESCAPE '\\'
-            OR COALESCE(msisdn, '') LIKE $2
-            OR REPLACE(UPPER(COALESCE(trans_id, '')), '-', '') LIKE $3
-         ORDER BY updated_at DESC
-         LIMIT 20`,
-        [pattern, phonePattern, cleanPattern],
+    const orders = await sql.query(
+      `SELECT order_id, trans_id, selcom_reference, uid, username, full_name, msisdn,
+              package_id, amount, channel, payment_status, activated_by_username, created_at, updated_at
+       FROM selcom_orders
+       WHERE order_id ILIKE $1 ESCAPE '\\'
+          OR COALESCE(trans_id, '') ILIKE $1 ESCAPE '\\'
+          OR COALESCE(selcom_reference, '') ILIKE $1 ESCAPE '\\'
+          OR COALESCE(username, '') ILIKE $1 ESCAPE '\\'
+          OR COALESCE(activated_by_username, '') ILIKE $1 ESCAPE '\\'
+          OR COALESCE(full_name, '') ILIKE $1 ESCAPE '\\'
+          OR ($2::text IS NOT NULL AND COALESCE(msisdn, '') LIKE $2)
+          OR REPLACE(UPPER(COALESCE(trans_id, '')), '-', '') LIKE $3
+       ORDER BY updated_at DESC
+       LIMIT 20`,
+      [pattern, phonePattern, cleanPattern],
+    );
+
+    const matchedOrderIds = Array.from(
+      new Set(orders.map((r) => String(r.order_id || '').trim()).filter(Boolean)),
+    );
+    const matchedOrderUsernames = Array.from(
+      new Set(
+        orders
+          .flatMap((r) => [r.username, r.activated_by_username])
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean),
       ),
+    );
+    const matchedOrderUids = Array.from(
+      new Set(orders.map((r) => String(r.uid || '').trim()).filter(Boolean)),
+    );
+
+    const [usedLocks, directUsers] = await Promise.all([
       sql.query(
         `SELECT o.id AS order_id, o.owner_uid, o.package_id, o.used_at,
                 u.username, u.full_name, u.phone, u.activation_status
@@ -412,9 +467,10 @@ export async function searchSelcomOrdersAsync(rawQuery) {
          WHERE o.id ILIKE $1 ESCAPE '\\'
             OR REPLACE(UPPER(o.id), '-', '') LIKE $2
             OR COALESCE(u.username, '') ILIKE $1 ESCAPE '\\'
+            OR (cardinality($3::text[]) > 0 AND o.id = ANY($3::text[]))
          ORDER BY o.used_at DESC
          LIMIT 20`,
-        [pattern, cleanPattern],
+        [pattern, cleanPattern, matchedOrderIds],
       ),
       sql.query(
         `SELECT uid, username, full_name, phone, package_id, activation_status, last_order_id, activated_at, created_at
@@ -423,12 +479,26 @@ export async function searchSelcomOrdersAsync(rawQuery) {
             OR REPLACE(UPPER(COALESCE(last_order_id, '')), '-', '') LIKE $2
             OR username ILIKE $1 ESCAPE '\\'
             OR full_name ILIKE $1 ESCAPE '\\'
-            OR phone LIKE $3
+            OR ($3::text IS NOT NULL AND phone LIKE $3)
+            OR (cardinality($4::text[]) > 0 AND LOWER(username) = ANY($4::text[]))
+            OR (cardinality($5::text[]) > 0 AND uid = ANY($5::text[]))
+            OR (cardinality($6::text[]) > 0 AND COALESCE(last_order_id, '') = ANY($6::text[]))
          ORDER BY activated_at DESC NULLS LAST, created_at DESC
-         LIMIT 20`,
-        [pattern, cleanPattern, phonePattern],
+         LIMIT 25`,
+        [
+          pattern,
+          cleanPattern,
+          phonePattern,
+          matchedOrderUsernames,
+          matchedOrderUids,
+          matchedOrderIds,
+        ],
       ),
     ]);
+
+    const orderOwnerSet = new Set(matchedOrderUsernames);
+    const orderUidSet = new Set(matchedOrderUids);
+    const orderIdSet = new Set(matchedOrderIds.map((id) => id.toUpperCase()));
 
     return {
       dbAvailable: true,
@@ -458,21 +528,31 @@ export async function searchSelcomOrdersAsync(rawQuery) {
         phone: r.phone ? String(r.phone) : null,
         activationStatus: r.activation_status ? String(r.activation_status) : null,
       })),
-      users: users.map((r) => ({
-        uid: String(r.uid),
-        username: String(r.username),
-        fullName: String(r.full_name),
-        phone: String(r.phone),
-        packageId: String(r.package_id),
-        activationStatus: String(r.activation_status),
-        lastOrderId: r.last_order_id ? String(r.last_order_id) : null,
-        activatedAt: r.activated_at
-          ? r.activated_at instanceof Date
-            ? r.activated_at.toISOString()
-            : String(r.activated_at)
-          : null,
-        createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at || ''),
-      })),
+      users: directUsers.map((r) => {
+        const uname = String(r.username).toLowerCase();
+        const uidStr = String(r.uid);
+        const lastOrd = r.last_order_id ? String(r.last_order_id).toUpperCase() : '';
+        const isOrderOwner =
+          orderOwnerSet.has(uname) ||
+          orderUidSet.has(uidStr) ||
+          (lastOrd && orderIdSet.has(lastOrd));
+        return {
+          uid: uidStr,
+          username: String(r.username),
+          fullName: String(r.full_name),
+          phone: String(r.phone),
+          packageId: String(r.package_id),
+          activationStatus: String(r.activation_status),
+          lastOrderId: r.last_order_id ? String(r.last_order_id) : null,
+          matchSource: isOrderOwner ? 'order_owner' : phonePattern ? 'phone' : 'search',
+          activatedAt: r.activated_at
+            ? r.activated_at instanceof Date
+              ? r.activated_at.toISOString()
+              : String(r.activated_at)
+            : null,
+          createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at || ''),
+        };
+      }),
     };
   } catch {
     return { orders: [], usedLocks: [], users: [], dbAvailable: false };

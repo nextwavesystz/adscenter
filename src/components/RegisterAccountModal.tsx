@@ -765,7 +765,12 @@ export function RegisterAccountModal({
       }
 
       if (data.orderId) {
-        await onPaymentPending(data.orderId, checkoutTargetPkg);
+        try {
+          await onPaymentPending(data.orderId, checkoutTargetPkg);
+        } catch {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          await onPaymentPending(data.orderId, checkoutTargetPkg).catch(() => undefined);
+        }
       }
 
       if (!res.ok) {
@@ -906,7 +911,23 @@ export function RegisterAccountModal({
         }
         setStoppedOrderId(profile.lastOrderId);
         setPayError(null);
-        await onActivated(profile.lastOrderId, targetPkg);
+        let activated = false;
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            await onActivated(profile.lastOrderId, targetPkg);
+            activated = true;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (attempt === 0) {
+              await new Promise((resolve) => window.setTimeout(resolve, 1500));
+            }
+          }
+        }
+        if (!activated) {
+          throw lastErr;
+        }
         setUpgradeTargetPkg(null);
         setPayMessage('Malipo yamepokelewa! Akaunti yako imewashwa.');
       } else if (
@@ -1024,17 +1045,30 @@ export function RegisterAccountModal({
             return;
           }
           setAutoPollingSelcom(false);
-          setStoppedOrderId(profileOrderId);
           setPayError(null);
-          try {
-            await onActivatedRef.current(profileOrderId, targetPkg);
+          let activated = false;
+          let lastActivationErr: unknown = null;
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+              await onActivatedRef.current(profileOrderId, targetPkg);
+              activated = true;
+              break;
+            } catch (err) {
+              lastActivationErr = err;
+              if (attempt < 2) {
+                await new Promise((resolve) => window.setTimeout(resolve, 1500));
+              }
+            }
+          }
+          setStoppedOrderId(profileOrderId);
+          if (activated) {
             setUpgradeTargetPkg(null);
             setPayMessage('Malipo yamepokelewa! Akaunti yako imewashwa.');
-          } catch (activationErr) {
+          } else {
             setPayMessage(null);
             setPayError(
               formatMutationError(
-                activationErr,
+                lastActivationErr,
                 'Malipo yamekamilika lakini imeshindwa kuwasha akaunti kwa muda. Bonyeza Kagua Hali ya Malipo kujaribu tena.',
               ),
             );
@@ -1089,7 +1123,7 @@ export function RegisterAccountModal({
 
     timerId = window.setTimeout(() => {
       void pollOnce();
-    }, 3500);
+    }, 1800);
 
     return () => {
       cancelled = true;

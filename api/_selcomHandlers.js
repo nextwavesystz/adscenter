@@ -12,6 +12,7 @@ import {
   resolvePublicHttpsOrigin,
   updateSelcomOrderStatusAsync,
 } from './_selcom.js';
+import { autoActivateSelcomOrderInNeonAsync } from './_neonApi.js';
 
 export async function handleSelcomStatus(req, res) {
   if (req.method !== 'GET') {
@@ -172,6 +173,8 @@ export async function handleSelcomOrderStatus(req, res) {
       return;
     }
 
+    let serverActivation = null;
+    const statusUpper = String(statusCheck.paymentStatus || '').trim().toUpperCase();
     if (orderId.startsWith('AC') && (statusCheck.paymentStatus || statusCheck.reference || statusCheck.transId)) {
       await updateSelcomOrderStatusAsync({
         orderId,
@@ -181,12 +184,23 @@ export async function handleSelcomOrderStatus(req, res) {
         channel: statusCheck.channel,
         amount: statusCheck.amount,
       });
+      if (['COMPLETED', 'PAID', 'SUCCESS'].includes(statusUpper)) {
+        serverActivation = await autoActivateSelcomOrderInNeonAsync({
+          orderId,
+          paidAmount: statusCheck.amount ?? null,
+          reference: statusCheck.reference,
+          transId: statusCheck.transId,
+          channel: statusCheck.channel,
+        });
+      }
     }
 
     res.status(200).json({
       orderId,
       status: statusCheck.paymentStatus || 'PENDING',
       amount: statusCheck.amount ?? null,
+      activated: Boolean(serverActivation?.activated),
+      alreadyActivated: Boolean(serverActivation?.alreadyActivated),
     });
   } catch {
     res.status(500).json({ error: 'Imeshindwa kukagua hali ya malipo.' });
@@ -214,6 +228,16 @@ export async function handleSelcomWebhook(req, res) {
           channel: checked.channel,
           amount: checked.amount,
         });
+        const checkedUpper = String(checked.paymentStatus || '').trim().toUpperCase();
+        if (['COMPLETED', 'PAID', 'SUCCESS'].includes(checkedUpper)) {
+          await autoActivateSelcomOrderInNeonAsync({
+            orderId,
+            paidAmount: checked.amount ?? null,
+            reference: checked.reference,
+            transId: checked.transId,
+            channel: checked.channel,
+          });
+        }
       }
     }
   } catch {
