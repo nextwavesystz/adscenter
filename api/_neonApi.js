@@ -316,10 +316,9 @@ async function readLockedDbModeFromDb(sql) {
       `SELECT value_json, updated_at FROM app_kv WHERE key = 'db_backend_mode' LIMIT 1`,
     );
     if (!rows || rows.length === 0) {
-      return { found: false, mode: 'firestore', updatedAt: undefined };
+      return { found: true, mode: 'neon', updatedAt: undefined };
     }
-    const parsedMode = parseKvMode(rows[0]?.value_json);
-    const mode = parsedMode ?? 'firestore';
+    const mode = 'neon';
     const updatedAt = rows[0]?.updated_at ? safeIso(rows[0].updated_at) : undefined;
     lastConfirmedDbMode = { mode, updatedAt };
     return { found: true, mode, updatedAt };
@@ -336,7 +335,7 @@ async function readLockedDbModeFromDb(sql) {
       const code = retryErr && typeof retryErr === 'object' ? retryErr.code : '';
       if (code === '42P01') {
         // app_kv table doesn't exist yet
-        return { found: false, mode: 'firestore', updatedAt: undefined };
+        return { found: true, mode: 'neon', updatedAt: undefined };
       }
       throw retryErr || err;
     }

@@ -496,34 +496,25 @@ export function useMemberSession(options?: {
       firebaseUser.emailVerified !== false,
   );
   const effectiveUid = isImpersonating ? options!.impersonateUid! : firebaseUid;
-  const [dbMode, setDbMode] = useState<DbBackendMode>(
-    () => getLastConfirmedDbBackendMode() ?? 'firestore',
-  );
-  const [dbModeChecked, setDbModeChecked] = useState(false);
+  const [dbMode, setDbMode] = useState<DbBackendMode>('neon');
+  const [dbModeChecked, setDbModeChecked] = useState(true);
 
   useEffect(() => {
     let active = true;
-    const safetyTimer = window.setTimeout(() => {
-      if (active) setDbModeChecked(true);
-    }, 3000);
     void fetchDbBackendMode(true)
-      .then((mode) => {
+      .then(() => {
         if (!active) return;
-        window.clearTimeout(safetyTimer);
-        setDbMode(mode);
-        if (mode === 'neon') {
-          setQuotaExceeded(false);
-        }
+        setDbMode('neon');
+        setQuotaExceeded(false);
         setDbModeChecked(true);
       })
       .catch(() => {
         if (!active) return;
-        window.clearTimeout(safetyTimer);
+        setDbMode('neon');
         setDbModeChecked(true);
       });
     return () => {
       active = false;
-      window.clearTimeout(safetyTimer);
     };
   }, [firebaseUid]);
 
@@ -849,8 +840,10 @@ export function useMemberSession(options?: {
             return;
           }
           if (status === 404) {
-            // Safe fallback for brand-new users not yet synced to Neon
-            setDbMode('firestore');
+            // Neon-only: never switch clients back to Firestore.
+            settled = true;
+            setProfile(null);
+            setProfileLoading(false);
             return;
           }
           settled = true;
@@ -1269,289 +1262,46 @@ export function useMemberSession(options?: {
           : authEmailFallback || `${cleanUsername}@adscentertz.site`
       ).slice(0, 120);
 
-      let validParentCode: string | undefined;
-      let upline1Uid: string | undefined;
-      let upline2Uid: string | undefined;
-      let upline3Uid: string | undefined;
-
-      // Cross-browser / repeat-signup authoritative lock keyed by non-PII SHA-256 phone digest
+      // Cross-browser / repeat-signup authoritative lock enforced strictly by Neon PostgreSQL
       const localLockedRef = captureAndLockRef();
-      if (dbMode === 'neon') {
-        const seedWatched = Array.from(
-          new Set(guestWallet.watchedIds.filter((id) => Number.isInteger(id) && id > 0)),
-        ).slice(0, 100);
-        const maxGuestReward = seedWatched.length * 8000;
-        const seedProfit = Math.min(maxGuestReward, Math.max(0, Math.round(guestWallet.profit)));
-        const res = await neonMemberBootstrap({
-          username: cleanUsername,
-          email: contactEmail,
-          fullName: payload.fullName.trim().slice(0, 80),
-          phone: normalizedPhone,
-          packageId: payload.packageId,
-          invitedByCode: localLockedRef || payload.invitedByCode,
-          watchedIds: seedWatched,
-          profit: seedProfit,
-        });
-        if (!res.ok || !res.profile) {
-          if (res.kind === 'phone') {
-            throw new DuplicateAccountError('phone', res.existingUsername, res.error);
-          }
-          if (res.kind === 'username') {
-            throw new DuplicateAccountError('username', res.existingUsername, res.error);
-          }
-          throw new Error(res.error || 'Imeshindwa kufungua akaunti kwenye Neon.');
-        }
-        saveLastKnownUsername(res.profile.username);
-        if (res.profile.invitedByCode) {
-          lockReferrerIfUnlocked(res.profile.invitedByCode);
-          setCapturedRef(res.profile.invitedByCode);
-        } else {
-          lockNoReferrerIfUnlocked();
-          setCapturedRef('');
-        }
-        setProfile(res.profile);
-        setWithdrawalsLoaded(true);
-        setProfileLoading(false);
-        setQuotaExceeded(false);
-        return;
-      }
-      const phoneLockId = await hashPhoneForRefLock(normalizedPhone);
-      let phoneLockStatus: 'exists' | 'missing' | 'unavailable' = 'unavailable';
-      let serverLockedSponsor: string | null = null;
-      let existingLockUsername = '';
-
-      if (phoneLockId) {
-        try {
-          const lockSnap = await raceWithTimeout(
-            getDoc(doc(db, 'phone_ref_locks', phoneLockId)),
-            3000,
-          );
-          if (lockSnap) {
-            if (lockSnap.exists()) {
-              phoneLockStatus = 'exists';
-              const lockData = lockSnap.data();
-              const rawOwner = String(lockData.ownerUsername ?? '').trim().toLowerCase();
-              const cleanOwner = normalizeUsername(rawOwner);
-              if (cleanOwner.length >= 3 && cleanOwner.length <= 24) {
-                existingLockUsername = cleanOwner;
-              }
-              const rawSponsor = String(lockData.sponsorCode ?? '').trim().toLowerCase();
-              if (rawSponsor === NO_REF_SENTINEL) {
-                serverLockedSponsor = NO_REF_SENTINEL;
-              } else {
-                const cleanSponsor = normalizeUsername(rawSponsor);
-                if (cleanSponsor.length >= 3 && cleanSponsor.length <= 24) {
-                  serverLockedSponsor = cleanSponsor;
-                }
-              }
-            } else {
-              phoneLockStatus = 'missing';
-            }
-          }
-        } catch {
-          // Gracefully fall back if lookup fails transiently
-          phoneLockStatus = 'unavailable';
-        }
-      }
-
-      // Meta-style one-account-per-phone guard (blocks duplicate signup via Username OR Google!)
-      if (phoneLockStatus === 'exists') {
-        throw new DuplicateAccountError('phone', existingLockUsername || undefined);
-      }
-
-      // Database-backed username uniqueness guard (covers both Username AND Google signups!)
-      const existingUsernameRef = await raceWithTimeout(
-        getDoc(doc(db, 'referrals', cleanUsername)).catch(() => null),
-        2000,
-      );
-      if (existingUsernameRef?.exists()) {
-        throw new DuplicateAccountError('username', cleanUsername);
-      }
-
-      let rawInvite = localLockedRef;
-      if (serverLockedSponsor === NO_REF_SENTINEL) {
-        rawInvite = '';
-        forceSyncServerReferralLock(NO_REF_SENTINEL);
-      } else if (serverLockedSponsor) {
-        rawInvite = serverLockedSponsor;
-        forceSyncServerReferralLock(serverLockedSponsor);
-      }
-
-      if (rawInvite && rawInvite !== cleanUsername && rawInvite.length >= 3) {
-        try {
-          const ref1Snap = await raceWithTimeout(
-            getDoc(doc(db, 'referrals', rawInvite)),
-            3000,
-          );
-          if (ref1Snap?.exists()) {
-            const d1 = ref1Snap.data();
-            const uid1 = String(d1.ownerUid ?? '');
-            if (uid1 && uid1 !== uid) {
-              validParentCode = rawInvite;
-              upline1Uid = uid1;
-
-              const p2Code = typeof d1.parentCode === 'string' ? d1.parentCode : '';
-              if (p2Code) {
-                const ref2Snap = await raceWithTimeout(
-                  getDoc(doc(db, 'referrals', p2Code)),
-                  1800,
-                );
-                if (ref2Snap?.exists()) {
-                  const d2 = ref2Snap.data();
-                  const uid2 = String(d2.ownerUid ?? '');
-                  if (uid2 && uid2 !== uid && uid2 !== uid1) {
-                    upline2Uid = uid2;
-
-                    const p3Code = typeof d2.parentCode === 'string' ? d2.parentCode : '';
-                    if (p3Code) {
-                      const ref3Snap = await raceWithTimeout(
-                        getDoc(doc(db, 'referrals', p3Code)),
-                        1500,
-                      );
-                      if (ref3Snap?.exists()) {
-                        const d3 = ref3Snap.data();
-                        const uid3 = String(d3.ownerUid ?? '');
-                        if (uid3 && uid3 !== uid && uid3 !== uid1 && uid3 !== uid2) {
-                          upline3Uid = uid3;
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        } catch {
-          // Ignore invalid invite lookup errors
-        }
-      }
-
       const seedWatched = Array.from(
         new Set(guestWallet.watchedIds.filter((id) => Number.isInteger(id) && id > 0)),
       ).slice(0, 100);
       const maxGuestReward = seedWatched.length * 8000;
       const seedProfit = Math.min(maxGuestReward, Math.max(0, Math.round(guestWallet.profit)));
-      const seedBalance = seedProfit;
-
-      const userPath = `users/${uid}`;
-      try {
-        const batch = writeBatch(db);
-
-        const userDoc: Record<string, unknown> = {
-          uid,
-          username: cleanUsername,
-          email: contactEmail,
-          fullName: payload.fullName.trim().slice(0, 80),
-          phone: normalizedPhone,
-          packageId: payload.packageId,
-          activationStatus: 'unpaid',
-          commissionEarned: 0,
-          profit: seedProfit,
-          balance: seedBalance,
-          watchedIds: seedWatched,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        if (validParentCode) {
-          userDoc.invitedByCode = validParentCode;
+      const res = await neonMemberBootstrap({
+        username: cleanUsername,
+        email: contactEmail,
+        fullName: payload.fullName.trim().slice(0, 80),
+        phone: normalizedPhone,
+        packageId: payload.packageId,
+        invitedByCode: localLockedRef || payload.invitedByCode,
+        watchedIds: seedWatched,
+        profit: seedProfit,
+      });
+      if (!res.ok || !res.profile) {
+        if (res.kind === 'phone') {
+          throw new DuplicateAccountError('phone', res.existingUsername, res.error);
         }
-        batch.set(doc(db, 'users', uid), userDoc);
-
-        const refDoc: Record<string, unknown> = {
-          code: cleanUsername,
-          ownerUid: uid,
-          ownerUsername: cleanUsername,
-          createdAt: serverTimestamp(),
-        };
-        if (validParentCode) {
-          refDoc.parentCode = validParentCode;
+        if (res.kind === 'username') {
+          throw new DuplicateAccountError('username', res.existingUsername, res.error);
         }
-        batch.set(doc(db, 'referrals', cleanUsername), refDoc);
-
-        const teamDoc: Record<string, unknown> = {
-          uid,
-          username: cleanUsername,
-          fullName: payload.fullName.trim().slice(0, 80),
-          phone: normalizedPhone,
-          email: contactEmail,
-          packageId: payload.packageId,
-          activationStatus: 'unpaid',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        if (validParentCode && upline1Uid) {
-          teamDoc.invitedByCode = validParentCode;
-          teamDoc.upline1Uid = upline1Uid;
-          if (upline2Uid) teamDoc.upline2Uid = upline2Uid;
-          if (upline3Uid) teamDoc.upline3Uid = upline3Uid;
-        }
-        batch.set(doc(db, 'team_members', uid), teamDoc);
-
-        // Lock phone hash atomically on confirmed first registration (prevents both duplicate signups and sponsor hijacking)
-        if (phoneLockId && phoneLockStatus === 'missing') {
-          batch.set(doc(db, 'phone_ref_locks', phoneLockId), {
-            id: phoneLockId,
-            sponsorCode: validParentCode || NO_REF_SENTINEL,
-            ownerUsername: cleanUsername,
-            lockedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        await batch.commit();
-        saveLastKnownUsername(cleanUsername);
-
-        if (validParentCode) {
-          if (serverLockedSponsor) {
-            forceSyncServerReferralLock(validParentCode);
-          } else {
-            lockReferrerIfUnlocked(validParentCode);
-          }
-          setCapturedRef(validParentCode);
-        } else if (!rawInvite) {
-          if (serverLockedSponsor === NO_REF_SENTINEL) {
-            forceSyncServerReferralLock(NO_REF_SENTINEL);
-          } else {
-            lockNoReferrerIfUnlocked();
-          }
-          setCapturedRef('');
-        }
-
-        const nowIso = new Date().toISOString();
-        setProfile({
-          uid,
-          username: cleanUsername,
-          email: contactEmail,
-          fullName: payload.fullName.trim().slice(0, 80),
-          phone: normalizedPhone,
-          packageId: payload.packageId,
-          activationStatus: 'unpaid',
-          invitedByCode: validParentCode,
-          commissionEarned: 0,
-          profit: seedProfit,
-          balance: seedBalance,
-          watchedIds: seedWatched,
-          videoWithdrawAllowed: false,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        });
-        setProfileLoading(false);
-      } catch (error) {
-        if (isFirestoreQuotaError(error)) {
-          setQuotaExceeded(true);
-          throw new Error(
-            'System Under Maintenance: Mfumo upo kwenye maboresho mafupi ya muda. Tafadhali jaribu tena baadaye.',
-          );
-        }
-        if (isFirestoreUnavailableError(error)) {
-          throw new Error(
-            'Mtandao haupatikani kwa muda. Hakikisha intaneti iko sawa kisha jaribu tena.',
-          );
-        }
-        handleFirestoreError(error, OperationType.CREATE, userPath);
+        throw new Error(res.error || 'Imeshindwa kufungua akaunti kwenye seva. Tafadhali jaribu tena.');
       }
+      saveLastKnownUsername(res.profile.username);
+      if (res.profile.invitedByCode) {
+        lockReferrerIfUnlocked(res.profile.invitedByCode);
+        setCapturedRef(res.profile.invitedByCode);
+      } else {
+        lockNoReferrerIfUnlocked();
+        setCapturedRef('');
+      }
+      setProfile(res.profile);
+      setWithdrawalsLoaded(true);
+      setProfileLoading(false);
+      setQuotaExceeded(false);
     },
-    [dbMode, guestWallet.balance, guestWallet.profit, guestWallet.watchedIds],
+    [guestWallet.profit, guestWallet.watchedIds],
   );
 
   const signUpWithUsername = useCallback(

@@ -830,6 +830,7 @@ export function AdminPage({
       transId?: string | null;
       channel?: string | null;
       autoActivatedNow?: boolean;
+      missingInNeon?: boolean;
       cancelledAttempts?: number;
       sharedPhoneAccounts?: Array<{
         username: string;
@@ -894,9 +895,7 @@ export function AdminPage({
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
   const [adminDataLoading, setAdminDataLoading] = useState(false);
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
-  const [activeBackendMode, setActiveBackendMode] = useState<DbBackendMode>(
-    () => getLastConfirmedDbBackendMode() ?? 'firestore',
-  );
+  const [activeBackendMode, setActiveBackendMode] = useState<DbBackendMode>('neon');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
@@ -2635,6 +2634,116 @@ export function AdminPage({
       setAutoLookupError('Hitilafu ya mtandao wakati wa kukagua oda ya automatic.');
     } finally {
       setAutoLookupLoading(false);
+    }
+  };
+
+  const [syncingMissingUser, setSyncingMissingUser] = useState(false);
+
+  const handleSyncMissingUserFromFirestore = async (ownerUsername: string | null, orderId: string | null) => {
+    if (!adminToken || !ownerUsername) return;
+    if (!isOwnerGoogleVerified) {
+      pushToast('err', 'Ingia kwanza kwa akaunti ya Google ya Admin ili kuvuta taarifa kutoka Firestore.');
+      return;
+    }
+    const cleanHandle = ownerUsername.replace(/^@+/, '').trim().toLowerCase();
+    if (!cleanHandle) return;
+    setSyncingMissingUser(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'users'), where('username', '==', cleanHandle), limit(1)),
+      );
+      if (snap.empty) {
+        pushToast('err', `Akaunti @${cleanHandle} haikupatikana hata kwenye Firestore.`);
+        return;
+      }
+      const userDoc = snap.docs[0];
+      const raw = userDoc.data() as Record<string, unknown>;
+      const toIso = (val: unknown): string | null => {
+        if (!val) return null;
+        if (val instanceof Timestamp) return val.toDate().toISOString();
+        if (typeof val === 'string') return val;
+        if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: unknown }).toDate === 'function') {
+          return ((val as { toDate: () => Date }).toDate()).toISOString();
+        }
+        return null;
+      };
+      // Import as 'unpaid' so ONLY the server's live Selcom check activates the account atomically!
+      const userRow = {
+        uid: String(raw.uid ?? userDoc.id),
+        username: String(raw.username ?? cleanHandle).toLowerCase(),
+        email: typeof raw.email === 'string' ? raw.email : null,
+        fullName: String(raw.fullName ?? cleanHandle),
+        phone: String(raw.phone ?? ''),
+        packageId: typeof raw.packageId === 'string' ? raw.packageId : 'starter',
+        activationStatus: 'unpaid',
+        lastOrderId: orderId || (typeof raw.lastOrderId === 'string' ? raw.lastOrderId : null),
+        invitedByCode: typeof raw.invitedByCode === 'string' ? raw.invitedByCode : null,
+        commissionEarned: Number(raw.commissionEarned ?? 0),
+        lastClaimedCommissionId:
+          typeof raw.lastClaimedCommissionId === 'string' ? raw.lastClaimedCommissionId : null,
+        profit: Number(raw.profit ?? 0),
+        balance: Number(raw.balance ?? 0),
+        watchedIds: Array.isArray(raw.watchedIds) ? raw.watchedIds : [],
+        videoWithdrawAllowed: raw.videoWithdrawAllowed === true,
+        activatedAt: null,
+        createdAt: toIso(raw.createdAt) || new Date().toISOString(),
+        updatedAt: toIso(raw.updatedAt) || new Date().toISOString(),
+      };
+
+      const importRes = await fetch('/api/admin/neon-import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ table: 'users', rows: [userRow] }),
+      });
+      const importJson = (await importRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!importRes.ok || !importJson.ok) {
+        pushToast('err', importJson.error || 'Imeshindwa kuhamisha akaunti kwenda Neon.');
+        return;
+      }
+
+      // Also sync referral node if present so upline/referral link stays intact in Neon
+      try {
+        const refSnap = await getDoc(doc(db, 'referrals', cleanHandle));
+        if (refSnap.exists()) {
+          const rData = refSnap.data() as Record<string, unknown>;
+          await fetch('/api/admin/neon-import', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({
+              table: 'referrals',
+              rows: [
+                {
+                  code: String(rData.code ?? cleanHandle).toLowerCase(),
+                  ownerUid: String(rData.ownerUid ?? userRow.uid),
+                  ownerUsername: String(rData.ownerUsername ?? cleanHandle).toLowerCase(),
+                  parentCode: typeof rData.parentCode === 'string' ? rData.parentCode : null,
+                  createdAt: toIso(rData.createdAt) || userRow.createdAt,
+                },
+              ],
+            }),
+          });
+        }
+      } catch {
+        // Non-blocking referral node copy
+      }
+
+      pushToast('ok', `Akaunti @${cleanHandle} imevutwa kwenye Neon! Inathibitisha malipo sasa...`);
+      // Re-run server-verified Kagua lookup to check Selcom live & auto-activate atomically
+      await handleRunAutoOrderLookup(undefined, orderId || cleanHandle);
+      void loadAdminFirestoreData(false, true, false);
+    } catch {
+      pushToast('err', 'Hitilafu wakati wa kuvuta akaunti kutoka Firestore.');
+    } finally {
+      setSyncingMissingUser(false);
     }
   };
 
@@ -7337,7 +7446,9 @@ export function AdminPage({
                     ) : v.kind === 'paid_stuck' ? (
                       <>
                         <p className="break-words text-xs font-extrabold text-amber-200">
-                          IMELIPWA — INASUBIRI KUFUNGUKA
+                          {v.missingInNeon
+                            ? 'IMELIPWA — HAYUPO KWENYE NEON (IKO FIRESTORE)'
+                            : 'IMELIPWA — INASUBIRI KUFUNGUKA'}
                         </p>
                         {(v.ownerUsername || details.length > 0) && (
                           <p className="mt-1 break-words font-mono text-[10px] text-amber-100/90">
@@ -7347,8 +7458,31 @@ export function AdminPage({
                           </p>
                         )}
                         <p className="mt-1 text-[10px] text-amber-100/95">
-                          Mfumo unathibitisha na kufungua moja kwa moja; hakikisha akaunti ya mteja inalingana na oda hii.
+                          {v.missingInNeon
+                            ? `Malipo yamethibitishwa, lakini akaunti ya @${v.ownerUsername || 'mteja'} ilihifadhiwa Firestore badala ya Neon. Bonyeza hapa chini kuivuta kwenye Neon ili ithibitishwe na kuwashwa moja kwa moja.`
+                            : 'Mfumo unathibitisha na kufungua moja kwa moja; hakikisha akaunti ya mteja inalingana na oda hii.'}
                         </p>
+                        {v.missingInNeon && v.ownerUsername && (
+                          <button
+                            type="button"
+                            disabled={syncingMissingUser}
+                            onClick={() =>
+                              void handleSyncMissingUserFromFirestore(v.ownerUsername, v.orderId)
+                            }
+                            className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-[#0A192F] shadow-sm transition hover:bg-amber-300 disabled:opacity-60"
+                          >
+                            {syncingMissingUser ? (
+                              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw className="size-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {syncingMissingUser
+                                ? 'Inavuta & Kuthibitisha...'
+                                : 'Vuta & Sawazisha kutoka Firestore'}
+                            </span>
+                          </button>
+                        )}
                       </>
                     ) : v.kind === 'pending' ? (
                       <>

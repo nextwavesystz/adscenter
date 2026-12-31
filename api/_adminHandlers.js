@@ -722,6 +722,7 @@ export async function handleAdminSelcomLookup(req, res) {
 
     let liveSelcom = null;
     let autoActivatedNow = false;
+    let userMissingInNeon = false;
     const creds = getSelcomCredentials();
 
     if (creds && candidatesToVerify.length > 0) {
@@ -770,6 +771,9 @@ export async function handleAdminSelcomLookup(req, res) {
             });
             if (act?.activated) {
               autoActivatedNow = !act.alreadyActivated;
+              userMissingInNeon = false;
+            } else if (act?.reason === 'user_not_found') {
+              userMissingInNeon = true;
             }
             break; // Stop checking once a COMPLETED payment is found!
           }
@@ -879,6 +883,7 @@ export async function handleAdminSelcomLookup(req, res) {
         amount: liveSelcom?.amount ?? matchedOrder?.amount ?? null,
         status: 'COMPLETED',
         autoActivatedNow: false,
+        missingInNeon: userMissingInNeon || !ownerUser,
         ...meta,
       };
     } else if (failedStates.has(ordStatus)) {

@@ -109,10 +109,10 @@ export function invalidateDbBackendModeCache(): void {
 }
 
 export async function fetchDbBackendModeState(forceRefresh = false): Promise<DbModeState> {
-  if (!forceRefresh && cachedMode && Date.now() - cachedMode.fetchedAt < MODE_CACHE_TTL_MS) {
+  if (!forceRefresh && cachedMode && cachedMode.mode === 'neon' && Date.now() - cachedMode.fetchedAt < MODE_CACHE_TTL_MS) {
     return {
       ok: true,
-      mode: cachedMode.mode,
+      mode: 'neon',
       updatedAt: cachedMode.updatedAt,
       locked: true,
     };
@@ -124,38 +124,29 @@ export async function fetchDbBackendModeState(forceRefresh = false): Promise<DbM
       headers: { 'Cache-Control': 'no-cache' },
     });
     if (!res.ok) {
-      const fallback = cachedMode ?? persisted;
       return {
         ok: false,
-        mode: fallback?.mode ?? 'firestore',
-        updatedAt: fallback?.updatedAt,
-        fromCache: Boolean(fallback),
+        mode: 'neon',
+        updatedAt: cachedMode?.updatedAt ?? persisted?.updatedAt,
+        locked: true,
+        fromCache: true,
       };
     }
     const data = (await res.json().catch(() => null)) as DbModeResponse | null;
-    if (!data?.ok || (data.mode !== 'neon' && data.mode !== 'firestore')) {
-      const fallback = cachedMode ?? persisted;
-      return {
-        ok: false,
-        mode: fallback?.mode ?? 'firestore',
-        updatedAt: fallback?.updatedAt,
-        fromCache: Boolean(fallback),
-      };
-    }
-    syncDbBackendModeCache(data.mode, data.updatedAt);
+    syncDbBackendModeCache('neon', data?.updatedAt);
     return {
       ok: true,
-      mode: data.mode,
-      updatedAt: data.updatedAt,
+      mode: 'neon',
+      updatedAt: data?.updatedAt,
       locked: true,
     };
   } catch {
-    const fallback = cachedMode ?? persisted;
     return {
       ok: false,
-      mode: fallback?.mode ?? 'firestore',
-      updatedAt: fallback?.updatedAt,
-      fromCache: Boolean(fallback),
+      mode: 'neon',
+      updatedAt: cachedMode?.updatedAt ?? persisted?.updatedAt,
+      locked: true,
+      fromCache: true,
     };
   }
 }
