@@ -7025,30 +7025,30 @@ export function AdminPage({
         )}
 
         {/* Selcom Payment Gateway & Live IP Diagnostics */}
-        <section className="grid gap-5 lg:grid-cols-12">
-          <div className="rounded-[26px] border border-[#17356B] bg-gradient-to-br from-[#040D1E] via-[#071836] to-[#0A2250] p-5 text-white shadow-xl shadow-blue-950/25 lg:col-span-7">
+        <section className="grid min-w-0 max-w-full gap-5 lg:grid-cols-12">
+          <div className="min-w-0 max-w-full overflow-hidden rounded-[26px] border border-[#17356B] bg-gradient-to-br from-[#040D1E] via-[#071836] to-[#0A2250] p-4 text-white shadow-xl shadow-blue-950/25 sm:p-5 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="grid size-9 place-items-center rounded-xl bg-[#155EEF]/30 text-sky-300 ring-1 ring-sky-400/30">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#155EEF]/30 text-sky-300 ring-1 ring-sky-400/30">
                   <Activity className="size-4" aria-hidden="true" />
                 </span>
-                <div>
-                  <h2 className="font-display text-base font-bold text-white">
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-display text-base font-bold leading-snug text-white">
                     Hali ya Mfumo wa Malipo (Selcom)
                   </h2>
-                  <p className="text-xs text-sky-200/85">
+                  <p className="text-xs leading-snug text-sky-200/85">
                     Kagua muunganisho wa API na IP whitelist moja kwa moja
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <a
                   href="/api/selcom/relay-download"
                   download="selcom-relay.php"
                   className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[#244A8D] bg-[#0C2147] px-3.5 py-2 text-xs font-bold text-sky-100 transition hover:bg-[#133166]"
                 >
-                  <Download className="size-3.5" aria-hidden="true" />
+                  <Download className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>{relayConfigured ? 'Sasisha Relay PHP' : 'Pakua Relay PHP'}</span>
                 </a>
 
@@ -7061,40 +7061,40 @@ export function AdminPage({
                   className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#155EEF] px-4 py-2 text-xs font-bold text-white shadow-md shadow-blue-600/30 transition-colors hover:bg-[#1D6BFF] disabled:opacity-60"
                 >
                   {diagLoading ? (
-                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
                   ) : (
-                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                    <RefreshCw className="size-3.5 shrink-0" aria-hidden="true" />
                   )}
                   <span>Kagua Selcom & IP</span>
                 </OneUITabButton>
               </div>
             </div>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
+            <div className="mt-4 grid min-w-0 gap-3 sm:grid-cols-3">
+              <LiveSpringCard jiggleIntensity="soft" className="min-w-0 rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
                 <p className="text-[11px] font-semibold text-sky-200/85">Selcom Keys</p>
                 <p className="mt-1 font-display text-sm font-bold text-white">
                   {selcomConfigured ? 'Zimewekwa' : 'Hazijawekwa'}
                 </p>
-                <p className="mt-0.5 font-mono text-[10px] text-sky-300/90 tabular-nums">
+                <p className="mt-0.5 break-words font-mono text-[10px] text-sky-300/90 tabular-nums">
                   API Vendor: {selcomVendor || 'TILL61234721'} · Manual: 61251618
                 </p>
               </LiveSpringCard>
-              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
+              <LiveSpringCard jiggleIntensity="soft" className="min-w-0 rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
                 <p className="text-[11px] font-semibold text-sky-200/85">Relay Gateway</p>
                 <p className="mt-1 font-display text-sm font-bold text-white">
                   {relayConfigured ? 'Imeunganishwa' : 'Moja kwa moja'}
                 </p>
                 {diagResult?.relayPingOk !== undefined && diagResult?.relayPingOk !== null && (
-                  <p className="mt-0.5 font-mono text-[10px] text-sky-300/90">
+                  <p className="mt-0.5 break-words font-mono text-[10px] text-sky-300/90">
                     Ping: {diagResult.relayPingOk ? 'OK' : 'Haifikiki'} · SMS Relay:{' '}
                     {diagResult.relayNuntioReady ? 'Tayari' : 'Sasisha PHP'}
                   </p>
                 )}
               </LiveSpringCard>
-              <LiveSpringCard jiggleIntensity="soft" className="rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
+              <LiveSpringCard jiggleIntensity="soft" className="min-w-0 rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 shadow-inner shadow-blue-950/40">
                 <p className="text-[11px] font-semibold text-sky-200/85">Server Egress IP</p>
-                <p className="mt-1 font-mono text-sm font-bold text-sky-300 tabular-nums">
+                <p className="mt-1 break-words font-mono text-sm font-bold text-sky-300 tabular-nums">
                   {diagResult?.egressIp || 'Bonyeza Kagua'}
                 </p>
               </LiveSpringCard>
@@ -7122,22 +7122,22 @@ export function AdminPage({
 
             <form
               onSubmit={(e) => void handleRunSelcomTestPush(e)}
-              className="mt-4 flex flex-col gap-2 rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 sm:flex-row sm:items-center"
+              className="mt-4 flex min-w-0 max-w-full flex-col gap-2 rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5 sm:flex-row sm:items-center"
             >
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-white">Jaribu Kutuma PIN Kwenye Simu (Live Push)</p>
-                <p className="text-[11px] text-sky-200/85">
+                <p className="text-xs font-bold leading-snug text-white">Jaribu Kutuma PIN Kwenye Simu (Live Push)</p>
+                <p className="text-[11px] leading-snug text-sky-200/85">
                   Hujaribu oda halisi ya TSh 1,000/= na kuonyesha kama Selcom inarusha PIN au inarudisha kosa.
                 </p>
               </div>
-              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+              <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row">
                 <input
                   type="tel"
                   inputMode="tel"
                   value={selcomTestPhone}
                   onChange={(e) => setSelcomTestPhone(e.target.value)}
                   placeholder="07XXXXXXXX"
-                  className="min-h-10 w-full rounded-xl border border-[#2A539B] bg-[#050E1F] px-3 font-mono text-xs font-bold text-white outline-none placeholder:text-sky-200/50 focus:border-[#3B82F6] focus:ring-2 focus:ring-blue-500/25 sm:w-40"
+                  className="min-h-10 w-full min-w-0 rounded-xl border border-[#2A539B] bg-[#050E1F] px-3 font-mono text-xs font-bold text-white outline-none placeholder:text-sky-200/50 focus:border-[#3B82F6] focus:ring-2 focus:ring-blue-500/25 sm:w-40"
                 />
                 <OneUITabButton
                   pressScale={0.935}
@@ -7161,23 +7161,23 @@ export function AdminPage({
               if (!shown) return null;
               return (
                 <div
-                  className={`mt-3 rounded-2xl border px-4 py-3 text-xs ${
+                  className={`mt-3 min-w-0 max-w-full overflow-hidden rounded-2xl border px-3.5 py-3 text-xs ${
                     shown.ok
                       ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100'
                       : 'border-rose-400/35 bg-rose-500/15 text-rose-100'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                    <span>
+                    <span className="min-w-0 break-words">
                       {shown.ok
                         ? `PIN Push Imekubaliwa (${shown.result || 'SUCCESS'} · Code ${shown.resultcode || '000'})`
                         : `PIN Push Imekwama (${shown.step || 'checkout'}${shown.resultcode ? ` · Code ${shown.resultcode}` : ''})`}
                     </span>
                     {shown.orderId && (
-                      <span className="font-mono text-[11px] opacity-85">{shown.orderId}</span>
+                      <span className="break-all font-mono text-[11px] opacity-85">{shown.orderId}</span>
                     )}
                   </div>
-                  <p className="mt-1 text-[11px] leading-relaxed opacity-90">
+                  <p className="mt-1 break-words text-[11px] leading-relaxed opacity-90">
                     {shown.error || shown.message || shown.gatewayMessage || 'Imejaribiwa.'}
                   </p>
                   {shown.paymentGatewayUrl && /^https:\/\//i.test(shown.paymentGatewayUrl) && (
@@ -7196,12 +7196,12 @@ export function AdminPage({
             })()}
 
             {/* Dedicated Automatic USSD Push (DREAMNET STORE 1 · Till 61234721) Transaction Checker */}
-            <div className="mt-4 space-y-2.5 rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5">
-              <div>
-                <p className="text-xs font-bold text-white">
+            <div className="mt-4 min-w-0 max-w-full space-y-2.5 overflow-hidden rounded-2xl border border-[#1E3F7A] bg-[#0B1E42]/95 p-3.5">
+              <div className="min-w-0">
+                <p className="break-words text-xs font-bold leading-snug text-white">
                   Kagua Miamala ya Automatic (DREAMNET STORE 1 · Till 61234721)
                 </p>
-                <p className="mt-0.5 text-[11px] text-sky-200/85">
+                <p className="mt-0.5 break-words text-[11px] leading-snug text-sky-200/85">
                   Tafuta <span className="font-mono">Order AC...</span>, <span className="font-mono">Ref</span>,{' '}
                   <span className="font-mono">TransID</span>, simu, au <span className="font-mono">@username</span> kuona
                   kama muamala umelipwa na umewasha akaunti ipi.
@@ -7511,17 +7511,17 @@ export function AdminPage({
             </div>
           </div>
 
-          <div className="rounded-[26px] border border-[#DCE5F4] bg-white p-5 shadow-xs lg:col-span-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-base font-bold text-[#0A192F]">
+          <div className="min-w-0 max-w-full overflow-hidden rounded-[26px] border border-[#DCE5F4] bg-white p-4 shadow-xs sm:p-5 lg:col-span-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="min-w-0 font-display text-base font-bold text-[#0A192F]">
                 Oda za Seva ({serverOrders.length})
               </h2>
               <button
                 type="button"
                 onClick={() => adminToken && void fetchOverview(adminToken)}
-                className="inline-flex items-center gap-1 text-xs font-bold text-[#155EEF] hover:underline"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-bold text-[#155EEF] hover:underline"
               >
-                <RefreshCw className="size-3.5" aria-hidden="true" />
+                <RefreshCw className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>Onyesha upya</span>
               </button>
             </div>
@@ -7565,7 +7565,7 @@ export function AdminPage({
                 wateja itaonekana hapa papo hapo.
               </p>
             ) : (
-              <div className="mt-3 max-h-80 space-y-2 overflow-y-auto pr-1">
+              <div className="mt-3 max-h-80 min-w-0 space-y-2 overflow-y-auto pr-0.5">
                 {serverOrders
                   .filter((o) => {
                     const st = String(o.status || '').toUpperCase();
@@ -7582,43 +7582,43 @@ export function AdminPage({
                     return (
                       <div
                         key={ord.orderId}
-                        className="flex items-center justify-between gap-2 rounded-xl bg-[#F8FAFD] px-3 py-2 text-xs ring-1 ring-slate-200/70"
+                        className="min-w-0 space-y-1.5 rounded-xl bg-[#F8FAFD] px-3 py-2.5 text-xs ring-1 ring-slate-200/70"
                       >
-                        <div className="min-w-0">
-                          <p className="truncate font-mono text-[11px] font-bold text-[#0A192F]">
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <p className="min-w-0 flex-1 truncate font-mono text-[11px] font-bold text-[#0A192F]">
                             {ord.orderId}
                           </p>
-                          <p className="truncate text-[10px] text-slate-500">
+                          <p className="shrink-0 font-mono text-[11px] font-extrabold text-[#0A192F] tabular-nums">
+                            {formatTsh(ord.amount)}
+                          </p>
+                        </div>
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <p className="min-w-0 flex-1 truncate text-[10px] text-slate-500">
                             {ord.activatedByUsername || ord.username
                               ? `@${ord.activatedByUsername || ord.username} · `
                               : ''}
                             {formatPhone(ord.phone)} · {(ord.packageId || 'starter').toUpperCase()}
                           </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <div className="text-right">
-                            <p className="font-mono text-[11px] font-bold text-[#0A192F]">
-                              {formatTsh(ord.amount)}
-                            </p>
-                            <p
-                              className={`text-[10px] font-extrabold ${
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
                                 isPaid
-                                  ? 'text-emerald-700'
+                                  ? 'bg-emerald-100 text-emerald-800'
                                   : isPending
-                                    ? 'text-[#155EEF]'
-                                    : 'text-rose-600'
+                                    ? 'bg-sky-100 text-[#155EEF]'
+                                    : 'bg-rose-100 text-rose-700'
                               }`}
                             >
                               {st}
-                            </p>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleRunAutoOrderLookup(undefined, ord.orderId)}
+                              className="rounded-lg bg-purple-100 px-2.5 py-1 text-[10px] font-bold text-purple-800 transition hover:bg-purple-200"
+                            >
+                              Kagua
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleRunAutoOrderLookup(undefined, ord.orderId)}
-                            className="rounded-lg bg-purple-100 px-2 py-1 text-[10px] font-bold text-purple-800 hover:bg-purple-200"
-                          >
-                            Kagua
-                          </button>
                         </div>
                       </div>
                     );
