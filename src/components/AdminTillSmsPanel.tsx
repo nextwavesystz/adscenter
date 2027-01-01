@@ -29,7 +29,7 @@ import { formatTsh } from '../constants/config';
 import { MERCHANT_SMS_PHONE, SELCOM_BUSINESS_NAME, SELCOM_LIPA_NAMBA } from '../constants/lipaNamba';
 import { PACKAGE_RANK, type PackageId } from '../constants/packages';
 import type { MemberProfile } from '../hooks/useMemberSession';
-import { OS_SPRING_SOFT } from '../utils/motion';
+import { OS_SPRING_CONTROL, OS_SPRING_SOFT } from '../utils/motion';
 import { LiveSpringCard } from './LiveSpringCard';
 import { OneUITabButton } from './OneUITabButton';
 
@@ -948,33 +948,45 @@ export function AdminTillSmsPanel({
                             <p className="mt-1 select-none truncate font-mono text-[11px] font-semibold text-[#0A192F]">
                               {showSecret ? webhookSecret : '••••••••••••••••••••••••••••••••'}
                             </p>
-                            {!envLocked && confirmRotate && (
-                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] text-amber-900">
-                                <span className="font-semibold">
-                                  Una uhakika unataka kubadili Secret Key?
-                                </span>
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmRotate(false)}
-                                    className="rounded bg-white px-2 py-0.5 font-bold text-slate-700 ring-1 ring-amber-200"
-                                  >
-                                    Hapana
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={rotating}
-                                    onClick={() => {
-                                      setConfirmRotate(false);
-                                      void handleRotateSecret();
-                                    }}
-                                    className="rounded bg-amber-700 px-2 py-0.5 font-bold text-white"
-                                  >
-                                    {rotating ? '...' : 'Ndio, Badili'}
-                                  </button>
-                                </div>
-                              </div>
-                            )}
+                            <AnimatePresence>
+                              {!envLocked && confirmRotate && (
+                                <motion.div
+                                  initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                                  exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                                  transition={OS_SPRING_SOFT}
+                                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] text-amber-900"
+                                >
+                                  <span className="font-semibold">
+                                    Una uhakika unataka kubadili Secret Key?
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <OneUITabButton
+                                      pressScale={0.92}
+                                      swellScale={1.05}
+                                      type="button"
+                                      onClick={() => setConfirmRotate(false)}
+                                      className="rounded bg-white px-2 py-0.5 font-bold text-slate-700 ring-1 ring-amber-200"
+                                    >
+                                      Hapana
+                                    </OneUITabButton>
+                                    <OneUITabButton
+                                      pressScale={0.92}
+                                      swellScale={1.05}
+                                      type="button"
+                                      disabled={rotating}
+                                      onClick={() => {
+                                        setConfirmRotate(false);
+                                        void handleRotateSecret();
+                                      }}
+                                      className="rounded bg-amber-700 px-2 py-0.5 font-bold text-white"
+                                    >
+                                      {rotating ? '...' : 'Ndio, Badili'}
+                                    </OneUITabButton>
+                                  </div>
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
                           </div>
 
                           <div className="rounded-xl bg-[#F8FAFD] p-2.5 ring-1 ring-slate-200/80">
@@ -1108,16 +1120,28 @@ export function AdminTillSmsPanel({
                       placeholder="Kagua fake: tafuta Ref, Order ID (TILL_AUTO_...), Jina, Simu, au @username..."
                       className="w-full rounded-lg border border-[#D5E0F0] bg-[#F8FAFD] py-2 pr-8 pl-8 text-[11px] font-medium text-[#0A192F] outline-none focus:border-[#155EEF] focus:bg-white"
                     />
-                    {smsQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSmsQuery('')}
-                        aria-label="Futa utafutaji"
-                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                      >
-                        <X className="size-3.5" aria-hidden="true" />
-                      </button>
-                    )}
+                    <AnimatePresence>
+                      {smsQuery && (
+                        <motion.div
+                          initial={{ opacity: 0, scale: 0.72 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.72 }}
+                          transition={OS_SPRING_CONTROL}
+                          className="absolute top-1/2 right-2 -translate-y-1/2"
+                        >
+                          <OneUITabButton
+                            pressScale={0.86}
+                            swellScale={1.08}
+                            type="button"
+                            onClick={() => setSmsQuery('')}
+                            aria-label="Futa utafutaji"
+                            className="rounded p-0.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                          >
+                            <X className="size-3.5" aria-hidden="true" />
+                          </OneUITabButton>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1129,41 +1153,61 @@ export function AdminTillSmsPanel({
                         { id: 'claimed', label: `Zimetumika (${claimedCount})` },
                         { id: 'ignored', label: `Zimepuuzwa (${ignoredCount})` },
                       ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setSmsStatusFilter(f.id)}
-                        className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
-                          smsStatusFilter === f.id
-                            ? f.id === 'stuck'
-                              ? 'bg-amber-600 text-white'
-                              : 'bg-[#155EEF] text-white'
-                            : f.id === 'stuck'
-                              ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
+                    ).map((f) => {
+                      const isActive = smsStatusFilter === f.id;
+                      return (
+                        <OneUITabButton
+                          key={f.id}
+                          pressScale={0.935}
+                          swellScale={1.04}
+                          type="button"
+                          onClick={() => setSmsStatusFilter(f.id)}
+                          className={`relative rounded-lg px-2 py-1 text-[10px] font-bold transition-colors ${
+                            isActive
+                              ? 'text-white'
+                              : f.id === 'stuck'
+                                ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {isActive && (
+                            <motion.span
+                              layoutId="tillSmsFilterPill"
+                              transition={OS_SPRING_CONTROL}
+                              className={`absolute inset-0 rounded-lg shadow-sm ${
+                                f.id === 'stuck'
+                                  ? 'bg-amber-600 shadow-amber-600/25'
+                                  : 'bg-[#155EEF] shadow-blue-600/25'
+                              }`}
+                            />
+                          )}
+                          <span className="relative z-10">{f.label}</span>
+                        </OneUITabButton>
+                      );
+                    })}
                   </div>
 
-                  {searchVerdict && (
-                    <div
-                      className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-[11px] ${
-                        searchVerdict.kind === 'claimed' ||
-                        searchVerdict.kind === 'member_order_used'
-                          ? 'bg-emerald-50 text-emerald-950 ring-1 ring-emerald-200'
-                          : searchVerdict.kind === 'claimed_stuck'
-                            ? 'bg-amber-50 text-amber-950 ring-1 ring-amber-300'
-                            : searchVerdict.kind === 'push_channel'
-                              ? 'bg-purple-50 text-purple-950 ring-1 ring-purple-200'
-                              : searchVerdict.kind === 'unmatched'
-                                ? 'bg-sky-50 text-sky-950 ring-1 ring-sky-200'
-                                : 'bg-rose-50 text-rose-950 ring-1 ring-rose-200'
-                      }`}
-                    >
+                  <AnimatePresence mode="wait">
+                    {searchVerdict && (
+                      <motion.div
+                        key={`sms-verdict-${searchVerdict.kind}-${trimmedQuery}`}
+                        initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                        transition={OS_SPRING_SOFT}
+                        className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-[11px] ${
+                          searchVerdict.kind === 'claimed' ||
+                          searchVerdict.kind === 'member_order_used'
+                            ? 'bg-emerald-50 text-emerald-950 ring-1 ring-emerald-200'
+                            : searchVerdict.kind === 'claimed_stuck'
+                              ? 'bg-amber-50 text-amber-950 ring-1 ring-amber-300'
+                              : searchVerdict.kind === 'push_channel'
+                                ? 'bg-purple-50 text-purple-950 ring-1 ring-purple-200'
+                                : searchVerdict.kind === 'unmatched'
+                                  ? 'bg-sky-50 text-sky-950 ring-1 ring-sky-200'
+                                  : 'bg-rose-50 text-rose-950 ring-1 ring-rose-200'
+                        }`}
+                      >
                       {searchVerdict.kind === 'not_found' || searchVerdict.kind === 'claimed_stuck' ? (
                         <ShieldAlert
                           className={`mt-0.5 size-4 shrink-0 ${
@@ -1250,9 +1294,10 @@ export function AdminTillSmsPanel({
                             </p>
                           </>
                         )}
-                      </div>
-                    </div>
-                  )}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
 
                 <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
@@ -1297,11 +1342,13 @@ export function AdminTillSmsPanel({
                                 </span>
                               )}
                               {rec.parsed.receiptCode && (
-                                <button
+                                <OneUITabButton
+                                  pressScale={0.92}
+                                  swellScale={1.05}
                                   type="button"
                                   title="Nakili Ref"
                                   onClick={() => void copyText(`ref-${rec.id}`, rec.parsed.receiptCode || '', 'Ref')}
-                                  className="inline-flex items-center gap-1 rounded-md bg-[#EEF3FC] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#155EEF] hover:bg-[#dce8fb]"
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#EEF3FC] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#155EEF] transition-colors hover:bg-[#dce8fb]"
                                 >
                                   <span>Ref: {rec.parsed.receiptCode}</span>
                                   {copiedKey === `ref-${rec.id}` ? (
@@ -1309,7 +1356,7 @@ export function AdminTillSmsPanel({
                                   ) : (
                                     <Copy className="size-2.5" aria-hidden="true" />
                                   )}
-                                </button>
+                                </OneUITabButton>
                               )}
                               {rec.parsed.transId && rec.parsed.transId !== rec.parsed.receiptCode && (
                                 <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
@@ -1357,13 +1404,15 @@ export function AdminTillSmsPanel({
                                       </span>
                                     )}
                                     {rec.claimedOrderId && (
-                                      <button
+                                      <OneUITabButton
+                                        pressScale={0.92}
+                                        swellScale={1.05}
                                         type="button"
                                         title="Nakili Order ID"
                                         onClick={() =>
                                           void copyText(`ord-${rec.id}`, rec.claimedOrderId || '', 'Order ID')
                                         }
-                                        className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-700 hover:bg-slate-200"
+                                        className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-700 transition-colors hover:bg-slate-200"
                                       >
                                         <span>{rec.claimedOrderId}</span>
                                         {copiedKey === `ord-${rec.id}` ? (
@@ -1371,7 +1420,7 @@ export function AdminTillSmsPanel({
                                         ) : (
                                           <Copy className="size-2.5 text-slate-500" aria-hidden="true" />
                                         )}
-                                      </button>
+                                      </OneUITabButton>
                                     )}
                                     {rec.claimedAt && (
                                       <span className="font-mono text-[9px] text-slate-400">
@@ -1385,13 +1434,15 @@ export function AdminTillSmsPanel({
                                   <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800">
                                     Tayari
                                   </span>
-                                  <button
+                                  <OneUITabButton
+                                    pressScale={0.92}
+                                    swellScale={1.05}
                                     type="button"
                                     onClick={() => void handleToggleRecordStatus(rec.id, 'ignored')}
-                                    className="text-[10px] font-bold text-slate-400 hover:text-slate-700"
+                                    className="rounded px-1.5 py-0.5 text-[10px] font-bold text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
                                   >
                                     Puuza
-                                  </button>
+                                  </OneUITabButton>
                                 </>
                               ) : (
                                 <>
@@ -1404,13 +1455,15 @@ export function AdminTillSmsPanel({
                                   !isPushSmsRecord(rec) &&
                                   rec.parsed.isIncomingPayment &&
                                   (rec.parsed.amount ?? 0) >= 20000 ? (
-                                    <button
+                                    <OneUITabButton
+                                      pressScale={0.92}
+                                      swellScale={1.05}
                                       type="button"
                                       onClick={() => void handleToggleRecordStatus(rec.id, 'unmatched')}
-                                      className="text-[10px] font-bold text-[#155EEF] hover:underline"
+                                      className="rounded px-1.5 py-0.5 text-[10px] font-bold text-[#155EEF] transition-colors hover:bg-[#EEF3FC]"
                                     >
                                       Rudisha
-                                    </button>
+                                    </OneUITabButton>
                                   ) : isPushSmsRecord(rec) ? (
                                     <span className="text-[10px] font-semibold text-purple-700">
                                       Imetengwa

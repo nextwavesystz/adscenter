@@ -89,7 +89,7 @@ import {
   idbGetAdminSnapshot,
   idbSetAdminSnapshot,
 } from '../utils/adminSnapshotDb';
-import { OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT, triggerHapticTap } from '../utils/motion';
+import { OS_SPRING_CONTROL, OS_SPRING_ELASTIC, OS_SPRING_PAGE, OS_SPRING_SOFT, triggerHapticTap } from '../utils/motion';
 import { hashPhoneForRefLock, NO_REF_SENTINEL } from '../utils/referralLock';
 import { AdminTillSmsPanel } from './AdminTillSmsPanel';
 import { AdminNeonPanel } from './AdminNeonPanel';
@@ -5568,7 +5568,11 @@ export function AdminPage({
                                                 : 'text-slate-500'
                                             }`}
                                           >
-                                            {isTill ? `Lipa Namba: ${tillDisplay}` : `Order: ${m.lastOrderId}`}
+                                            {isTill
+                                              ? isUnpaidTill
+                                                ? `Alichoandika: ${tillDisplay}`
+                                                : `Lipa Namba: ${tillDisplay}`
+                                              : `Order: ${m.lastOrderId}`}
                                           </span>
                                           {isUnpaidTill && (
                                             <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
@@ -7355,20 +7359,32 @@ export function AdminPage({
                     placeholder="@username, simu, Ref, au Order AC..."
                     className="min-h-10 w-full rounded-xl border border-[#2A539B] bg-[#050E1F] py-2 pr-8 pl-9 font-mono text-xs text-white outline-none placeholder:text-sky-200/45 focus:border-[#3B82F6] focus:ring-2 focus:ring-blue-500/25"
                   />
-                  {autoLookupQuery && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAutoLookupQuery('');
-                        setAutoLookupResult(null);
-                        setAutoLookupError(null);
-                      }}
-                      aria-label="Futa utafutaji wa automatic"
-                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-sky-300/70 hover:bg-white/10 hover:text-white"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </button>
-                  )}
+                  <AnimatePresence>
+                    {autoLookupQuery && (
+                      <motion.div
+                        initial={{ opacity: 0, scale: 0.72 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.72 }}
+                        transition={OS_SPRING_CONTROL}
+                        className="absolute top-1/2 right-2 -translate-y-1/2"
+                      >
+                        <OneUITabButton
+                          pressScale={0.86}
+                          swellScale={1.08}
+                          type="button"
+                          onClick={() => {
+                            setAutoLookupQuery('');
+                            setAutoLookupResult(null);
+                            setAutoLookupError(null);
+                          }}
+                          aria-label="Futa utafutaji wa automatic"
+                          className="rounded-md p-1 text-sky-300/70 transition-colors hover:bg-white/10 hover:text-white"
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                        </OneUITabButton>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
                 <OneUITabButton
                   pressScale={0.935}
@@ -7386,13 +7402,23 @@ export function AdminPage({
                 </OneUITabButton>
               </form>
 
-              {autoLookupError && (
-                <div className="rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-[11px] font-semibold text-rose-100">
-                  {autoLookupError}
-                </div>
-              )}
+              <AnimatePresence mode="wait">
+                {autoLookupError && (
+                  <motion.div
+                    key={`auto-err-${autoLookupError}`}
+                    initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                    transition={OS_SPRING_SOFT}
+                    className="rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-[11px] font-semibold text-rose-100"
+                  >
+                    {autoLookupError}
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
-              {autoLookupResult && (() => {
+              <AnimatePresence mode="wait">
+                {autoLookupResult && (() => {
                 const v = autoLookupResult.verdict ?? {
                   kind: 'not_found' as const,
                   orderId: null,
@@ -7413,7 +7439,12 @@ export function AdminPage({
                 const cancelledAttempts = v.cancelledAttempts ?? 0;
 
                 return (
-                  <div
+                  <motion.div
+                    key={`verdict-${autoLookupResult.query}-${v.kind}-${v.orderId || ''}-${v.missingInNeon ? 'fs' : 'ok'}`}
+                    initial={{ opacity: 0, y: 12, scale: 0.965 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -8, scale: 0.97 }}
+                    transition={OS_SPRING_SOFT}
                     className={`min-w-0 max-w-full rounded-xl border p-3 text-[11px] leading-relaxed ${
                       v.kind === 'activated'
                         ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100'
@@ -7463,13 +7494,15 @@ export function AdminPage({
                             : 'Mfumo unathibitisha na kufungua moja kwa moja; hakikisha akaunti ya mteja inalingana na oda hii.'}
                         </p>
                         {v.missingInNeon && v.ownerUsername && (
-                          <button
+                          <OneUITabButton
+                            pressScale={0.935}
+                            swellScale={1.045}
                             type="button"
                             disabled={syncingMissingUser}
                             onClick={() =>
                               void handleSyncMissingUserFromFirestore(v.ownerUsername, v.orderId)
                             }
-                            className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-[#0A192F] shadow-sm transition hover:bg-amber-300 disabled:opacity-60"
+                            className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-[#0A192F] shadow-sm transition-colors hover:bg-amber-300 disabled:opacity-60"
                           >
                             {syncingMissingUser ? (
                               <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -7481,7 +7514,7 @@ export function AdminPage({
                                 ? 'Inavuta & Kuthibitisha...'
                                 : 'Vuta & Sawazisha kutoka Firestore'}
                             </span>
-                          </button>
+                          </OneUITabButton>
                         )}
                       </>
                     ) : v.kind === 'pending' ? (
@@ -7545,9 +7578,10 @@ export function AdminPage({
                         .
                       </p>
                     )}
-                  </div>
+                  </motion.div>
                 );
               })()}
+              </AnimatePresence>
             </div>
           </div>
 
@@ -7671,7 +7705,9 @@ export function AdminPage({
                       : `Oda za Seva (${activeOrders.length})`}
                   </h2>
                   {isLookupFiltered ? (
-                    <button
+                    <OneUITabButton
+                      pressScale={0.93}
+                      swellScale={1.045}
                       type="button"
                       onClick={() => {
                         setAutoLookupResult(null);
@@ -7679,51 +7715,62 @@ export function AdminPage({
                         setAutoLookupQuery('');
                         setServerOrderFilter('all');
                       }}
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-[#0A192F] transition hover:bg-slate-200"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-[#0A192F] transition-colors hover:bg-slate-200"
                     >
                       <X className="size-3 shrink-0" aria-hidden="true" />
                       <span>Onyesha zote</span>
-                    </button>
+                    </OneUITabButton>
                   ) : (
-                    <button
+                    <OneUITabButton
+                      pressScale={0.93}
+                      swellScale={1.045}
                       type="button"
                       onClick={() => adminToken && void fetchOverview(adminToken)}
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-bold text-[#155EEF] hover:underline"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-bold text-[#155EEF] transition-colors hover:bg-[#EEF3FC]"
                     >
                       <RefreshCw className="size-3.5 shrink-0" aria-hidden="true" />
                       <span>Onyesha upya</span>
-                    </button>
+                    </OneUITabButton>
                   )}
                 </div>
 
-                {lookupOwnerUser && (
-                  <div className="mt-2.5 min-w-0 rounded-xl border border-[#DCE5F4] bg-[#F4F8FF] px-3 py-2 text-[11px]">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <p className="min-w-0 break-words font-bold text-[#0A192F]">
-                        @{lookupOwnerUser.username}
-                        {lookupOwnerUser.fullName ? (
-                          <span className="font-normal text-slate-600">
-                            {' '}
-                            ({lookupOwnerUser.fullName})
-                          </span>
-                        ) : null}
+                <AnimatePresence mode="wait">
+                  {lookupOwnerUser && (
+                    <motion.div
+                      key={`lookup-owner-${lookupOwnerUser.username}`}
+                      initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                      transition={OS_SPRING_SOFT}
+                      className="mt-2.5 min-w-0 rounded-xl border border-[#DCE5F4] bg-[#F4F8FF] px-3 py-2 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <p className="min-w-0 break-words font-bold text-[#0A192F]">
+                          @{lookupOwnerUser.username}
+                          {lookupOwnerUser.fullName ? (
+                            <span className="font-normal text-slate-600">
+                              {' '}
+                              ({lookupOwnerUser.fullName})
+                            </span>
+                          ) : null}
+                        </p>
+                        <span
+                          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
+                            lookupOwnerUser.activationStatus === 'active'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {lookupOwnerUser.activationStatus === 'active' ? 'ACTIVE' : 'BADO'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 break-words font-mono text-[10px] text-slate-600">
+                        {lookupOwnerUser.phone ? `${formatPhone(lookupOwnerUser.phone)} · ` : ''}
+                        {(lookupOwnerUser.packageId || 'starter').toUpperCase()}
                       </p>
-                      <span
-                        className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
-                          lookupOwnerUser.activationStatus === 'active'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {lookupOwnerUser.activationStatus === 'active' ? 'ACTIVE' : 'BADO'}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 break-words font-mono text-[10px] text-slate-600">
-                      {lookupOwnerUser.phone ? `${formatPhone(lookupOwnerUser.phone)} · ` : ''}
-                      {(lookupOwnerUser.packageId || 'starter').toUpperCase()}
-                    </p>
-                  </div>
-                )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
                 {activeOrders.length > 0 && (
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -7733,20 +7780,32 @@ export function AdminPage({
                         { id: 'completed', label: `Zimelipwa (${paidCount})` },
                         { id: 'pending', label: `Zinasubiri (${pendingCount})` },
                       ] as const
-                    ).map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setServerOrderFilter(tab.id)}
-                        className={`rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
-                          serverOrderFilter === tab.id
-                            ? 'bg-[#155EEF] text-white'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
+                    ).map((tab) => {
+                      const isActive = serverOrderFilter === tab.id;
+                      return (
+                        <OneUITabButton
+                          key={tab.id}
+                          pressScale={0.935}
+                          swellScale={1.04}
+                          type="button"
+                          onClick={() => setServerOrderFilter(tab.id)}
+                          className={`relative rounded-lg px-2.5 py-1 text-[10px] font-bold transition-colors ${
+                            isActive
+                              ? 'text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {isActive && (
+                            <motion.span
+                              layoutId="serverOrderFilterPill"
+                              transition={OS_SPRING_CONTROL}
+                              className="absolute inset-0 rounded-lg bg-[#155EEF] shadow-sm shadow-blue-600/25"
+                            />
+                          )}
+                          <span className="relative z-10">{tab.label}</span>
+                        </OneUITabButton>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -7762,87 +7821,100 @@ export function AdminPage({
                   </p>
                 ) : (
                   <div className="mt-3 max-h-80 min-w-0 space-y-2 overflow-y-auto pr-0.5">
-                    {visibleOrders.map((ord) => {
-                      const st = ord.status;
-                      const isPaid = ['COMPLETED', 'PAID', 'SUCCESS'].includes(st);
-                      const isPending = st === 'PENDING';
-                      const isCancelled = ['CANCELLED', 'USERCANCELLED', 'ABORTED'].includes(st);
-                      const statusLabel = isPaid
-                        ? 'IMELIPWA'
-                        : isPending
-                          ? 'INASUBIRI'
-                          : isCancelled
-                            ? 'IMEGHAIRIWA'
-                            : 'IMEFELI';
-                      const formattedTime = (() => {
-                        if (!ord.createdAt) return null;
-                        const d = new Date(ord.createdAt);
-                        if (Number.isNaN(d.getTime())) return null;
-                        return d.toLocaleString('sw-TZ', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        });
-                      })();
-                      const extraDetails = [
-                        ord.packageId ? ord.packageId.toUpperCase() : null,
-                        ord.reference ? `Ref: ${ord.reference}` : null,
-                        ord.transId ? `TID: ${ord.transId}` : null,
-                        ord.channel || null,
-                        formattedTime,
-                      ].filter(Boolean);
+                    <AnimatePresence mode="popLayout">
+                      {visibleOrders.map((ord, idx) => {
+                        const st = ord.status;
+                        const isPaid = ['COMPLETED', 'PAID', 'SUCCESS'].includes(st);
+                        const isPending = st === 'PENDING';
+                        const isCancelled = ['CANCELLED', 'USERCANCELLED', 'ABORTED'].includes(st);
+                        const statusLabel = isPaid
+                          ? 'IMELIPWA'
+                          : isPending
+                            ? 'INASUBIRI'
+                            : isCancelled
+                              ? 'IMEGHAIRIWA'
+                              : 'IMEFELI';
+                        const formattedTime = (() => {
+                          if (!ord.createdAt) return null;
+                          const d = new Date(ord.createdAt);
+                          if (Number.isNaN(d.getTime())) return null;
+                          return d.toLocaleString('sw-TZ', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
+                        })();
+                        const extraDetails = [
+                          ord.packageId ? ord.packageId.toUpperCase() : null,
+                          ord.reference ? `Ref: ${ord.reference}` : null,
+                          ord.transId ? `TID: ${ord.transId}` : null,
+                          ord.channel || null,
+                          formattedTime,
+                        ].filter(Boolean);
 
-                      return (
-                        <div
-                          key={ord.orderId}
-                          className="min-w-0 space-y-1.5 rounded-xl bg-[#F8FAFD] px-3 py-2.5 text-xs ring-1 ring-slate-200/70"
-                        >
-                          <div className="flex min-w-0 items-center justify-between gap-2">
-                            <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#0A192F]">
-                              {ord.username ? `@${ord.username}` : ord.orderId}
-                              {ord.fullName ? (
-                                <span className="font-normal text-slate-500"> ({ord.fullName})</span>
-                              ) : null}
-                            </p>
-                            <p className="shrink-0 font-mono text-[11px] font-extrabold text-[#0A192F] tabular-nums">
-                              {formatTsh(ord.amount)}
-                            </p>
-                          </div>
-                          <div className="flex min-w-0 items-center justify-between gap-2">
-                            <p className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-500">
-                              {ord.orderId}
-                              {ord.phone ? ` · ${formatPhone(ord.phone)}` : ''}
-                            </p>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <span
-                                className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
-                                  isPaid
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : isPending
-                                      ? 'bg-sky-100 text-[#155EEF]'
-                                      : 'bg-rose-100 text-rose-700'
-                                }`}
-                              >
-                                {statusLabel}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => void handleRunAutoOrderLookup(undefined, ord.orderId)}
-                                className="rounded-lg bg-purple-100 px-2.5 py-1 text-[10px] font-bold text-purple-800 transition hover:bg-purple-200"
-                              >
-                                Kagua
-                              </button>
+                        return (
+                          <motion.div
+                            key={ord.orderId}
+                            layout
+                            initial={{ opacity: 0, y: 10, scale: 0.975 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.96 }}
+                            transition={{
+                              ...OS_SPRING_SOFT,
+                              delay: Math.min(idx * 0.022, 0.14),
+                            }}
+                            whileTap={{ scale: 0.985 }}
+                            className="min-w-0 space-y-1.5 rounded-xl bg-[#F8FAFD] px-3 py-2.5 text-xs ring-1 ring-slate-200/70"
+                          >
+                            <div className="flex min-w-0 items-center justify-between gap-2">
+                              <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#0A192F]">
+                                {ord.username ? `@${ord.username}` : ord.orderId}
+                                {ord.fullName ? (
+                                  <span className="font-normal text-slate-500"> ({ord.fullName})</span>
+                                ) : null}
+                              </p>
+                              <p className="shrink-0 font-mono text-[11px] font-extrabold text-[#0A192F] tabular-nums">
+                                {formatTsh(ord.amount)}
+                              </p>
                             </div>
-                          </div>
-                          {isLookupFiltered && extraDetails.length > 0 && (
-                            <p className="break-words border-t border-slate-200/70 pt-1 font-mono text-[10px] text-slate-500">
-                              {extraDetails.join(' · ')}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
+                            <div className="flex min-w-0 items-center justify-between gap-2">
+                              <p className="min-w-0 flex-1 truncate font-mono text-[10px] text-slate-500">
+                                {ord.orderId}
+                                {ord.phone ? ` · ${formatPhone(ord.phone)}` : ''}
+                              </p>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <span
+                                  className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
+                                    isPaid
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : isPending
+                                        ? 'bg-sky-100 text-[#155EEF]'
+                                        : 'bg-rose-100 text-rose-700'
+                                  }`}
+                                >
+                                  {statusLabel}
+                                </span>
+                                <OneUITabButton
+                                  pressScale={0.91}
+                                  swellScale={1.06}
+                                  type="button"
+                                  onClick={() => void handleRunAutoOrderLookup(undefined, ord.orderId)}
+                                  className="rounded-lg bg-purple-100 px-2.5 py-1 text-[10px] font-bold text-purple-800 transition-colors hover:bg-purple-200"
+                                >
+                                  Kagua
+                                </OneUITabButton>
+                              </div>
+                            </div>
+                            {isLookupFiltered && extraDetails.length > 0 && (
+                              <p className="break-words border-t border-slate-200/70 pt-1 font-mono text-[10px] text-slate-500">
+                                {extraDetails.join(' · ')}
+                              </p>
+                            )}
+                          </motion.div>
+                        );
+                      })}
+                    </AnimatePresence>
                   </div>
                 )}
               </div>
